@@ -24,7 +24,7 @@ bool tkbc_alt_is_down(void) {
  * @brief Returns the mouse position in scene coordinates instead of window
  * coordinates, so mouse interaction keeps working after panning and zooming.
  */
-static Vector2 tkbc_scene_mouse_position(const Camera2D *camera) {
+Vector2 tkbc_scene_mouse_position(const Camera2D *camera) {
     Vector2 mouse = GetMousePosition();
     if (!camera) {
         return mouse;

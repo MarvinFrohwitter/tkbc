@@ -44,7 +44,7 @@ typedef enum {
                              // deselected a kite it wants to control. Server ->
                              // all: the authenticated selection change together
                              // with the resulting controller count.
-
+    MESSAGE_ADMIN_KITE_DELETION,
     MESSAGE_COUNT,
 } Message_Kind;  // Messages that are supported in the current PROTOCOL_VERSION.
 

@@ -498,7 +498,7 @@ bool received_message_handler(Message *message) {
             }
         }
 
-        static_assert(MESSAGE_COUNT == 22, "NEW MESSAGE_COUNT WAS INTRODUCED");
+        static_assert(MESSAGE_COUNT == 23, "NEW MESSAGE_COUNT WAS INTRODUCED");
         switch (kind) {
         case MESSAGE_HELLO: {
             if (!tkbc_messages_hello_verification(&reader, "Hello client from server!" PROTOCOL_VERSION)) {
@@ -1237,6 +1237,45 @@ void tkbc_client_input_handler_script(void) {
         }
     }
 }
+void tkbc_message_admin_kite_deletion(Id kite_id, bool is_ghost_kite) {
+    size_t offset =
+        tkbc_message_write_begin(&client.send_msg_buffer, &client.send_msg_buffer_space, MESSAGE_ADMIN_KITE_DELETION);
+    tkbc_message_write_u64(&client.send_msg_buffer, &client.send_msg_buffer_space, (uint64_t) kite_id);
+    tkbc_message_write_bool(&client.send_msg_buffer, &client.send_msg_buffer_space, is_ghost_kite);
+    tkbc_message_write_end(&client.send_msg_buffer, offset);
+}
+
+void tkbc_admin_remove_client_kite_by_click_force_ui(Env *env) {
+    Vector2 mouse = tkbc_scene_mouse_position(&env->camera);
+    for (size_t i = 0; i < env->kite_array.count; ++i) {
+        Kite_State *ks = &env->kite_array.elements[i];
+        if (ks->is_script_kite) continue;
+        if (tkbc_check_collision_point_kite(mouse, ks->kite)) {
+            if (offline_mode) {
+                // In offline mode there is no server to notify, so remove the
+                // clicked client kite locally. Never remove the local kite.
+                if (client.kite_id < 0 || ks->kite_id != (size_t) client.kite_id) {
+                    tkbc_remove_unordered_kite_from_list(&env->kite_array, ks->kite_id);
+                }
+            } else {
+                tkbc_message_admin_kite_deletion(ks->kite_id, false);
+            }
+            return;
+        }
+    }
+
+    for (size_t i = 0; i < env->ghost_kites.count; ++i) {
+        Kite_State *ks = &env->ghost_kites.elements[i];
+        if (tkbc_check_collision_point_kite(mouse, ks->kite)) {
+            if (offline_mode) {
+                tkbc_remove_unordered_kite_from_list(&env->ghost_kites, ks->kite_id);
+            } else {
+                tkbc_message_admin_kite_deletion(ks->kite_id, true);
+            }
+            return;
+        }
+    }
+}
 
 /**
  * @brief The function is the entry point and sets up the client socket and
@@ -1375,6 +1414,16 @@ int main(int argc, char *argv[]) {
 
         tkbc_input_handler_camera(env);
         tkbc_input_music_handler(env);
+
+        {
+            bool admin = true;
+            if (admin) {
+                if (IsKeyDown(KEY_F12) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                    tkbc_admin_remove_client_kite_by_click_force_ui(env);
+                }
+            }
+        }
+
         tkbc_client_input_handler_kite();
 
         if (offline_mode) {

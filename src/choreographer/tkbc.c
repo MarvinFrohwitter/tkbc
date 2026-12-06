@@ -12,6 +12,7 @@
 #include "../global/tkbc-types.h"
 #include "../global/tkbc-utils.h"
 #include "tkbc-asset-handler.h"
+#include "tkbc-input-handler.h"
 #include "tkbc-keymaps.h"
 #include "tkbc-libtcc-runtime.h"
 #include "tkbc-parser.h"
@@ -451,7 +452,7 @@ bool tkbc_remove_unordered_kite_from_list(Kite_States *kite_array, size_t kite_i
  * @param env The global state of the application.
  * @param index The index of the ghost that should be removed.
  */
-static void tkbc_remove_ghost_at(Env *env, size_t index) {
+void tkbc_remove_ghost_at(Env *env, size_t index) {
     if (!env || index >= env->ghost_kites.count) {
         return;
     }
@@ -779,6 +780,19 @@ void tkbc_file_handler(Env *env) {
 
         UnloadDroppedFiles(file_path_list);
     }
+}
+
+/**
+ * @brief This function checks if the given point intersect with the kite structure.
+ *
+ * @param point The point to check for collision.
+ * @param kite The kite that is possibly intersecting.
+ * @return True if the point intersects the kite structure, otherwise false.
+ */
+bool tkbc_check_collision_point_kite(Vector2 point, Kite *kite) {
+    return CheckCollisionPointRec(point, kite->rec) ||
+           CheckCollisionPointTriangle(point, kite->left.v1, kite->left.v2, kite->left.v3) ||
+           CheckCollisionPointTriangle(point, kite->right.v1, kite->right.v2, kite->right.v3);
 }
 
 /**
@@ -1354,7 +1368,7 @@ bool tkbc_activate_script_text_input(Text_Input *input, void *data) {
     // must not start editing. The modal live editor has no such conflict.
     const Env *env = data;
     bool left_click_allowed = env && env->live_editor.active;
-    bool clicked = IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) ||
-                   (left_click_allowed && IsMouseButtonPressed(MOUSE_BUTTON_LEFT));
+    bool clicked =
+        IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) || (left_click_allowed && IsMouseButtonPressed(MOUSE_BUTTON_LEFT));
     return clicked && CheckCollisionPointRec(GetMousePosition(), input->box);
 }

@@ -59,6 +59,21 @@ FDs fds = {0};
 // The elements ptr is allocated inside of the t_space.
 thread_local Message t_message = {0};
 
+// A message handler may decide that another client must be disconnected.
+// Deferring the shutdown keeps client-array iteration safe.
+static int pending_shutdown_client_fds[SERVER_CONNETCTIONS];
+static size_t pending_shutdown_client_fds_count = 0;
+
+static void tkbc_server_defer_client_shutdown(int fd) {
+    if (fd < 0) return;
+    for (size_t i = 0; i < pending_shutdown_client_fds_count; ++i) {
+        if (pending_shutdown_client_fds[i] == fd) return;
+    }
+    if (pending_shutdown_client_fds_count < SERVER_CONNETCTIONS) {
+        pending_shutdown_client_fds[pending_shutdown_client_fds_count++] = fd;
+    }
+}
+
 Assets assets = {0};
 
 /**
@@ -468,6 +483,33 @@ void tkbc_write_to_all_send_msg_buffers_except(Message message, int fd) {
 }
 
 /**
+ * @brief [TODO:description]
+ *
+ * @param env [TODO:parameter]
+ */
+bool tkbc_admin_should_remove_client_kite_by_click_force(Env *env, Id kite_id, bool is_ghost_kite) {
+    if (is_ghost_kite) {
+        for (size_t i = 0; i < env->ghost_kites.count; ++i) {
+            Kite_State *ks = &env->ghost_kites.elements[i];
+            if (ks->kite_id != kite_id) continue;
+            tkbc_server_broadcast_kite_selection(ks->kite_id, (int64_t) ks->ghost_source_kite_id, false,
+                                                 tkbc_server_kite_controller_count(ks->kite_id), -1);
+            return true;
+        }
+        return false;
+    }
+
+    for (size_t i = 0; i < env->kite_array.count; ++i) {
+        Kite_State *ks = &env->kite_array.elements[i];
+        if (ks->kite_id != kite_id) continue;
+
+        if (ks->is_script_kite) continue;
+        return true;
+    }
+    return false;
+}
+
+/**
  * @brief The function can be used to remove a client specified by the fd from
  * the server clients list.
  *
@@ -720,7 +762,9 @@ void tkbc_message_clientkites(Message *t_message, Space *tspace, bool overwrite_
         if (!tkbc_message_append_clientkite(kite_state->kite_id, t_message, tspace)) {
             Client *client = tkbc_get_client_by_kite_id(kite_state->kite_id);
             if (client != NULL) {
-                tkbc_server_shutdown_client(*client, false);
+                // Defer shutdown: this function can run while clients are being
+                // iterated, and shutdown mutates the clients array.
+                tkbc_server_defer_client_shutdown(client->socket_id);
             } else {
                 // This was not a client that was registered, so it has to be a script
                 // kite.
@@ -1237,7 +1281,7 @@ bool tkbc_received_message_handler(Client *client) {
             goto err;
         }
 
-        static_assert(MESSAGE_COUNT == 22, "NEW MESSAGE_COUNT WAS INTRODUCED");
+        static_assert(MESSAGE_COUNT == 23, "NEW MESSAGE_COUNT WAS INTRODUCED");
         switch (kind) {
         case MESSAGE_HELLO: {
             if (!tkbc_messages_hello_verification(&reader, "Hello server from client!" PROTOCOL_VERSION)) {
@@ -1376,7 +1420,7 @@ bool tkbc_received_message_handler(Client *client) {
             // the server from creating client-side ghost states while still
             // applying the ownership check above.
             tkbc_assign_values_to_kitestate_from_source(state, x, y, angle, color, texture_id, is_reversed, is_active,
-                                                       is_script_kite, (ssize_t) claimed_source_kite_id, 0);
+                                                        is_script_kite, (ssize_t) claimed_source_kite_id, 0);
 
             if (!tkbc_message_kite_value_write_to_all_send_msg_buffers_except(kite_id, (size_t) client->kite_id,
                                                                               client->socket_id)) {
@@ -1413,6 +1457,32 @@ bool tkbc_received_message_handler(Client *client) {
                                                  tkbc_server_kite_controller_count((size_t) kite_id), -1);
 
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "KITE_SELECTION\n");
+        } break;
+        case MESSAGE_ADMIN_KITE_DELETION: {
+            uint64_t kite_id;
+            bool is_ghost_kite;
+
+            if (!tkbc_message_read_u64(&reader, &kite_id)) {
+                goto err;
+            }
+            if (!tkbc_message_read_bool(&reader, &is_ghost_kite)) {
+                goto err;
+            }
+            if (tkbc_admin_should_remove_client_kite_by_click_force(env, kite_id, is_ghost_kite)) {
+                if (!is_ghost_kite) {
+                    if (kite_id == (uint64_t) client->kite_id) {
+                        goto err;
+                    } else {
+                        Client *c = tkbc_get_client_by_kite_id(kite_id);
+                        if (c) {
+                            // Defer shutdown: this handler runs while iterating
+                            // clients, and shutdown mutates the clients array.
+                            tkbc_server_defer_client_shutdown(c->socket_id);
+                        }
+                    }
+                }
+            }
+            tkbc_fprintf(stderr, "MESSAGEHANDLER", "ADMIN: KITE_DELETION\n");
         } break;
         case MESSAGE_KITES_POSITIONS_RESET: {
             // All parsing is already done above.
@@ -1566,12 +1636,11 @@ int main(int argc, char *argv[]) {
 
     for (;;) {
         //
-        // Set the TARGET_DT to 0 is to fast for the clients the amount of CLIENTKITES messages is allot so even though
-        // it is correct it is not needed to get a smooth enough execution.
+        // Set the TARGET_DT to 0 is to fast for the clients the amount of CLIENTKITES messages is allot so even
+        // though it is correct it is not needed to get a smooth enough execution.
         //
-        // The client will batch all the incoming CLIENTKITES messages but the amount is to hight so just setting it to
-        // TARGET_DT is sufficient.
-        // The execution know is as fast as in an offline client.
+        // The client will batch all the incoming CLIENTKITES messages but the amount is to hight so just setting it
+        // to TARGET_DT is sufficient. The execution know is as fast as in an offline client.
         //
         // Marvin Frohwitter 02.11.2026
         tkbc_make_frame_time(TARGET_DT);
@@ -1613,19 +1682,45 @@ int main(int argc, char *argv[]) {
         }
 
         // Handle messages
-        for (size_t i = 0; i < clients.count; ++i) {
-            Client *client = &clients.elements[i];
-            //
-            // Messages
-            if (!tkbc_received_message_handler(client)) {
-                if (client->recv_msg_buffer.count) {
-                    // The buffer is binary, so only the amount of unparsed bytes
-                    // is reported here.
-                    tkbc_fprintf(stderr, "MESSAGE", "Parsing error, unparsed bytes: %zu\n",
-                                 client->recv_msg_buffer.count);
+        for (size_t i = 0; i < clients.count;) {
+            int cur_fd = clients.elements[i].socket_id;
+
+            if (!tkbc_received_message_handler(&clients.elements[i])) {
+                Client *cur = tkbc_get_client_by_fd(cur_fd);
+                if (cur) {
+                    if (cur->recv_msg_buffer.count) {
+                        // The buffer is binary, so only the amount of unparsed bytes
+                        // is reported here.
+                        tkbc_fprintf(stderr, "MESSAGE", "Parsing error, unparsed bytes: %zu\n",
+                                     cur->recv_msg_buffer.count);
+                    }
+                    tkbc_server_shutdown_client(*cur, false);
                 }
-                tkbc_server_shutdown_client(*client, false);
             }
+
+            // A message handler may request other clients' shutdown (e.g. an
+            // admin kite deletion). Doing it here keeps client iteration safe.
+            for (size_t p = 0; p < pending_shutdown_client_fds_count; ++p) {
+                Client *pending = tkbc_get_client_by_fd(pending_shutdown_client_fds[p]);
+                if (pending) {
+                    tkbc_server_shutdown_client(*pending, false);
+                }
+            }
+            pending_shutdown_client_fds_count = 0;
+
+            // If the current client was removed (parse error or deferred
+            // shutdown), the swap-remove already placed the next candidate at i.
+            ssize_t cur_index = -1;
+            for (size_t j = 0; j < clients.count; ++j) {
+                if (clients.elements[j].socket_id == cur_fd) {
+                    cur_index = (ssize_t) j;
+                    break;
+                }
+            }
+            if (cur_index < 0) {
+                continue;
+            }
+            i = (size_t) cur_index + 1;
         }
 
         tkbc_base_execution();
@@ -1703,8 +1798,8 @@ bool tkbc_base_execution(void) {
 void exit_handler() {
     tkbc_fprintf(stderr, "INFO", "Closing...\n");
 
-    for (size_t i = 0; i < clients.count; ++i) {
-        tkbc_server_shutdown_client(clients.elements[i], true);
+    while (clients.count > 0) {
+        tkbc_server_shutdown_client(clients.elements[0], true);
     }
 
     for (size_t i = 0; i < server_sockets.count; ++i) {

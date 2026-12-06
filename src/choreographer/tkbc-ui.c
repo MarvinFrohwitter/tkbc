@@ -309,6 +309,27 @@ void tkbc_draw_ui(Env *env) {
     }
 }
 
+void tkbc_remove_kite_by_click_ui(Env *env) {
+    Vector2 mouse = tkbc_scene_mouse_position(&env->camera);
+    for (size_t i = 0; i < env->kite_array.count; ++i) {
+        Kite_State *ks = &env->kite_array.elements[i];
+        if (ks->is_script_kite) continue;
+        if (tkbc_check_collision_point_kite(mouse, ks->kite)) {
+            tkbc_remove_unordered_kite_from_list(&env->kite_array, ks->kite_id);
+            return;
+        }
+    }
+
+    for (size_t i = 0; i < env->ghost_kites.count; ++i) {
+        Kite_State *ks = &env->ghost_kites.elements[i];
+        if (tkbc_check_collision_point_kite(mouse, ks->kite)) {
+            tkbc_remove_unordered_kite_from_list(&env->ghost_kites, ks->kite_id);
+            return;
+        }
+    }
+}
+
+
 /**
  * @brief The function updates the GPU texture with new data from the kite
  * image.

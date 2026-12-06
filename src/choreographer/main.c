@@ -138,6 +138,16 @@ int main(void) {
 
         tkbc_input_handler_camera(env);
         tkbc_input_music_handler(env);
+
+        {
+            bool admin = true;
+            if (admin) {
+                if (IsKeyDown(KEY_F12) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                    tkbc_remove_kite_by_click_ui(env);
+                }
+            }
+        }
+
         tkbc_input_handler_kite_array(env);
         tkbc_input_handler_script(env);
 

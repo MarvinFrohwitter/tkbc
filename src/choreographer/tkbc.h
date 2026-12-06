@@ -92,6 +92,7 @@ bool tkbc_remove_unordered_kite_from_list(Kite_States *kite_array, size_t kite_i
 
 Kite_State *tkbc_update_or_create_ghost_kite(Env *env, Kite_State *target, int64_t source_kite_id, float x, float y,
                                              float angle);
+void tkbc_remove_ghost_at(Env *env, size_t index);
 void tkbc_clear_ghost_kites(Env *env);
 void tkbc_clear_ghost_kites_for_target(Env *env, size_t target_kite_id);
 void tkbc_clear_ghost_kites_for_source(Env *env, int64_t source_kite_id);
@@ -101,6 +102,7 @@ void tkbc_kite_array_start_position(Env *env, Kite_States *kite_states, size_t w
                                     bool set_defaults);
 
 void tkbc_file_handler(Env *env);
+bool tkbc_check_collision_point_kite(Vector2 point, Kite *kite);
 void tkbc_set_kite_defaults(Kite *kite, bool is_generated);
 void tkbc_set_kite_state_defaults(Kite_State *state);
 void tkbc_set_kite_internals(Kite *kite, float fly_speed, float turn_speed, Color body_color, Color top_color,

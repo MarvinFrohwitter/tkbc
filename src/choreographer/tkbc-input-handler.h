@@ -10,6 +10,7 @@
 
 bool tkbc_alt_is_down(void);
 void tkbc_input_handler_camera(Env *env);
+Vector2 tkbc_scene_mouse_position(const Camera2D *camera);
 
 void tkbc_input_handler(Key_Maps keymaps, Kite_State *state, const Camera2D *camera);
 void tkbc_input_handler_kite_array(Env *env);
