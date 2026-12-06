@@ -1418,7 +1418,7 @@ int main(int argc, char *argv[]) {
         {
             bool admin = true;
             if (admin) {
-                if (IsKeyDown(KEY_F12) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                if (IsKeyDown(KEY_RIGHT_ALT) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
                     tkbc_admin_remove_client_kite_by_click_force_ui(env);
                 }
             }
