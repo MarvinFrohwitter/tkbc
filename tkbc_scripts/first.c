@@ -54,7 +54,7 @@ skystep_script {
     one = ki.elements[1];
     Id two = ki.elements[2];
     Id three = ki.elements[3];
-    script_begin("Center Burst - Peel Burst");
+    script_begin("Center Burst - Meet Center");
     int bottom_padding = kite.height;
     SET(
 
@@ -88,6 +88,80 @@ skystep_script {
         KITE_MOVE_ADD(ID(one), burst_length + width_compensation, -burst_length - width_compensation, 1),
         KITE_MOVE_ADD(ID(two), -burst_length - width_compensation, -burst_length - width_compensation, 1),
         KITE_MOVE_ADD(ID(three), -burst_length, burst_length, 1)
+
+    );
+
+    SET(
+
+        KITE_ROTATION_ADD(ki, 180, 0)
+
+    );
+
+    SET(KITE_WAIT(0.5));
+
+    SET(
+
+        KITE_MOVE_ADD(ID(zero), -burst_length, -burst_length, 1),
+        KITE_MOVE_ADD(ID(one), -burst_length - width_compensation, burst_length + width_compensation, 1),
+        KITE_MOVE_ADD(ID(two), burst_length + width_compensation, burst_length + width_compensation, 1),
+        KITE_MOVE_ADD(ID(three), burst_length, -burst_length, 1)
+
+    );
+
+    SET(
+
+        KITE_ROTATION_ADD(ID(zero), -45 - 90, 0.5), KITE_ROTATION_ADD(ID(one), 45 + 90, 0.5),
+        KITE_ROTATION_ADD(ID(two), 45, 0.5), KITE_ROTATION_ADD(ID(three), -45, 0.5)
+
+        // KITE_TIP_ROTATION_ADD(ID(zero), -45-90, RIGHT_TIP, 1),
+        // KITE_TIP_ROTATION_ADD(ID(one), 45+90, LEFT_TIP, 1),
+        // KITE_TIP_ROTATION_ADD(ID(two), 45, LEFT_TIP, 1),
+        // KITE_TIP_ROTATION_ADD(ID(three), -45, RIGHT_TIP, 1)
+
+    );
+
+    SET(
+
+        KITE_MOVE_ADD(ki, burst_length, 0, 2)
+
+    );
+
+    script_end();
+
+    script_begin("Split");
+
+    SET(
+
+        KITE_MOVE(ID(zero), env->window_width / 2.0, env->window_height - kite.height - bottom_padding - kite.width * 3,
+                  0),
+        KITE_MOVE(ID(one), env->window_width / 2.0, env->window_height - kite.height - bottom_padding - kite.width * 2,
+                  0),
+        KITE_MOVE(ID(two), env->window_width / 2.0, env->window_height - kite.height - bottom_padding - kite.width * 1,
+                  0),
+        KITE_MOVE(ID(three), env->window_width / 2.0,
+                  env->window_height - kite.height - bottom_padding - kite.width * 0, 0),
+
+        KITE_ROTATION(ki, 0, 0)
+
+    );
+
+    SET(KITE_WAIT(wait_time));
+
+    SET(
+
+        KITE_MOVE_ADD(ki, 0, -burst_length, 1)
+
+    );
+
+    SET(
+
+        KITE_ROTATION_ADD(ID(zero, two), -90, 0.5), KITE_ROTATION_ADD(ID(one, three), 90, 0.5)
+
+    );
+
+    SET(
+
+        KITE_MOVE_ADD(ID(zero, two), 2 * burst_length, 0, 1), KITE_MOVE_ADD(ID(one, three), -2 * burst_length, 0, 1)
 
     );
 
