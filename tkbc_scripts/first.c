@@ -47,6 +47,51 @@ skystep_script {
     );
     script_end();
     //////////////////////////////////////////////////////////////////////
+    free(ki.elements);
+
+    ki = tkbc_kite_array_generate(env, 4);
+    zero = ki.elements[0];
+    one = ki.elements[1];
+    Id two = ki.elements[2];
+    Id three = ki.elements[3];
+    script_begin("Center Burst - Peel Burst");
+    int bottom_padding = kite.height;
+    SET(
+
+        KITE_MOVE(ID(zero), env->window_width / 2.0 + kite.width + kite.width / 2.0,
+                  env->window_height - kite.height - bottom_padding, 0),
+        KITE_MOVE(ID(one), env->window_width / 2.0 + kite.width / 2.0,
+                  env->window_height - kite.height - bottom_padding, 0),
+        KITE_MOVE(ID(two), env->window_width / 2.0 - kite.width / 2.0,
+                  env->window_height - kite.height - bottom_padding, 0),
+        KITE_MOVE(ID(three), env->window_width / 2.0 - kite.width - kite.width / 2.0,
+                  env->window_height - kite.height - bottom_padding, 0),
+
+        KITE_ROTATION(ki, 0, 0)
+
+    );
+    SET(KITE_WAIT(wait_time));
+
+    float burst_length = 2 * kite.width;
+    float width_compensation = kite.width;
+    SET(KITE_MOVE_ADD(ki, 0, -burst_length - burst_length / 2.0, 1));
+    SET(
+
+        KITE_ROTATION(ID(zero), -90 - 45, 0.5), KITE_ROTATION(ID(one), -45, 0.5), KITE_ROTATION(ID(two), +45, 0.5),
+        KITE_ROTATION(ID(three), +90 + 45, 0.5)
+
+    );
+
+    SET(
+
+        KITE_MOVE_ADD(ID(zero), burst_length, burst_length, 1),
+        KITE_MOVE_ADD(ID(one), burst_length + width_compensation, -burst_length - width_compensation, 1),
+        KITE_MOVE_ADD(ID(two), -burst_length - width_compensation, -burst_length - width_compensation, 1),
+        KITE_MOVE_ADD(ID(three), -burst_length, burst_length, 1)
+
+    );
+
+    script_end();
 
     free(ki.elements);
 }
