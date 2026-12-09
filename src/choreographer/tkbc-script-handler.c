@@ -2140,7 +2140,60 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
                 }
 
                 if (frame_duration <= 0) {
-                    tkbc_push_frame(uspace, &new_frames, f->kind, f->action, 0, f->kite_id_array);
+                    // Instant action: apply once at block start, not on every slice.
+                    // Repeating a 0-duration ADD action across slices would re-apply
+                    // the same delta over and over while a longer frame (e.g. WAIT)
+                    // keeps the block alive.
+                    if (s == 0) {
+                        tkbc_push_frame(uspace, &new_frames, f->kind, f->action, 0, f->kite_id_array);
+                        for (size_t j = 0; j < f->kite_id_array.count; ++j) {
+                            Cursor *cu = NULL;
+                            Id kid = f->kite_id_array.elements[j];
+                            for (size_t k = 0; k < involved_kids.count; ++k) {
+                                if (cursors[k].id == kid) { cu = &cursors[k]; break; }
+                            }
+                            if (!cu) continue;
+                            switch (f->kind) {
+                            case ACTION_KITE_MOVE:
+                                cu->current_position = f->action.as_move.position;
+                                break;
+                            case ACTION_KITE_MOVE_ADD:
+                                cu->current_position = Vector2Add(cu->current_position, f->action.as_move_add.position);
+                                cu->slice_emitted_offset = Vector2Add(cu->slice_emitted_offset, f->action.as_move_add.position);
+                                break;
+                            case ACTION_KITE_ROTATION:
+                                cu->current_angle = f->action.as_rotation.angle;
+                                break;
+                            case ACTION_KITE_ROTATION_ADD:
+                                cu->current_angle += f->action.as_rotation_add.angle;
+                                break;
+                            case ACTION_KITE_TIP_ROTATION: {
+                                float orig_angle = f->action.as_tip_rotation.angle;
+                                TIP tip = f->action.as_tip_rotation.tip;
+                                if (cu->has_move) {
+                                    cu->current_angle = orig_angle;
+                                } else {
+                                    cu->current_position = upscale_tip_center_at_angle(
+                                        &cu->kite, cu->slice_start_pos, cu->slice_start_angle, orig_angle, tip);
+                                    cu->current_angle = orig_angle;
+                                }
+                            } break;
+                            case ACTION_KITE_TIP_ROTATION_ADD: {
+                                float angle = f->action.as_tip_rotation_add.angle;
+                                TIP tip = f->action.as_tip_rotation_add.tip;
+                                if (cu->has_move) {
+                                    cu->current_angle += angle;
+                                } else {
+                                    float tip_angle = cu->current_angle + angle;
+                                    cu->current_position = upscale_tip_center_at_angle(
+                                        &cu->kite, cu->slice_start_pos, cu->slice_start_angle, tip_angle, tip);
+                                    cu->current_angle = tip_angle;
+                                }
+                            } break;
+                            default: break;
+                            }
+                        }
+                    }
                     continue;
                 }
 
@@ -2154,6 +2207,7 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
                     new_duration = step;
                 }
                 if (f->kind == ACTION_KITE_WAIT) {
+                    // Keep waits spanning the block timeline.
                     tkbc_push_frame(uspace, &new_frames, f->kind, (Action){}, new_duration, (Kite_Ids){0});
                     continue;
                 }
