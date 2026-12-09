@@ -329,7 +329,6 @@ void tkbc_remove_kite_by_click_ui(Env *env) {
     }
 }
 
-
 /**
  * @brief The function updates the GPU texture with new data from the kite
  * image.
@@ -3134,19 +3133,12 @@ void tkbc_display_kite_information(Env *env) {
 
     for (size_t i = 0; i < env->kite_array.count; ++i) {
         if (env->kite_array.elements[i].is_active && env->kite_array.elements[i].is_kite_input_handler_active) {
-            tkbc_display_kite_information_speeds(env, &env->kite_array.elements[i]);
+            tkbc_display_kite_information_text(env, &env->kite_array.elements[i]);
             return;
         }
     }
 }
 
-/**
- * @brief The function is responsible for managing the displayment of the
- * fly_speed and turn_speed of the given kite.
- *
- * @param kite_state The kite for which the current speed values should be
- * displayed on the screen.
- */
 /**
  * @brief The function displays information about the currently selected kite's
  * speeds (fly and turn speed).
@@ -3154,9 +3146,11 @@ void tkbc_display_kite_information(Env *env) {
  * @param env The global state of the application.
  * @param kite_state The kite state to display information for.
  */
-void tkbc_display_kite_information_speeds(Env *env, Kite_State *kite_state) {
-    char buf[64] = {0};
-    sprintf(buf, "Turn Speed: %.0f \t Fly Speed: %.0f", kite_state->kite->turn_speed, kite_state->kite->fly_speed);
+void tkbc_display_kite_information_text(Env *env, Kite_State *kite_state) {
+    char buf[128] = {0};
+    long wraps = kite_state->kite->angle / 360;
+    sprintf(buf, "Turn Speed: %.0f \t Fly Speed: %.0f \t Line Wraps %ld", kite_state->kite->turn_speed,
+            kite_state->kite->fly_speed, wraps);
     Vector2 pos = {10, 10};
     DrawTextEx(env->font, buf, pos, 20, 2, TKBC_UI_TEAL);
 }
