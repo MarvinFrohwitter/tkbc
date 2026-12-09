@@ -44,14 +44,15 @@ bool tkbc_messages_script_meta_data(Message *reader) {
 
     if (tkbc_uuid_is_nil(parsed_id)) {
         tkbc_clear_ghost_kites(env);
-        for (size_t i = 0; i < env->kite_array.count; ++i) {
-            Kite_State *kite_state = &env->kite_array.elements[i];
-            if (kite_state->is_script_kite) {
-                kite_state->is_active = false;
-                kite_state->is_kite_input_handler_active = false;
-            } else {
-                kite_state->is_active = true;
-                kite_state->is_kite_input_handler_active = true;
+        // Restore non-script kite visibility, but do not grant input-handler
+        // control to other clients' kites (only the local client may select its own).
+        tkbc_change_visibility_to_non_script_kites(env);
+        // Keep the local client's own free-fly kite selected after a script unload.
+        if (client.kite_id >= 0) {
+            Kite_State *own = tkbc_get_kite_state_by_id(env, (size_t) client.kite_id);
+            if (own && !own->is_script_kite) {
+                own->is_active = true;
+                own->is_kite_input_handler_active = true;
             }
         }
     } else if (tkbc_uuid_is_nil(previous_id) || !tkbc_uuid_equals(previous_id, parsed_id)) {
