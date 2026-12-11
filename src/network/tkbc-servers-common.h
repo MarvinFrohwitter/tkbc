@@ -565,7 +565,10 @@ static inline void tkbc_message_append_kite(Kite_State *kite_state, Message *mes
     size_t kite_id = kite_state->kite_id;
     float x = kite_state->kite->center.x;
     float y = kite_state->kite->center.y;
-    float angle = fmodf(kite_state->kite->angle, 360);
+    // Send the full angle so the accumulated turns (line wraps) survive the
+    // transfer. The orientation is periodic anyway, so receivers only care
+    // about the value itself and not about a 0-360 normalized representation.
+    float angle = kite_state->kite->angle;
 
     uint32_t color = tkbc_color_to_uint32_t(kite_state->kite->body_color);
     UUID texture_id = kite_state->kite->texture_id;

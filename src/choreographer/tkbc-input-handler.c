@@ -839,7 +839,7 @@ void tkbc_calculate_and_update_snapping_angle(Key_Maps keymaps, Kite_State *stat
 
     if (state->is_angle_locked || state->is_tip_locked || state->interrupt_smoothness) {
         float remainder = fmodf(state->kite->angle, 45);
-        float result_angle = fmodf(state->kite->angle, 360) - remainder;
+        float result_angle = state->kite->angle - remainder;
         if (fabsf(remainder) > 22.5) {
             result_angle += remainder < 0 ? -45 : 45;
         }
