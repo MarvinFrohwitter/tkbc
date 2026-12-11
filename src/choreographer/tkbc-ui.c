@@ -5130,13 +5130,16 @@ bool tkbc_display_kite_designs(Env *env, Rectangle display_box, float padding) {
 
         const char *line1 = "Drop image here";
         const char *line2 = env->colorizer_111 ? "as dual line kite design" : "as quad line kite design";
-        const int fs = 18;
-        Vector2 s1 = MeasureTextEx(env->font, line1, fs, 2);
-        Vector2 s2 = MeasureTextEx(env->font, line2, fs, 2);
+        int font_size = 18;
+        float spacing = 2;
+        Vector2 s1 = tkbc_reduce_str_to_fit_box(env->font, line1, &font_size, spacing, drop_zone);
+        Vector2 s2 = tkbc_reduce_str_to_fit_box(env->font, line2, &font_size, spacing, drop_zone);
         float cx = drop_zone.x + drop_zone.width * 0.5f;
         float cy = drop_zone.y + drop_zone.height * 0.5f;
-        DrawTextEx(env->font, line1, (Vector2){cx - s1.x * 0.5f, cy - s1.y - 4}, fs, 2, TKBC_UI_BLACK);
-        DrawTextEx(env->font, line2, (Vector2){cx - s2.x * 0.5f, cy + 4}, fs, 2, TKBC_UI_BLACK);
+        tkbc_BeginScissorMode(drop_zone);
+        DrawTextEx(env->font, line1, (Vector2){cx - s1.x * 0.5f, cy - s1.y - 4}, font_size, 2, TKBC_UI_BLACK);
+        DrawTextEx(env->font, line2, (Vector2){cx - s2.x * 0.5f, cy + 4}, font_size, 2, TKBC_UI_BLACK);
+        EndScissorMode();
 
         EndScissorMode();
 
