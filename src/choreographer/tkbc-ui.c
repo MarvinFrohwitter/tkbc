@@ -4828,6 +4828,48 @@ static float tkbc_kite_design_stride(Env *env, int design_width, int design_heig
     return design_height * scale + padding + actual_padding;
 }
 
+static bool tkbc_download_kite_design_png(Env *env, Asset *design_asset) {
+    bool ok = false;
+    if (design_asset == NULL || design_asset->type != ASSETS_KITE_DESIGN) {
+        return ok;
+    }
+
+    char *name = tkbc_generate_name_with_time_stamp("kite_design_", ".png");
+    if (name == NULL) {
+        tkbc_fprintf(stderr, "ERROR", "Could not generate kite design download name.\n");
+        return ok;
+    }
+    const char *filepath = space_tprintf("%s%s", env->tkbc_dir, name);
+    free(name);
+
+    Image stored = design_asset->as.kite_image.normal;
+    if (stored.format == TKBC_IMAGE_FORMAT_COMPRESSED_PNG) {
+        if (stored.data == NULL || design_asset->as.kite_image.compressed_size <= 0) {
+            check_return(false);
+        }
+        int err = tkbc_write_file(filepath, stored.data, (size_t) design_asset->as.kite_image.compressed_size);
+        if (err != 0) {
+            tkbc_fprintf(stderr, "ERROR", "Could not write kite design png: %s\n", filepath);
+            check_return(false);
+        }
+        tkbc_fprintf(stdout, "INFO", "Downloaded kite design to %s\n", filepath);
+        check_return(true);
+    }
+
+    if (!IsImageValid(stored)) check_return(false);
+
+    ok = ExportImage(stored, filepath);
+    if (!ok) {
+        tkbc_fprintf(stderr, "ERROR", "Could not export kite design png: %s\n", filepath);
+    } else {
+        tkbc_fprintf(stdout, "INFO", "Downloaded kite design to %s\n", filepath);
+    }
+
+check:
+    space_reset_tspace();
+    return ok;
+}
+
 /**
  * @brief Draws the kite design gallery and handles selection, deletion and
  * tooltips.
@@ -4969,6 +5011,7 @@ bool tkbc_display_kite_designs(Env *env, Rectangle display_box, float padding) {
     display_box.height -= colorizer_stride;
 
     bool tooltip_deletion_x = false;
+    bool tooltip_download = false;
     Vector2 mouse = GetMousePosition();
     // The newest designs are appended at the end of the assets so the loop
     // iterates backwards to display them first.
@@ -5012,9 +5055,18 @@ bool tkbc_display_kite_designs(Env *env, Rectangle display_box, float padding) {
                                                ring_box_difference_to_shadow_box;
 
             float radius = (remaing_width_in_container - 2 * padding) * 0.75;
-            Vector2 center = {
-                .x = base.x + base.width - padding - env->kite_designs_scrollbar.base.width - radius,
-                .y = collision_rectangle.y + collision_rectangle.height * 0.5,
+            float button_gap = padding * 0.5f;
+            float group_height = radius * 4.0f + button_gap;
+            float group_top = collision_rectangle.y + (collision_rectangle.height - group_height) * 0.5f;
+            float button_center_x = base.x + base.width - padding - env->kite_designs_scrollbar.base.width - radius;
+
+            Vector2 delete_center = {
+                .x = button_center_x,
+                .y = group_top + radius,
+            };
+            Vector2 download_center = {
+                .x = button_center_x,
+                .y = delete_center.y + radius * 2.0f + button_gap,
             };
 
             // Rectangle right_section = {
@@ -5024,20 +5076,32 @@ bool tkbc_display_kite_designs(Env *env, Rectangle display_box, float padding) {
             //     .height = collision_rectangle.height,
             // };
 
-            tkbc_draw_circle_with_x(center, radius, BLANK);
-            DrawCircleLinesV(center, radius, TKBC_UI_BLACK);
+            tkbc_draw_circle_with_x(delete_center, radius, BLANK);
+            DrawCircleLinesV(delete_center, radius, TKBC_UI_BLACK);
 
-            if (CheckCollisionPointCircle(mouse, center, radius)) {
-                tkbc_draw_circle_with_x(center, radius, TKBC_UI_DARKPURPLE_ALPHA);
+            if (CheckCollisionPointCircle(mouse, delete_center, radius)) {
+                tkbc_draw_circle_with_x(delete_center, radius, TKBC_UI_DARKPURPLE_ALPHA);
                 tooltip_deletion_x = true;
                 if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-                    tkbc_draw_circle_with_x(center, radius, TKBC_UI_PURPLE_ALPHA);
+                    tkbc_draw_circle_with_x(delete_center, radius, TKBC_UI_PURPLE_ALPHA);
                     UUID uuid = _tkbc_get_asset_kite_design(i).id;
 
                     tkbc_set_colorizer_texture_insted_of_texture_id(&env->kite_array, uuid,
                                                                     _tkbc_get_asset(i).as.is_dual_line);
                     tkbc_removed_asset_by_id(uuid);
                     break;
+                }
+            }
+
+            tkbc_draw_circle_with_down_arrow(download_center, radius, BLANK);
+            DrawCircleLinesV(download_center, radius, TKBC_UI_BLACK);
+
+            if (CheckCollisionPointCircle(mouse, download_center, radius)) {
+                tkbc_draw_circle_with_down_arrow(download_center, radius, TKBC_UI_DARKPURPLE_ALPHA);
+                tooltip_download = true;
+                if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                    tkbc_draw_circle_with_down_arrow(download_center, radius, TKBC_UI_PURPLE_ALPHA);
+                    tkbc_download_kite_design_png(env, &_tkbc_get_asset_kite_design(i));
                 }
             }
         }
@@ -5147,6 +5211,15 @@ bool tkbc_display_kite_designs(Env *env, Rectangle display_box, float padding) {
 
     if (tooltip_deletion_x) {  // tooltip for the delete X circles
         const char *tooltip_text = "delete";
+        const int font_size = 18;
+        const float spacing = 2;
+        Vector2 text_size = MeasureTextEx(env->font, tooltip_text, font_size, spacing);
+        tkbc_draw_tool_tip(env, env->font, mouse, text_size.x + padding, text_size.y, tooltip_text, font_size, spacing,
+                           padding / 2);
+    }
+
+    if (tooltip_download) {
+        const char *tooltip_text = "download";
         const int font_size = 18;
         const float spacing = 2;
         Vector2 text_size = MeasureTextEx(env->font, tooltip_text, font_size, spacing);
@@ -5270,6 +5343,33 @@ void tkbc_draw_circle_with_x(Vector2 center, float radius, Color color) {
         };
         DrawLineEx(start_position, end_position, 3, TKBC_UI_BLACK);
     }
+}
+
+/**
+ * @brief Draws a filled circle with a downward arrow inside it.
+ *
+ * @param center The center of the circle.
+ * @param radius The radius of the circle.
+ * @param color The fill color of the circle.
+ */
+void tkbc_draw_circle_with_down_arrow(Vector2 center, float radius, Color color) {
+    DrawCircleV(center, radius, color);
+
+    const float inner = radius * 0.45f;
+    const float shaft_half = inner * 0.22f;
+    const float head_half_width = inner * 0.70f;
+    const float top = center.y - inner;
+    const float bottom = center.y + inner;
+    const float shaft_bottom = center.y + inner * 0.10f;
+
+    // Arrow shaft.
+    DrawRectangleV((Vector2){.x = center.x - shaft_half, .y = top},
+                   (Vector2){.x = shaft_half * 2.0f, .y = shaft_bottom - top}, TKBC_UI_BLACK);
+    // Arrow head.
+    Vector2 head_left = {.x = center.x - head_half_width, .y = shaft_bottom};
+    Vector2 head_right = {.x = center.x + head_half_width, .y = shaft_bottom};
+    Vector2 head_tip = {.x = center.x, .y = bottom};
+    DrawTriangle(head_left, head_tip, head_right, TKBC_UI_BLACK);
 }
 
 /**
