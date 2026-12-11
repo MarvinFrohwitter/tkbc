@@ -101,7 +101,10 @@ Vector2 tkbc_calculate_start_position(Env *env, Kite_States *kite_states, size_t
 void tkbc_kite_array_start_position(Env *env, Kite_States *kite_states, size_t window_width, size_t window_height,
                                     bool set_defaults);
 
+// This is a little bit UI handling so the server should not use that.
+#ifndef TKBC_SERVER
 void tkbc_file_handler(Env *env);
+#endif
 bool tkbc_check_collision_point_kite(Vector2 point, Kite *kite);
 void tkbc_set_kite_defaults(Kite *kite, bool is_generated);
 void tkbc_set_kite_state_defaults(Kite_State *state);

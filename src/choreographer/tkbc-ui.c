@@ -4828,6 +4828,58 @@ static float tkbc_kite_design_stride(Env *env, int design_width, int design_heig
     return design_height * scale + padding + actual_padding;
 }
 
+bool tkbc_import_kite_design_from_file(const char *file_path, bool is_dual_line) {
+    bool ok = false;
+    unsigned char *png = NULL;
+    if (file_path == NULL) {
+        return ok;
+    }
+
+    Image image = LoadImage(file_path);
+    if (!IsImageValid(image)) {
+        tkbc_fprintf(stderr, "ERROR", "Could not load dropped kite design image: %s\n", file_path);
+        return ok;
+    }
+    if (image.format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) {
+        ImageFormat(&image, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    }
+
+    int png_size = 0;
+    uint64_t hash = 0;
+    png = tkbc_export_image_png_fast_with_hash(image, &png_size, &hash);
+    if (png == NULL || png_size <= 0) {
+        tkbc_fprintf(stderr, "ERROR", "Could not encode dropped kite design image: %s\n", file_path);
+        check_return(false);
+    }
+
+    UUID existing_id = tkbc_uuid_nil();
+    if (tkbc_image_already_exitst_in_assets_with_hash(image, hash, &existing_id)) {
+        tkbc_fprintf(stdout, "INFO", "Dropped kite design already exists: %s\n", file_path);
+        check_return(true);
+    }
+
+    UUID new_id = tkbc_append_compressed_kite_image_with_id(png, png_size, image.width, image.height, hash,
+                                                            tkbc_uuid_generate(), is_dual_line);
+    if (tkbc_uuid_is_nil(new_id)) {
+        tkbc_fprintf(stderr, "ERROR", "Could not append dropped kite design: %s\n", file_path);
+        check_return(false);
+    }
+
+    Kite_Image upload = {
+        .normal = image,
+        .compressed_size = 0,
+        .content_hash = hash,
+    };
+    tkbc_load_kite_texture_from_kite_image(upload, new_id);
+
+    tkbc_fprintf(stdout, "INFO", "Imported kite design: %s\n", file_path);
+
+check:
+    UnloadImage(image);
+    free(png);
+    return ok;
+}
+
 static bool tkbc_download_kite_design_png(Env *env, Asset *design_asset) {
     bool ok = false;
     if (design_asset == NULL || design_asset->type != ASSETS_KITE_DESIGN) {
@@ -4942,6 +4994,7 @@ bool tkbc_display_kite_designs(Env *env, Rectangle display_box, float padding) {
     size_t top_box = env->kite_designs_top_interaction_box;
 
     Rectangle shadow;
+    bool tooltip_upload = false;
     tkbc_BeginScissorMode(base);
     {
         shadow.x = display_box.x;
@@ -4956,6 +5009,36 @@ bool tkbc_display_kite_designs(Env *env, Rectangle display_box, float padding) {
         shadow.width *= 1.1;
         shadow.height *= 1.35;
         DrawRectangleRoundedLinesEx(shadow, 0.25, 20, 3, TKBC_UI_BLACK);
+
+        Rectangle colorizer_collision = shadow;
+        colorizer_collision.y = display_box.y;
+        colorizer_collision.height = shadow.height + (shadow.y - display_box.y);
+
+        // Upload button on the right side of the displayed colorizer.
+        {
+            float shadow_thick_x = (display_box.x - (shadow.x));
+            float ring_box_difference_to_shadow_box = ring_box_x_width;
+            float remaing_width_in_container = display_box.width - (shadow.width - shadow_thick_x) -
+                                               env->kite_designs_scrollbar.base.width -
+                                               ring_box_difference_to_shadow_box;
+            float radius = (remaing_width_in_container - 2 * padding) * 0.75f;
+            if (radius > 0) {
+                Vector2 upload_center = {
+                    .x = base.x + base.width - padding - env->kite_designs_scrollbar.base.width - radius,
+                    .y = colorizer_collision.y + colorizer_collision.height * 0.5f,
+                };
+                tkbc_draw_circle_with_up_arrow(upload_center, radius, BLANK);
+                DrawCircleLinesV(upload_center, radius, TKBC_UI_BLACK);
+                if (CheckCollisionPointCircle(GetMousePosition(), upload_center, radius)) {
+                    tkbc_draw_circle_with_up_arrow(upload_center, radius, TKBC_UI_DARKPURPLE_ALPHA);
+                    tooltip_upload = true;
+                    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                        tkbc_draw_circle_with_up_arrow(upload_center, radius, TKBC_UI_PURPLE_ALPHA);
+                        env->kite_design_upload_mode = !env->kite_design_upload_mode;
+                    }
+                }
+            }
+        }
 
         if (!env->color_picker_window_picking) {
             Vector2 mouse = GetMousePosition();
@@ -5009,6 +5092,55 @@ bool tkbc_display_kite_designs(Env *env, Rectangle display_box, float padding) {
     // The scrollable designs are displayed below the always visible KITE_COLORIZER.
     display_box.y += colorizer_stride;
     display_box.height -= colorizer_stride;
+
+    if (env->kite_design_upload_mode) {
+        // Keep the drop zone at a fixed position/size (based on the bigger colorizer)
+        // so it doesn't jump when switching between quad/dual colorizer.
+        float fixed_colorizer_stride = colorizer_stride;
+        {
+            Asset *quad = tkbc_get_colorizer_asset(false);
+            Asset *dual = tkbc_get_colorizer_asset(true);
+            Texture2D tq = tkbc_get_kite_texture(quad);
+            Texture2D td = tkbc_get_kite_texture(dual);
+            float q_stride = tkbc_kite_design_stride(env, tq.width, tq.height, scale_factor, padding, actual_padding);
+            float d_stride = tkbc_kite_design_stride(env, td.width, td.height, scale_factor, padding, actual_padding);
+            fixed_colorizer_stride = q_stride > d_stride ? q_stride : d_stride;
+        }
+        float drop_gap = padding;
+        Rectangle drop_zone = {
+            .x = display_box.x - ring_box_x_width,
+            .y = (display_box.y - colorizer_stride) + fixed_colorizer_stride + drop_gap,
+            .width = base.width - 2 * padding,
+            .height = fixed_colorizer_stride,
+        };
+        Color drop_bg = TKBC_UI_DARKPURPLE_ALPHA;
+        drop_bg.a = 55;
+        DrawRectangleRounded(drop_zone, 0.15f, 20, drop_bg);
+        DrawRectangleRoundedLinesEx(drop_zone, 0.15f, 20, 2, TKBC_UI_BLACK);
+
+        const char *line1 = "Drop image here";
+        const char *line2 = env->colorizer_111 ? "as dual line kite design" : "as quad line kite design";
+        const int fs = 18;
+        Vector2 s1 = MeasureTextEx(env->font, line1, fs, 2);
+        Vector2 s2 = MeasureTextEx(env->font, line2, fs, 2);
+        float cx = drop_zone.x + drop_zone.width * 0.5f;
+        float cy = drop_zone.y + drop_zone.height * 0.5f;
+        DrawTextEx(env->font, line1, (Vector2){cx - s1.x * 0.5f, cy - s1.y - 4}, fs, 2, TKBC_UI_BLACK);
+        DrawTextEx(env->font, line2, (Vector2){cx - s2.x * 0.5f, cy + 4}, fs, 2, TKBC_UI_BLACK);
+
+        EndScissorMode();
+
+        if (tooltip_upload) {
+            const char *tooltip_text = "upload (cancel)";
+            const int font_size = 18;
+            const float spacing_t = 2;
+            Vector2 text_size = MeasureTextEx(env->font, tooltip_text, font_size, spacing_t);
+            tkbc_draw_tool_tip(env, env->font, GetMousePosition(), text_size.x + padding, text_size.y, tooltip_text,
+                               font_size, spacing_t, padding / 2);
+        }
+
+        return tooltip_kite_design_selection;
+    }
 
     bool tooltip_deletion_x = false;
     bool tooltip_download = false;
@@ -5209,6 +5341,15 @@ bool tkbc_display_kite_designs(Env *env, Rectangle display_box, float padding) {
     tkbc_scrollbar(&env->kite_designs_scrollbar, base, scrollbar_row_step, scrollable_amount, visible_rows,
                    &env->kite_designs_top_interaction_box);
 
+    if (tooltip_upload) {
+        const char *tooltip_text = env->kite_design_upload_mode ? "upload (cancel)" : "upload";
+        const int font_size = 18;
+        const float spacing_t = 2;
+        Vector2 text_size = MeasureTextEx(env->font, tooltip_text, font_size, spacing_t);
+        tkbc_draw_tool_tip(env, env->font, mouse, text_size.x + padding, text_size.y, tooltip_text, font_size,
+                           spacing_t, padding / 2);
+    }
+
     if (tooltip_deletion_x) {  // tooltip for the delete X circles
         const char *tooltip_text = "delete";
         const int font_size = 18;
@@ -5370,6 +5511,33 @@ void tkbc_draw_circle_with_down_arrow(Vector2 center, float radius, Color color)
     Vector2 head_right = {.x = center.x + head_half_width, .y = shaft_bottom};
     Vector2 head_tip = {.x = center.x, .y = bottom};
     DrawTriangle(head_left, head_tip, head_right, TKBC_UI_BLACK);
+}
+
+/**
+ * @brief Draws a filled circle with an upward arrow inside it.
+ *
+ * @param center The center of the circle.
+ * @param radius The radius of the circle.
+ * @param color The fill color of the circle.
+ */
+void tkbc_draw_circle_with_up_arrow(Vector2 center, float radius, Color color) {
+    DrawCircleV(center, radius, color);
+
+    const float inner = radius * 0.45f;
+    const float shaft_half = inner * 0.22f;
+    const float head_half_width = inner * 0.70f;
+    const float top = center.y - inner;
+    const float bottom = center.y + inner;
+    const float shaft_top = center.y - inner * 0.10f;
+
+    // Arrow shaft.
+    DrawRectangleV((Vector2){.x = center.x - shaft_half, .y = shaft_top},
+                   (Vector2){.x = shaft_half * 2.0f, .y = bottom - shaft_top}, TKBC_UI_BLACK);
+    // Arrow head.
+    Vector2 head_left = {.x = center.x - head_half_width, .y = shaft_top};
+    Vector2 head_right = {.x = center.x + head_half_width, .y = shaft_top};
+    Vector2 head_tip = {.x = center.x, .y = top};
+    DrawTriangle(head_right, head_tip, head_left, TKBC_UI_BLACK);
 }
 
 /**

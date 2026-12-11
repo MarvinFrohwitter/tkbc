@@ -747,6 +747,7 @@ typedef struct {
     Scrollbar kite_designs_scrollbar;         // The scrollbar of the color_picker color pallet.
     size_t kite_designs_top_interaction_box;  // The current first displayed row of the
                                               // scrollable color pallet.
+    bool kite_design_upload_mode;             // When true, the kite design list shows an upload drop zone.
 
     bool script_menu_interaction;            // The status if the menu that displays all the
                                              // available scripts is currently displays.

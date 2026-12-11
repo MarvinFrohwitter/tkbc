@@ -639,6 +639,8 @@ void tkbc_kite_array_start_position(Env *env, Kite_States *kite_states, size_t w
     }
 }
 
+// This is a little bit UI handling so the server should not use that
+#ifndef TKBC_SERVER
 /**
  * @brief The function handles the drag and dropped files.
  *
@@ -658,6 +660,14 @@ void tkbc_file_handler(Env *env) {
             tkbc_fprintf(stderr, "INFO", "FILE: PATH: %s\n", file_path);
             const char *extension = GetFileExtension(file_path);
             if (extension == NULL) {
+                continue;
+            }
+
+            if (env->kite_design_upload_mode) {
+                bool is_dual_line = env->colorizer_111;
+                if (tkbc_import_kite_design_from_file(file_path, is_dual_line)) {
+                    env->kite_design_upload_mode = false;
+                }
                 continue;
             }
 
@@ -781,6 +791,7 @@ void tkbc_file_handler(Env *env) {
         UnloadDroppedFiles(file_path_list);
     }
 }
+#endif
 
 /**
  * @brief This function checks if the given point intersect with the kite structure.
