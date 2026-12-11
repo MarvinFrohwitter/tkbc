@@ -664,10 +664,11 @@ void tkbc_file_handler(Env *env) {
             }
 
             if (env->kite_design_upload_mode) {
-                bool is_dual_line = env->colorizer_111;
-                if (tkbc_import_kite_design_from_file(file_path, is_dual_line)) {
-                    env->kite_design_upload_mode = false;
+                if (strcmp(extension, ".png") == 0 || strcmp(extension, ".jpg") == 0 || strcmp(extension, ".jpeg") == 0 ||
+                    strcmp(extension, ".bmp") == 0 || strcmp(extension, ".qoi") == 0) {
+                    tkbc_import_kite_design_from_file(file_path, env->colorizer_111);
                 }
+                env->kite_design_upload_mode = false;
                 continue;
             }
 
