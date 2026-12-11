@@ -4946,7 +4946,7 @@ bool tkbc_display_kite_designs(Env *env, Rectangle display_box, float padding) {
     // Subtract Quadline colorizer and Dualline colorizer.
     size_t scrollable_amount = total_amount - 1 - 1;
 
-    float actual_padding = padding * 2;
+    float actual_padding = padding * 3;
 
     Asset *active_colorizer = tkbc_get_colorizer_asset(env->colorizer_111);
     Texture2D t = tkbc_get_kite_texture(active_colorizer);
