@@ -4844,6 +4844,16 @@ bool tkbc_import_kite_design_from_file(const char *file_path, bool is_dual_line)
         ImageFormat(&image, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
     }
 
+    // Scale to the target colorizer dimensions so imported designs are compatible.
+    Asset *target_colorizer = tkbc_get_colorizer_asset(is_dual_line);
+    if (target_colorizer != NULL) {
+        int target_w = target_colorizer->as.kite_image.normal.width;
+        int target_h = target_colorizer->as.kite_image.normal.height;
+        if (target_w > 0 && target_h > 0 && (image.width != target_w || image.height != target_h)) {
+            ImageResize(&image, target_w, target_h);
+        }
+    }
+
     int png_size = 0;
     uint64_t hash = 0;
     png = tkbc_export_image_png_fast_with_hash(image, &png_size, &hash);
