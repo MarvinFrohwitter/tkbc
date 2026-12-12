@@ -679,6 +679,18 @@ typedef struct {
     Process *ffmpeg;        // The pipe and pid of the ffmpeg subprocess.
     char *sound_file_name;  // The name of the sound file that should be included
                             // in the rendered video.
+    unsigned char *music_data;  // Raw music bytes of the currently loaded song (shared over network).
+    size_t music_data_size;     // Size of music_data in bytes.
+    bool music_is_playing;      // Shared playback state (authoritative on server for sync).
+    float music_position;       // Last known playback position in seconds.
+    bool music_pending_upload;  // Newly loaded locally and needs to be sent to server.
+    bool music_pending_play;
+    float music_pending_play_pos;
+    bool music_pending_pause;
+    float music_pending_pause_pos;
+    bool music_seek_commit;
+    float music_seek_commit_pos;
+    double music_server_time; // server monotonic time when music_position was sampled
     bool recording;         // The state if the recording of the window.
     bool rendering;         // The state of the rendering ffmpeg process
 

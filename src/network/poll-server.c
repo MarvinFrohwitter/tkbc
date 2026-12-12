@@ -1281,7 +1281,7 @@ bool tkbc_received_message_handler(Client *client) {
             goto err;
         }
 
-        static_assert(MESSAGE_COUNT == 23, "NEW MESSAGE_COUNT WAS INTRODUCED");
+        static_assert(MESSAGE_COUNT == 28, "NEW MESSAGE_COUNT WAS INTRODUCED");
         switch (kind) {
         case MESSAGE_HELLO: {
             if (!tkbc_messages_hello_verification(&reader, "Hello server from client!" PROTOCOL_VERSION)) {
@@ -1310,6 +1310,29 @@ bool tkbc_received_message_handler(Client *client) {
             if (env->script != NULL) {
                 tkbc_message_script_meta_data_write_to_send_msg_buffer(client, env->script->id, env->script->count,
                                                                        env->frames->frames_index);
+            }
+            // Sync currently loaded music to the joining client.
+            if (env->music_data && env->music_data_size > 0) {
+                size_t moff = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, MESSAGE_MUSIC_LOAD);
+                tkbc_message_write_c_string(&client->send_msg_buffer, &client->send_msg_buffer_space,
+                                            env->sound_file_name ? env->sound_file_name : "music.mp3");
+                tkbc_message_write_u64(&client->send_msg_buffer, &client->send_msg_buffer_space, (uint64_t)env->music_data_size);
+                tkbc_message_write_bytes(&client->send_msg_buffer, &client->send_msg_buffer_space, env->music_data, env->music_data_size);
+                tkbc_message_write_end(&client->send_msg_buffer, moff);
+
+                // Also sync playback state/position. If music is playing, compensate
+                // for time elapsed since the server last saw a position update.
+                float sync_pos = env->music_position;
+                if (env->music_is_playing && env->music_server_time > 0) {
+                    double now = tkbc_get_time();
+                    double elapsed = now - env->music_server_time;
+                    if (elapsed > 0) sync_pos += (float)elapsed;
+                }
+                if (sync_pos < 0) sync_pos = 0;
+                uint8_t k = env->music_is_playing ? MESSAGE_MUSIC_PLAY : MESSAGE_MUSIC_PAUSE;
+                size_t poff = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, k);
+                tkbc_message_write_f32(&client->send_msg_buffer, &client->send_msg_buffer_space, sync_pos);
+                tkbc_message_write_end(&client->send_msg_buffer, poff);
             }
             tkbc_message_kiteadd_write_to_all_send_msg_buffers(client->kite_id);
             tkbc_message_clientkites_write_to_send_msg_buffer(client, true);
@@ -1543,6 +1566,100 @@ bool tkbc_received_message_handler(Client *client) {
             if (!tkbc_messages_script_delete(env, &reader, client)) {
                 goto err;
             }
+        } break;
+        case MESSAGE_MUSIC_LOAD: {
+            char *name = NULL;
+            size_t name_len = 0;
+            if (!tkbc_message_read_c_string(&reader, space_get_tspace(), &name, &name_len)) {
+                space_reset_tspace();
+                goto err;
+            }
+            uint64_t data_size = 0;
+            if (!tkbc_message_read_u64(&reader, &data_size) || data_size == 0 || data_size > (64ULL * 1024ULL * 1024ULL)) {
+                space_reset_tspace();
+                goto err;
+            }
+            unsigned char *data = (unsigned char *)malloc((size_t)data_size);
+            if (!data) { space_reset_tspace(); goto err; }
+            if (!tkbc_message_read_bytes(&reader, data, (size_t)data_size)) {
+                free(data);
+                space_reset_tspace();
+                goto err;
+            }
+            // Store on server (authoritative copy)
+            if (env->music_data) free(env->music_data);
+            env->music_data = data;
+            env->music_data_size = (size_t)data_size;
+            if (env->sound_file_name) { free(env->sound_file_name); env->sound_file_name = NULL; }
+            env->sound_file_name = name ? strdup(name) : strdup("music.mp3");
+            env->music_position = 0;
+            env->music_is_playing = false;
+            env->music_server_time = tkbc_get_time();
+            // Broadcast to all other clients
+            size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(), MESSAGE_MUSIC_LOAD);
+            tkbc_message_write_c_string(&t_message, space_get_tspace(), env->sound_file_name ? env->sound_file_name : "music.mp3");
+            tkbc_message_write_u64(&t_message, space_get_tspace(), (uint64_t)env->music_data_size);
+            tkbc_message_write_bytes(&t_message, space_get_tspace(), env->music_data, env->music_data_size);
+            tkbc_message_write_end(&t_message, off);
+            tkbc_write_to_all_send_msg_buffers_except(t_message, client->socket_id);
+            tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+            space_reset_tspace();
+            tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_LOAD\n");
+        } break;
+        case MESSAGE_MUSIC_PLAY: {
+            float pos = 0;
+            if (!tkbc_message_read_f32(&reader, &pos)) goto err;
+            env->music_position = pos;
+            env->music_is_playing = true;
+            env->music_server_time = tkbc_get_time();
+            size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(), MESSAGE_MUSIC_PLAY);
+            tkbc_message_write_f32(&t_message, space_get_tspace(), pos);
+            tkbc_message_write_end(&t_message, off);
+            tkbc_write_to_all_send_msg_buffers_except(t_message, client->socket_id);
+            tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+            tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_PLAY\n");
+        } break;
+        case MESSAGE_MUSIC_PAUSE: {
+            float pos = 0;
+            if (!tkbc_message_read_f32(&reader, &pos)) goto err;
+            env->music_position = pos;
+            env->music_is_playing = false;
+            env->music_server_time = tkbc_get_time();
+            size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(), MESSAGE_MUSIC_PAUSE);
+            tkbc_message_write_f32(&t_message, space_get_tspace(), pos);
+            tkbc_message_write_end(&t_message, off);
+            tkbc_write_to_all_send_msg_buffers_except(t_message, client->socket_id);
+            tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+            tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_PAUSE\n");
+        } break;
+        case MESSAGE_MUSIC_SEEK: {
+            float pos = 0;
+            if (!tkbc_message_read_f32(&reader, &pos)) goto err;
+            env->music_position = pos;
+            env->music_server_time = tkbc_get_time();
+            size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(), MESSAGE_MUSIC_SEEK);
+            tkbc_message_write_f32(&t_message, space_get_tspace(), pos);
+            tkbc_message_write_end(&t_message, off);
+            tkbc_write_to_all_send_msg_buffers_except(t_message, client->socket_id);
+            tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+            tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_SEEK\n");
+        } break;
+        case MESSAGE_MUSIC_SYNC_REQUEST: {
+            // Reply with current authoritative music state/position (no broadcast).
+            if (env->music_data && env->music_data_size > 0) {
+                float sync_pos = env->music_position;
+                if (env->music_is_playing && env->music_server_time > 0) {
+                    double now = tkbc_get_time();
+                    double elapsed = now - env->music_server_time;
+                    if (elapsed > 0) sync_pos += (float)elapsed;
+                }
+                if (sync_pos < 0) sync_pos = 0;
+                uint8_t k = env->music_is_playing ? MESSAGE_MUSIC_PLAY : MESSAGE_MUSIC_PAUSE;
+                size_t off = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, k);
+                tkbc_message_write_f32(&client->send_msg_buffer, &client->send_msg_buffer_space, sync_pos);
+                tkbc_message_write_end(&client->send_msg_buffer, off);
+            }
+            tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_SYNC_REQUEST\n");
         } break;
         default: tkbc_fprintf(stderr, "ERROR", "Unknown KIND: %d\n", kind); goto err;
         }

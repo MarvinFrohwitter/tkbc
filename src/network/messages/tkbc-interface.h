@@ -45,6 +45,13 @@ typedef enum {
                              // all: the authenticated selection change together
                              // with the resulting controller count.
     MESSAGE_ADMIN_KITE_DELETION,
+
+    MESSAGE_MUSIC_LOAD,   // Client -> server: upload music file. Server -> clients: distribute it.
+    MESSAGE_MUSIC_PLAY,   // Play music from the given position.
+    MESSAGE_MUSIC_PAUSE,  // Pause music at the given position.
+    MESSAGE_MUSIC_SEEK,   // Seek music to the given position.
+    MESSAGE_MUSIC_SYNC_REQUEST, // Client -> server: request current music position/state.
+
     MESSAGE_COUNT,
 } Message_Kind;  // Messages that are supported in the current PROTOCOL_VERSION.
 
@@ -362,4 +369,44 @@ typedef enum {
  *****
  */
 
+
+/**
+ *
+ * MESSAGE_MUSIC_LOAD:
+ * Carries a music file so every client can play the same track.
+ *
+ *****
+ * MESSAGE_MUSIC_LOAD -> string file_name -> uint64 data_size -> bytes[data_size]
+ *****
+ */
+
+/**
+ *
+ * MESSAGE_MUSIC_PLAY:
+ * Start/resume playback at the given position (seconds).
+ *
+ *****
+ * MESSAGE_MUSIC_PLAY -> f32 position
+ *****
+ */
+
+/**
+ *
+ * MESSAGE_MUSIC_PAUSE:
+ * Pause playback at the given position (seconds).
+ *
+ *****
+ * MESSAGE_MUSIC_PAUSE -> f32 position
+ *****
+ */
+
+/**
+ *
+ * MESSAGE_MUSIC_SEEK:
+ * Seek playback to the given position (seconds). Keeps current play/pause state.
+ *
+ *****
+ * MESSAGE_MUSIC_SEEK -> f32 position
+ *****
+ */
 #endif  // TKBC_INTERFACE_H

@@ -18,6 +18,7 @@
 #include "tkbc-parser.h"
 #include "tkbc-script-api.h"
 #include "tkbc-script-handler.h"
+#include "tkbc-sound-handler.h"
 #include "tkbc-ui.h"
 #include "tkbc.h"
 
@@ -311,6 +312,11 @@ void tkbc_destroy_env(Env *env) {
     space_free_space(&env->live_editor.input_space);
     free(env->sound_file_name);
     env->sound_file_name = NULL;
+    if (env->music_data) {
+        free(env->music_data);
+        env->music_data = NULL;
+        env->music_data_size = 0;
+    }
     free(env->script_file_name);
     env->script_file_name = NULL;
     free(env->vanilla_kite);
@@ -760,12 +766,8 @@ void tkbc_file_handler(Env *env) {
                 if (issound) {
                     continue;
                 }
-                if (IsMusicValid(env->music)) {
-                    StopMusicStream(env->music);
-                    UnloadMusicStream(env->music);
-                }
-                env->music = LoadMusicStream(file_path);
-                if (!IsMusicValid(env->music)) {
+                // Load music into memory so it can be shared over the network.
+                if (!tkbc_music_load_from_file(env, file_path)) {
                     // No valid sound file or any other file.
                     continue;
                 }
@@ -773,16 +775,11 @@ void tkbc_file_handler(Env *env) {
                 // Only take the first valid sound file. If valid sound file was discovered ignore all other files even
                 // non sound files.
                 issound = true;
-                // Checks drag and dropped audio files.
-                if (env->sound_file_name) {
-                    free(env->sound_file_name);
-                    env->sound_file_name = NULL;
-                }
-                env->sound_file_name = strdup(file_path);
-                if (env->sound_file_name == NULL) {
-                    tkbc_fprintf(stderr, "ERROR", "The allocation has failed in: %s: %d: %s\n", __FILE__, __LINE__,
-                                 strerror(errno));
-                }
+                // Mark for network upload (client will send to server).
+                env->music_pending_upload = true;
+                // Newly loaded track starts paused at 0.
+                env->music_is_playing = false;
+                env->music_position = 0;
             }
         }
 
