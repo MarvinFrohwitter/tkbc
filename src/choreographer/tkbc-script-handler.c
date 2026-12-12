@@ -3541,6 +3541,12 @@ void tkbc_input_handler_script(Env *env) {
         tkbc_kite_array_start_position(env, &env->kite_array, env->window_width, env->window_height, true);
     }
 
+    // UI button toggle (offline/standalone).
+    if (env->script_toggle_pending) {
+        tkbc_toggle_script_execution(env);
+        env->script_toggle_pending = false;
+    }
+
     // KEY_SPACE
     if (tkbc_check_keymaps_full(env->keymaps, KMH_TOGGLE_SCRIPT_EXECUTION, KEY_MAP_CHECK_KEY_PRESSED)) {
         tkbc_toggle_script_execution(env);
@@ -3663,7 +3669,9 @@ void tkbc_scrub_to_index(Env *env, size_t target_index) {
  * @param env The global state of the application.
  */
 void tkbc_toggle_script_execution(Env *env) {
-    if (!env->frames) {
+    // Allow toggle even when frames pointer isn't set locally (network UI state),
+    // but ignore when there is no script context at all.
+    if (!env->frames && !env->script && tkbc_uuid_is_nil(env->server_script_id)) {
         return;
     }
     env->script_finished = !env->script_finished;

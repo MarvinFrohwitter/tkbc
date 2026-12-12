@@ -146,10 +146,9 @@ void tkbc_assign_values_to_kitestate_from_source(Kite_State *state, float x, flo
     // switches to another script those messages can still arrive and would
     // otherwise reactivate a kite of the previous script. Reject them using
     // the ownership recorded when the kite was generated.
-    bool stale_script_edit = is_script_kite && source_kite_id >= 0 &&
-                             !tkbc_uuid_is_nil(state->owner_script_id) &&
-                             (tkbc_uuid_is_nil(active_script_id) ||
-                              !tkbc_uuid_equals(state->owner_script_id, active_script_id));
+    bool stale_script_edit =
+        is_script_kite && source_kite_id >= 0 && !tkbc_uuid_is_nil(state->owner_script_id) &&
+        (tkbc_uuid_is_nil(active_script_id) || !tkbc_uuid_equals(state->owner_script_id, active_script_id));
     if (stale_script_edit) {
         state->is_active = false;
         state->is_kite_input_handler_active = false;
@@ -644,4 +643,12 @@ bool tkbc_parse_message_kite_value(Message *reader, size_t *kite_id, float *x, f
         return false;
     }
     return tkbc_message_read_bool(reader, is_script_kite);
+}
+
+/**
+ * @brief The function appends the MESSAGE_SCRIPT_TOGGLE
+ */
+void tkbc_message_append_script_toggle(Message *message_buffer, Space *space) {
+    size_t offset = tkbc_message_write_begin(message_buffer, space, MESSAGE_SCRIPT_TOGGLE);
+    tkbc_message_write_end(message_buffer, offset);
 }

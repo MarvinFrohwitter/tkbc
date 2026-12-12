@@ -32,5 +32,6 @@ bool tkbc_parse_message_kite_value(Message *reader, size_t *kite_id, float *x, f
                                    Space *data_space, unsigned char **texture_data, int *texture_data_size,
                                    UUID *inline_texture_id, bool *is_reversed, bool *is_active, bool *is_script_kite,
                                    bool *is_dual_line);
+void tkbc_message_append_script_toggle(Message *message_buffer, Space *space);
 
 #endif  // TKBC_NETWORK_COMMON_H

@@ -658,6 +658,8 @@ typedef struct {
     bool script_loading;  // Indicates if the script is loaded that si needed to
                           // functions like scrubbing when the user can not even
                           // see the script.
+    bool script_toggle_pending; // UI requested script play/pause toggle.
+    bool transport_linked;      // When true, one transport button controls music+script together.
 
     int fps;               // The fps of the application.
     size_t window_width;   // The window width of the application.
@@ -691,6 +693,7 @@ typedef struct {
     bool music_seek_commit;
     float music_seek_commit_pos;
     double music_server_time; // server monotonic time when music_position was sampled
+    double music_last_local_action_time; // suppress stale sync responses right after local action
     bool recording;         // The state if the recording of the window.
     bool rendering;         // The state of the rendering ffmpeg process
 

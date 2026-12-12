@@ -3,8 +3,8 @@
 
 #include "../global/tkbc-popup.h"
 #include "tkbc-network-common.h"
-#include <stdint.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 void tkbc_client_usage(const char *program_name);
 bool tkbc_client_commandline_check(int argc, const char *program_name);

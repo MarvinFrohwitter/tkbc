@@ -1185,40 +1185,34 @@ void tkbc_message_clientkites_write_to_all_send_msg_buffers(bool overwrite_is_ac
  * @param script_id The id of the script.
  * @param script_count The number of scripts known to the server.
  * @param frames_index The index of the frames block described by the message.
+ * @param script_finished Whether script playback is currently paused/finished.
  */
-void tkbc_message_script_meta_data(Message *message, UUID script_id, size_t script_count, size_t frames_index) {
+void tkbc_message_script_meta_data(Message *message, UUID script_id, size_t script_count, size_t frames_index,
+                                   bool script_finished) {
     size_t off = tkbc_message_write_begin(message, space_get_tspace(), MESSAGE_SCRIPT_META_DATA);
     tkbc_message_write_uuid(message, space_get_tspace(), script_id);
     tkbc_message_write_u64(message, space_get_tspace(), (uint64_t) script_count);
     tkbc_message_write_u64(message, space_get_tspace(), (uint64_t) frames_index);
+    tkbc_message_write_bool(message, space_get_tspace(), script_finished);
     tkbc_message_write_end(message, off);
 }
 
 /**
  * @brief Sends script meta data to all connected clients.
- *
- * @param script_id The id of the script.
- * @param script_count The number of scripts known to the server.
- * @param frames_index The index of the frames block described by the message.
  */
 void tkbc_message_script_meta_data_write_to_all_send_msg_buffers(UUID script_id, size_t script_count,
-                                                                 size_t frames_index) {
-    tkbc_message_script_meta_data(&t_message, script_id, script_count, frames_index);
+                                                                 size_t frames_index, bool script_finished) {
+    tkbc_message_script_meta_data(&t_message, script_id, script_count, frames_index, script_finished);
     tkbc_write_to_all_send_msg_buffers(t_message);
     tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
 }
 
 /**
  * @brief Sends script meta data to a single client.
- *
- * @param client The client that receives the message.
- * @param script_id The id of the script.
- * @param script_count The number of scripts known to the server.
- * @param frames_index The index of the frames block described by the message.
  */
 void tkbc_message_script_meta_data_write_to_send_msg_buffer(Client *client, UUID script_id, size_t script_count,
-                                                            size_t frames_index) {
-    tkbc_message_script_meta_data(&t_message, script_id, script_count, frames_index);
+                                                            size_t frames_index, bool script_finished) {
+    tkbc_message_script_meta_data(&t_message, script_id, script_count, frames_index, script_finished);
     tkbc_write_to_send_msg_buffer(client, t_message);
     tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
 }
@@ -1309,16 +1303,19 @@ bool tkbc_received_message_handler(Client *client) {
             // script-only snapshot.
             if (env->script != NULL) {
                 tkbc_message_script_meta_data_write_to_send_msg_buffer(client, env->script->id, env->script->count,
-                                                                       env->frames->frames_index);
+                                                                       env->frames->frames_index, env->script_finished);
             }
             // Sync currently loaded music to the joining client.
             if (env->music_data && env->music_data_size > 0) {
-                size_t moff = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, MESSAGE_MUSIC_LOAD);
+                size_t off = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space,
+                                                      MESSAGE_MUSIC_LOAD);
                 tkbc_message_write_c_string(&client->send_msg_buffer, &client->send_msg_buffer_space,
                                             env->sound_file_name ? env->sound_file_name : "music.mp3");
-                tkbc_message_write_u64(&client->send_msg_buffer, &client->send_msg_buffer_space, (uint64_t)env->music_data_size);
-                tkbc_message_write_bytes(&client->send_msg_buffer, &client->send_msg_buffer_space, env->music_data, env->music_data_size);
-                tkbc_message_write_end(&client->send_msg_buffer, moff);
+                tkbc_message_write_u64(&client->send_msg_buffer, &client->send_msg_buffer_space,
+                                       (uint64_t) env->music_data_size);
+                tkbc_message_write_bytes(&client->send_msg_buffer, &client->send_msg_buffer_space, env->music_data,
+                                         env->music_data_size);
+                tkbc_message_write_end(&client->send_msg_buffer, off);
 
                 // Also sync playback state/position. If music is playing, compensate
                 // for time elapsed since the server last saw a position update.
@@ -1326,13 +1323,13 @@ bool tkbc_received_message_handler(Client *client) {
                 if (env->music_is_playing && env->music_server_time > 0) {
                     double now = tkbc_get_time();
                     double elapsed = now - env->music_server_time;
-                    if (elapsed > 0) sync_pos += (float)elapsed;
+                    if (elapsed > 0) sync_pos += (float) elapsed;
                 }
                 if (sync_pos < 0) sync_pos = 0;
                 uint8_t k = env->music_is_playing ? MESSAGE_MUSIC_PLAY : MESSAGE_MUSIC_PAUSE;
-                size_t poff = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, k);
+                off = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, k);
                 tkbc_message_write_f32(&client->send_msg_buffer, &client->send_msg_buffer_space, sync_pos);
-                tkbc_message_write_end(&client->send_msg_buffer, poff);
+                tkbc_message_write_end(&client->send_msg_buffer, off);
             }
             tkbc_message_kiteadd_write_to_all_send_msg_buffers(client->kite_id);
             tkbc_message_clientkites_write_to_send_msg_buffer(client, true);
@@ -1546,6 +1543,22 @@ bool tkbc_received_message_handler(Client *client) {
             // because you want to be able to pause the script.
             tkbc_toggle_script_execution(env);
 
+            // Broadcast so all clients (including sender) update local UI state.
+            {
+                tkbc_message_append_script_toggle(&t_message, space_get_tspace());
+                tkbc_write_to_all_send_msg_buffers(t_message);
+                tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+            }
+            // Also broadcast authoritative play/pause state.
+            if (env->script && env->frames) {
+                tkbc_message_script_meta_data_write_to_all_send_msg_buffers(
+                    env->script->id, env->script->count, env->frames->frames_index, env->script_finished);
+            } else if (!tkbc_uuid_is_nil(env->server_script_id)) {
+                tkbc_message_script_meta_data_write_to_all_send_msg_buffers(
+                    env->server_script_id, env->server_script_frames_count, env->server_script_frames_index,
+                    env->script_finished);
+            }
+
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "SCRIPT_TOGGLE\n");
         } break;
         case MESSAGE_SCRIPT_NEXT: {
@@ -1575,13 +1588,17 @@ bool tkbc_received_message_handler(Client *client) {
                 goto err;
             }
             uint64_t data_size = 0;
-            if (!tkbc_message_read_u64(&reader, &data_size) || data_size == 0 || data_size > (64ULL * 1024ULL * 1024ULL)) {
+            if (!tkbc_message_read_u64(&reader, &data_size) || data_size == 0 ||
+                data_size > (64ULL * 1024ULL * 1024ULL)) {
                 space_reset_tspace();
                 goto err;
             }
-            unsigned char *data = (unsigned char *)malloc((size_t)data_size);
-            if (!data) { space_reset_tspace(); goto err; }
-            if (!tkbc_message_read_bytes(&reader, data, (size_t)data_size)) {
+            unsigned char *data = (unsigned char *) malloc((size_t) data_size);
+            if (!data) {
+                space_reset_tspace();
+                goto err;
+            }
+            if (!tkbc_message_read_bytes(&reader, data, (size_t) data_size)) {
                 free(data);
                 space_reset_tspace();
                 goto err;
@@ -1589,16 +1606,22 @@ bool tkbc_received_message_handler(Client *client) {
             // Store on server (authoritative copy)
             if (env->music_data) free(env->music_data);
             env->music_data = data;
-            env->music_data_size = (size_t)data_size;
-            if (env->sound_file_name) { free(env->sound_file_name); env->sound_file_name = NULL; }
+            env->music_data_size = (size_t) data_size;
+            if (env->sound_file_name) {
+                free(env->sound_file_name);
+                env->sound_file_name = NULL;
+            }
             env->sound_file_name = name ? strdup(name) : strdup("music.mp3");
             env->music_position = 0;
             env->music_is_playing = false;
-            env->music_server_time = tkbc_get_time();
+            // No authoritative position until a real play/pause/seek arrives.
+            // Prevents sync replies from resetting clients to start.
+            env->music_server_time = 0;
             // Broadcast to all other clients
             size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(), MESSAGE_MUSIC_LOAD);
-            tkbc_message_write_c_string(&t_message, space_get_tspace(), env->sound_file_name ? env->sound_file_name : "music.mp3");
-            tkbc_message_write_u64(&t_message, space_get_tspace(), (uint64_t)env->music_data_size);
+            tkbc_message_write_c_string(&t_message, space_get_tspace(),
+                                        env->sound_file_name ? env->sound_file_name : "music.mp3");
+            tkbc_message_write_u64(&t_message, space_get_tspace(), (uint64_t) env->music_data_size);
             tkbc_message_write_bytes(&t_message, space_get_tspace(), env->music_data, env->music_data_size);
             tkbc_message_write_end(&t_message, off);
             tkbc_write_to_all_send_msg_buffers_except(t_message, client->socket_id);
@@ -1646,12 +1669,13 @@ bool tkbc_received_message_handler(Client *client) {
         } break;
         case MESSAGE_MUSIC_SYNC_REQUEST: {
             // Reply with current authoritative music state/position (no broadcast).
-            if (env->music_data && env->music_data_size > 0) {
+            // Avoid replying with default/unknown state (can reset clients to start).
+            if (env->music_data && env->music_data_size > 0 && env->music_server_time > 0) {
                 float sync_pos = env->music_position;
-                if (env->music_is_playing && env->music_server_time > 0) {
+                if (env->music_is_playing) {
                     double now = tkbc_get_time();
                     double elapsed = now - env->music_server_time;
-                    if (elapsed > 0) sync_pos += (float)elapsed;
+                    if (elapsed > 0) sync_pos += (float) elapsed;
                 }
                 if (sync_pos < 0) sync_pos = 0;
                 uint8_t k = env->music_is_playing ? MESSAGE_MUSIC_PLAY : MESSAGE_MUSIC_PAUSE;
@@ -1890,7 +1914,8 @@ bool tkbc_base_execution(void) {
 
         if (env->frames->frames_index != bindex) {
             bindex = env->frames->frames_index;
-            tkbc_message_script_meta_data_write_to_all_send_msg_buffers(env->script->id, env->script->count, bindex);
+            tkbc_message_script_meta_data_write_to_all_send_msg_buffers(env->script->id, env->script->count, bindex,
+                                                                        env->script_finished);
         }
 
         tkbc_message_clientkites_write_to_all_send_msg_buffers(false);

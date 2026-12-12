@@ -41,7 +41,7 @@ bool tkbc_messages_script_scrub(Message *reader) {
     // well so just a simple guard for compilation.
 #ifdef TKBC_SERVER
     tkbc_message_script_meta_data_write_to_all_send_msg_buffers(env->script->id, env->script->count,
-                                                                env->frames->frames_index);
+                                                                env->frames->frames_index, env->script_finished);
     // The scrub pauses execution (script_finished), so no regular per-tick
     // kite broadcast follows. Push the jumped positions explicitly, otherwise
     // clients would move the slider but keep stale kite positions.

@@ -686,6 +686,11 @@ bool received_message_handler(Message *message) {
 
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "SCRIPT_FINISHED\n");
         } break;
+        case MESSAGE_SCRIPT_TOGGLE: {
+            // Server broadcasts toggle so all clients reflect play/pause state.
+            tkbc_toggle_script_execution(env);
+            tkbc_fprintf(stderr, "MESSAGEHANDLER", "SCRIPT_TOGGLE\n");
+        } break;
         case MESSAGE_SCRIPT_DELETE: {
             if (!tkbc_messages_script_delete(env, &reader, &client)) {
                 goto err;
@@ -767,14 +772,17 @@ bool received_message_handler(Message *message) {
                 space_reset_tspace();
                 goto err;
             }
-            unsigned char *data = (unsigned char *)malloc((size_t)data_size);
-            if (!data) { space_reset_tspace(); goto err; }
-            if (!tkbc_message_read_bytes(&reader, data, (size_t)data_size)) {
+            unsigned char *data = (unsigned char *) malloc((size_t) data_size);
+            if (!data) {
+                space_reset_tspace();
+                goto err;
+            }
+            if (!tkbc_message_read_bytes(&reader, data, (size_t) data_size)) {
                 free(data);
                 space_reset_tspace();
                 goto err;
             }
-            tkbc_music_load_from_memory(env, name ? name : "music.mp3", data, (size_t)data_size);
+            tkbc_music_load_from_memory(env, name ? name : "music.mp3", data, (size_t) data_size);
             free(data);
             space_reset_tspace();
             // Ask server for the current compensated position after load finishes.
@@ -784,19 +792,46 @@ bool received_message_handler(Message *message) {
         case MESSAGE_MUSIC_PLAY: {
             float pos = 0;
             if (!tkbc_message_read_f32(&reader, &pos)) goto err;
-            tkbc_music_apply_play(env, pos);
+            // Ignore stale sync replies shortly after a local action to avoid "reset to start".
+            if ((tkbc_get_time() - env->music_last_local_action_time) < 0.5) {
+                // but still accept explicit pause/play from others? we can't distinguish; skip position jump
+                // Apply play state but keep local position if close to start-reset symptom.
+                if (!(pos < 0.25f && env->music_position > 1.0f)) {
+                    tkbc_music_apply_play(env, pos);
+                } else {
+                    tkbc_music_apply_play(env, env->music_position);
+                }
+            } else {
+                tkbc_music_apply_play(env, pos);
+            }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_PLAY\n");
         } break;
         case MESSAGE_MUSIC_PAUSE: {
             float pos = 0;
             if (!tkbc_message_read_f32(&reader, &pos)) goto err;
-            tkbc_music_apply_pause(env, pos);
+            if ((tkbc_get_time() - env->music_last_local_action_time) < 0.5) {
+                if (!(pos < 0.25f && env->music_position > 1.0f)) {
+                    tkbc_music_apply_pause(env, pos);
+                } else {
+                    tkbc_music_apply_pause(env, env->music_position);
+                }
+            } else {
+                tkbc_music_apply_pause(env, pos);
+            }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_PAUSE\n");
         } break;
         case MESSAGE_MUSIC_SEEK: {
             float pos = 0;
             if (!tkbc_message_read_f32(&reader, &pos)) goto err;
-            tkbc_music_apply_seek(env, pos);
+            if ((tkbc_get_time() - env->music_last_local_action_time) < 0.5) {
+                if (!(pos < 0.25f && env->music_position > 1.0f)) {
+                    tkbc_music_apply_seek(env, pos);
+                } else {
+                    tkbc_music_apply_seek(env, env->music_position);
+                }
+            } else {
+                tkbc_music_apply_seek(env, pos);
+            }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_SEEK\n");
         } break;
         default: tkbc_fprintf(stderr, "ERROR", "Unknown KIND: %d\n", kind); goto err;
@@ -1253,9 +1288,7 @@ void tkbc_client_input_handler_script(void) {
 
     // KEY_SPACE
     if (tkbc_check_keymaps_full(env->keymaps, KMH_TOGGLE_SCRIPT_EXECUTION, KEY_MAP_CHECK_KEY_PRESSED)) {
-        size_t offset =
-            tkbc_message_write_begin(&client.send_msg_buffer, &client.send_msg_buffer_space, MESSAGE_SCRIPT_TOGGLE);
-        tkbc_message_write_end(&client.send_msg_buffer, offset);
+        tkbc_message_append_script_toggle(&client.send_msg_buffer, &client.send_msg_buffer_space);
     }
 
     // KEY_COMMA / KEY_PERIOD: step exactly one frame collection backwards or
@@ -1270,8 +1303,7 @@ void tkbc_client_input_handler_script(void) {
             if (current > 0) {
                 tkbc_client_send_script_scrub(current - 1);
             }
-        } else if (tkbc_check_keymaps_full(env->keymaps, KMH_SCRUB_FRAME_FORWARD,
-                                           KEY_MAP_CHECK_KEY_PRESSED_REPEAT)) {
+        } else if (tkbc_check_keymaps_full(env->keymaps, KMH_SCRUB_FRAME_FORWARD, KEY_MAP_CHECK_KEY_PRESSED_REPEAT)) {
             if (current + 1 < env->server_script_frames_count) {
                 tkbc_client_send_script_scrub(current + 1);
             }
@@ -1481,6 +1513,17 @@ int main(int argc, char *argv[]) {
         // to close, so the displayed kites switch to the non-script view.
         tkbc_client_send_selected_script();
 
+        // Handle transport button toggles even when UI menus are open.
+        if (offline_mode) {
+            if (env->script_toggle_pending) {
+                tkbc_toggle_script_execution(env);
+                env->script_toggle_pending = false;
+            }
+        } else if (env->script_toggle_pending && client.socket_id != -1 && client.handshake_passed) {
+            tkbc_message_append_script_toggle(&client.send_msg_buffer, &client.send_msg_buffer_space);
+            env->script_toggle_pending = false;
+        }
+
         if (env->live_editor.active || env->script_menu_interaction || env->text_input_active ||
             env->keymaps_interaction) {
             continue;
@@ -1490,24 +1533,33 @@ int main(int argc, char *argv[]) {
         tkbc_input_music_handler(env);
         // Broadcast local music control actions to server.
         if (!offline_mode) {
+            bool can_send = client.socket_id != -1 && client.handshake_passed;
             if (env->music_seek_commit) {
-                tkbc_client_music_send_seek(&client, env, env->music_seek_commit_pos);
-                env->music_seek_commit = false;
+                if (can_send) {
+                    tkbc_client_music_send_seek(&client, env, env->music_seek_commit_pos);
+                    env->music_seek_commit = false;
+                }
+                // keep pending until we can send
             }
             if (env->music_pending_play) {
-                tkbc_client_music_send_play(&client, env, env->music_pending_play_pos);
-                env->music_pending_play = false;
+                if (can_send) {
+                    tkbc_client_music_send_play(&client, env, env->music_pending_play_pos);
+                    env->music_pending_play = false;
+                }
             }
             if (env->music_pending_pause) {
-                tkbc_client_music_send_pause(&client, env, env->music_pending_pause_pos);
-                env->music_pending_pause = false;
+                if (can_send) {
+                    tkbc_client_music_send_pause(&client, env, env->music_pending_pause_pos);
+                    env->music_pending_pause = false;
+                }
             }
 
             // Periodic sync keeps late joiners / drifting clients aligned.
             {
                 static double last_music_sync = 0;
                 double now = tkbc_get_time();
-                if (IsMusicValid(env->music) && (now - last_music_sync) > 2.0) {
+                if (IsMusicValid(env->music) && (now - last_music_sync) > 2.0 &&
+                    (now - env->music_last_local_action_time) > 1.0) {
                     last_music_sync = now;
                     tkbc_client_music_send_sync_request(&client);
                 }
@@ -1750,6 +1802,12 @@ bool tkbc_run(Env *env) {
 #ifndef RELEASE
                 tkbc_debug_print_and_export_all_scripts(NULL, env, env->tkbc_dir);
 #endif  // RELEASE
+            }
+
+            // Transport button toggle in offline mode (works even when menus are open).
+            if (env->script_toggle_pending) {
+                tkbc_toggle_script_execution(env);
+                env->script_toggle_pending = false;
             }
 
             if (!tkbc_script_finished(env)) {

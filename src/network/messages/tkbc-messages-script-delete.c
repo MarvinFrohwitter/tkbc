@@ -62,7 +62,7 @@ bool tkbc_messages_script_delete(Env *env, Message *reader, Client *client) {
             // receiving client can still see the deleted script kites as
             // active and answer a deselection with an update for a kite the
             // server has already removed.
-            tkbc_message_script_meta_data_write_to_all_send_msg_buffers(tkbc_uuid_nil(), 0, 0);
+            tkbc_message_script_meta_data_write_to_all_send_msg_buffers(tkbc_uuid_nil(), 0, 0, true);
         }
     }
 

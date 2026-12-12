@@ -13,6 +13,7 @@
 #include "tkbc-script-api.h"
 #include "tkbc-script-converter.h"
 #include "tkbc-script-handler.h"
+#include "tkbc-sound-handler.h"
 #include "tkbc-ui.h"
 #include "tkbc.h"
 
@@ -3614,28 +3615,156 @@ void tkbc_set_colorizer_texture_insted_of_texture_id(Kite_States *kite_array, UU
     }
 }
 
+static bool tkbc_ui_script_timeline_visible(Env *env) {
+    return !env->script_setup &&
+           ((env->frames && env->script && env->script->count > 0) ||
+            (!tkbc_uuid_is_nil(env->server_script_id) && env->server_script_frames_count > 0));
+}
+
 /**
- * @brief Computes the geometry for the bars stacked at the bottom of the
- * window. Slot 0 is the lowest bar, slot 1 sits directly above it.
- *
- * @param env The global state of the application.
- * @param bar The rectangle that receives the computed geometry.
- * @param slot The zero-based slot counted from the bottom of the window.
+ * @brief Computes the geometry for a bottom bar (slot 0 = lowest) and the
+ * circular transport button placed to the left of it.
  */
-static void tkbc_ui_bottom_bar_layout(Env *env, Rectangle *bar, size_t slot) {
+static void tkbc_ui_bottom_bar_layout(Env *env, Rectangle *bar, Vector2 *center, float *radius, size_t slot) {
     const float margin = 10;
     const float gap = 4;
+    const float button_gap = 10;
 
     bar->width = env->window_width / 2.0f;
     bar->height = env->window_height / 42.0f;
     bar->x = (env->window_width - bar->width) / 2.0f;
     bar->y = env->window_height - margin - bar->height - (float) slot * (bar->height + gap);
+
+    *radius = bar->height * 0.5f;
+    center->x = bar->x - button_gap - *radius;
+    center->y = bar->y + bar->height / 2.0f;
+}
+
+static bool tkbc_ui_circle_button_hit(Vector2 center, float radius, Vector2 mouse_pos) {
+    return CheckCollisionPointCircle(mouse_pos, center, radius);
+}
+
+static void tkbc_draw_circle_with_play(Vector2 center, float radius, Color color) {
+    DrawCircleV(center, radius, color);
+    // Regular triangle pointing right (rotation 0 in raylib points to the right).
+    DrawPoly((Vector2){center.x, center.y}, 3, radius * 0.45f, 0.0f, TKBC_UI_BLACK);
+}
+
+static void tkbc_draw_circle_with_pause(Vector2 center, float radius, Color color) {
+    DrawCircleV(center, radius, color);
+    const float inner = radius * 0.45f;
+    const float bar_w = inner * 0.35f;
+    const float bar_gap = inner * 0.25f;
+    float h = inner * 2.0f;
+    float y = center.y - inner;
+    DrawRectangleRec((Rectangle){.x = center.x - bar_gap / 2.0f - bar_w, .y = y, .width = bar_w, .height = h},
+                     TKBC_UI_BLACK);
+    DrawRectangleRec((Rectangle){.x = center.x + bar_gap / 2.0f, .y = y, .width = bar_w, .height = h}, TKBC_UI_BLACK);
+}
+
+static void tkbc_ui_draw_transport_button(Vector2 center, float radius, bool playing, bool hovered) {
+    Color color = hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA;
+    if (playing) {
+        tkbc_draw_circle_with_pause(center, radius, color);
+    } else {
+        tkbc_draw_circle_with_play(center, radius, color);
+    }
+}
+
+static Rectangle tkbc_ui_transport_bracket_rect(Vector2 music_center, Vector2 script_center, float radius) {
+    float x = fminf(music_center.x, script_center.x) - radius - 18.0f;
+    float y = fminf(music_center.y, script_center.y) - radius * 0.8f;
+    float w = 14.0f;
+    float h = (fabsf(script_center.y - music_center.y)) + radius * 1.6f;
+    return (Rectangle){x, y, w, h};
+}
+
+static void tkbc_ui_draw_transport_bracket(Env *env, Rectangle r, bool hovered) {
+    Color color = hovered ? TKBC_UI_PURPLE_ALPHA : TKBC_UI_DARKPURPLE_ALPHA;
+    float thick = 3.0f;
+    float x = r.x;
+    float top = r.y + 4;
+    float bottom = r.y + r.height - 4;
+    float mid = r.y + r.height / 2.0f;
+    float arm = r.width;
+
+    if (env->transport_linked) {
+        // Connected bracket: one linked control.
+        DrawLineEx((Vector2){x, top}, (Vector2){x, bottom}, thick, color);
+        DrawLineEx((Vector2){x, top}, (Vector2){x + arm, top}, thick, color);
+        DrawLineEx((Vector2){x, bottom}, (Vector2){x + arm, bottom}, thick, color);
+        DrawLineEx((Vector2){x, mid}, (Vector2){x + arm * 0.55f, mid}, thick, color);
+    } else {
+        // Disconnected bracket: split in the middle (separate controls).
+        float split = 8.0f;
+        DrawLineEx((Vector2){x, top}, (Vector2){x, mid - split}, thick, color);
+        DrawLineEx((Vector2){x, bottom}, (Vector2){x, mid + split}, thick, color);
+        DrawLineEx((Vector2){x, top}, (Vector2){x + arm, top}, thick, color);
+        DrawLineEx((Vector2){x, bottom}, (Vector2){x + arm, bottom}, thick, color);
+        DrawLineEx((Vector2){x, mid - split}, (Vector2){x + arm * 0.35f, mid - split}, thick, color);
+        DrawLineEx((Vector2){x, mid + split}, (Vector2){x + arm * 0.35f, mid + split}, thick, color);
+    }
+}
+
+static bool tkbc_ui_transport_bracket_hit(Rectangle r, Vector2 mouse_pos) {
+    Rectangle hit = {r.x - 6, r.y - 4, r.width + 12, r.height + 8};
+    return CheckCollisionPointRec(mouse_pos, hit);
+}
+
+static void tkbc_ui_transport_toggle_music(Env *env) {
+    if (!IsMusicValid(env->music)) return;
+    if (IsMusicStreamPlaying(env->music)) {
+        float pos = GetMusicTimePlayed(env->music);
+        tkbc_music_apply_pause(env, pos);
+        env->music_pending_pause = true;
+        env->music_pending_pause_pos = pos;
+        env->music_pending_play = false;
+        env->music_last_local_action_time = tkbc_get_time();
+    } else {
+        float pos = GetMusicTimePlayed(env->music);
+        tkbc_music_apply_play(env, pos);
+        env->music_pending_play = true;
+        env->music_pending_play_pos = pos;
+        env->music_pending_pause = false;
+        env->music_last_local_action_time = tkbc_get_time();
+    }
+}
+
+static void tkbc_ui_transport_toggle_combined(Env *env, bool music_available, bool script_available) {
+    bool music_playing = music_available && IsMusicStreamPlaying(env->music);
+    bool script_playing = script_available && !env->script_finished;
+    bool playing = music_playing || script_playing;
+
+    if (playing) {
+        if (music_playing) {
+            float pos = GetMusicTimePlayed(env->music);
+            tkbc_music_apply_pause(env, pos);
+            env->music_pending_pause = true;
+            env->music_pending_pause_pos = pos;
+            env->music_pending_play = false;
+            env->music_last_local_action_time = tkbc_get_time();
+        }
+        if (script_playing) {
+            env->script_toggle_pending = true;
+        }
+    } else {
+        if (music_available) {
+            float pos = GetMusicTimePlayed(env->music);
+            tkbc_music_apply_play(env, pos);
+            env->music_pending_play = true;
+            env->music_pending_play_pos = pos;
+            env->music_pending_pause = false;
+            env->music_last_local_action_time = tkbc_get_time();
+        }
+        if (script_available) {
+            env->script_toggle_pending = true;
+        }
+    }
 }
 
 /**
- * @brief Keeps both bottom bars visible for a short grace period after hover.
- *
- * @param env The global state of the application.
+ * @brief Keeps bottom-bar hover state alive for a short grace period after hover.
+ * (Bars/buttons are always drawn now; this remains for hover timing if needed.)
  */
 static void tkbc_ui_bottom_bars_hold_visible(Env *env) {
     const double hide_delay = 1.0;
@@ -3643,23 +3772,8 @@ static void tkbc_ui_bottom_bars_hold_visible(Env *env) {
 }
 
 /**
- * @brief Checks whether the shared bottom-bar hover grace period is active.
- *
- * @param env The global state of the application.
- * @return True while either bottom bar should be visible.
- */
-static bool tkbc_ui_bottom_bars_visible(Env *env) {
-    return GetTime() <= env->bottom_bars_visible_until;
-}
-
-/**
  * @brief The function provides the timeline UI slider to change the current
  * displayed frame of a script.
- *
- *
- * @param env The global state of the application.
- * @param frames_index The current frames frames_index.
- * @param frames_index_count The maximum frames that registered.
  */
 void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) {
     if (env->script_setup) {
@@ -3669,21 +3783,66 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
         return;
     }
 
-    size_t slot = IsMusicValid(env->music) ? 1 : 0;
-    tkbc_ui_bottom_bar_layout(env, &env->timeline_base, slot);
+    bool music_visible = IsMusicValid(env->music);
+    bool linked = env->transport_linked && music_visible;
+
+    size_t slot = music_visible ? 1 : 0;
+    Vector2 script_center = {0};
+    float script_radius = 0;
+    tkbc_ui_bottom_bar_layout(env, &env->timeline_base, &script_center, &script_radius, slot);
+
+    // Also compute music row geometry when linked/visible for merged control.
+    Rectangle music_bar = {0};
+    Vector2 music_center = {0};
+    float music_radius = 0;
+    if (music_visible) {
+        tkbc_ui_bottom_bar_layout(env, &music_bar, &music_center, &music_radius, 0);
+    }
 
     env->timeline_front.height = env->timeline_base.height;
     env->timeline_front.x = env->timeline_base.x;
     env->timeline_front.y = env->timeline_base.y;
 
     Vector2 mouse_pos = GetMousePosition();
-    env->timeline_hoverover = CheckCollisionPointRec(mouse_pos, env->timeline_base);
+    bool bar_hovered = CheckCollisionPointRec(mouse_pos, env->timeline_base);
+
+    Vector2 merged_center = script_center;
+    float merged_radius = script_radius;
+    if (linked) {
+        merged_center = (Vector2){script_center.x, (script_center.y + music_center.y) / 2.0f};
+        merged_radius = script_radius; // same row sizing
+    }
+
+    Rectangle bracket = {0};
+    bool show_bracket = music_visible; // both rows visible
+    bool bracket_hovered = false;
+    if (show_bracket) {
+        bracket = tkbc_ui_transport_bracket_rect(music_center, script_center, script_radius);
+        bracket_hovered = tkbc_ui_transport_bracket_hit(bracket, mouse_pos);
+    }
+
+    bool script_button_hovered = false;
+    bool merged_hovered = false;
+    if (linked) {
+        merged_hovered = tkbc_ui_circle_button_hit(merged_center, merged_radius, mouse_pos);
+    } else {
+        script_button_hovered = tkbc_ui_circle_button_hit(script_center, script_radius, mouse_pos);
+    }
 
     if (IsMouseButtonUp(MOUSE_BUTTON_LEFT)) {
         env->timeline_interaction = false;
     }
 
-    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && env->timeline_hoverover) {
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && bracket_hovered && show_bracket) {
+        env->transport_linked = !env->transport_linked;
+        env->timeline_interaction = false;
+    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && linked && merged_hovered) {
+        tkbc_ui_transport_toggle_combined(env, music_visible, true);
+        env->timeline_interaction = false;
+    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !linked && script_button_hovered) {
+        env->script_toggle_pending = true;
+        env->timeline_interaction = false;
+    } else if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && bar_hovered) {
         // @Speed This should not be handled like this.
         bool is_at_least_one_acitv = false;
         for (size_t i = 0; i < env->kite_array.count; ++i) {
@@ -3721,32 +3880,64 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
         }
     }
 
-    if (env->timeline_hoverover || env->timeline_interaction) {
+    bool script_playing = !env->script_finished;
+    bool any_hover = bar_hovered || bracket_hovered || script_button_hovered || merged_hovered || env->timeline_interaction;
+    if (any_hover) {
         tkbc_ui_bottom_bars_hold_visible(env);
     }
-    if (tkbc_ui_bottom_bars_visible(env)) {
-        DrawRectangleRec(env->timeline_base, TKBC_UI_GRAY);
-        if (env->rendering) {
-            DrawRectangleRec(env->timeline_front, TKBC_UI_RED);
-        } else {
-            DrawRectangleRec(env->timeline_front, TKBC_UI_TEAL);
-        }
+    // Always draw when timeline exists (don't hide status/progress).
+    DrawRectangleRec(env->timeline_base, TKBC_UI_GRAY);
+    if (env->rendering) {
+        DrawRectangleRec(env->timeline_front, TKBC_UI_RED);
+    } else {
+        DrawRectangleRec(env->timeline_front, TKBC_UI_TEAL);
+    }
+
+    if (show_bracket) {
+        tkbc_ui_draw_transport_bracket(env, bracket, bracket_hovered);
+    }
+
+    if (linked) {
+        // Merged button (drawn once; timeline draws it so it's above music visually too)
+        bool music_playing = music_visible && IsMusicStreamPlaying(env->music);
+        tkbc_ui_draw_transport_button(merged_center, merged_radius, script_playing || music_playing, merged_hovered);
+    } else {
+        tkbc_ui_draw_transport_button(script_center, script_radius, script_playing, script_button_hovered);
     }
 }
 
 /**
  * @brief Draws the music seek bar below the script timeline and arms mouse
  * dragging while a music stream is loaded.
- *
- * @param env The global state of the application.
  */
 void tkbc_ui_music_bar(Env *env) {
     if (!IsMusicValid(env->music)) {
+        // If we have music data but stream isn't valid yet, keep interaction off but don't flicker state.
         env->music_bar_interaction = false;
         return;
     }
 
-    tkbc_ui_bottom_bar_layout(env, &env->music_bar_base, 0);
+    Vector2 music_center = {0};
+    float music_radius = 0;
+    tkbc_ui_bottom_bar_layout(env, &env->music_bar_base, &music_center, &music_radius, 0);
+
+    // For merged mode we need script row geometry.
+    bool script_visible = tkbc_ui_script_timeline_visible(env);
+    bool linked = env->transport_linked && script_visible;
+
+    Rectangle script_bar = {0};
+    Vector2 script_center = {0};
+    float script_radius = 0;
+    if (script_visible) {
+        tkbc_ui_bottom_bar_layout(env, &script_bar, &script_center, &script_radius, 1);
+    }
+
+    Vector2 merged_center = music_center;
+    float merged_radius = music_radius;
+    if (linked) {
+        merged_center = (Vector2){music_center.x, (script_center.y + music_center.y) / 2.0f};
+        merged_radius = music_radius;
+    }
 
     env->music_bar_front.x = env->music_bar_base.x;
     env->music_bar_front.y = env->music_bar_base.y;
@@ -3758,21 +3949,58 @@ void tkbc_ui_music_bar(Env *env) {
     env->music_bar_front.width = progress * env->music_bar_base.width;
 
     Vector2 mouse_pos = GetMousePosition();
-    bool hovered = CheckCollisionPointRec(mouse_pos, env->music_bar_base);
+    bool bar_hovered = CheckCollisionPointRec(mouse_pos, env->music_bar_base);
+
+    Rectangle bracket = {0};
+    bool show_bracket = script_visible; // both visible
+    bool bracket_hovered = false;
+    if (show_bracket) {
+        bracket = tkbc_ui_transport_bracket_rect(music_center, script_center, music_radius);
+        bracket_hovered = tkbc_ui_transport_bracket_hit(bracket, mouse_pos);
+    }
+
+    bool music_button_hovered = false;
+    bool merged_hovered = false;
+    if (linked) {
+        merged_hovered = tkbc_ui_circle_button_hit(merged_center, merged_radius, mouse_pos);
+    } else {
+        music_button_hovered = tkbc_ui_circle_button_hit(music_center, music_radius, mouse_pos);
+    }
 
     if (IsMouseButtonUp(MOUSE_BUTTON_LEFT)) {
         env->music_bar_interaction = false;
     }
-    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && hovered) {
+
+    // When both bars visible, timeline pass handles bracket/merged click to avoid double-toggle.
+    bool timeline_handles_shared = script_visible;
+    if (!timeline_handles_shared && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && bracket_hovered && show_bracket) {
+        env->transport_linked = !env->transport_linked;
+        env->music_bar_interaction = false;
+    } else if (!timeline_handles_shared && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && linked && merged_hovered) {
+        tkbc_ui_transport_toggle_combined(env, true, script_visible);
+        env->music_bar_interaction = false;
+    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !linked && music_button_hovered) {
+        tkbc_ui_transport_toggle_music(env);
+        env->music_bar_interaction = false;
+    } else if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && bar_hovered) {
         env->music_bar_interaction = true;
     }
 
-    if (hovered || env->music_bar_interaction) {
+    bool music_playing = IsMusicStreamPlaying(env->music);
+    bool any_hover = bar_hovered || bracket_hovered || music_button_hovered || merged_hovered || env->music_bar_interaction;
+    if (any_hover) {
         tkbc_ui_bottom_bars_hold_visible(env);
     }
-    if (tkbc_ui_bottom_bars_visible(env)) {
-        DrawRectangleRec(env->music_bar_base, TKBC_UI_GRAY);
-        DrawRectangleRec(env->music_bar_front, DARKPURPLE);
+
+    DrawRectangleRec(env->music_bar_base, TKBC_UI_GRAY);
+    DrawRectangleRec(env->music_bar_front, DARKPURPLE);
+
+    // Bracket and merged button are drawn by the timeline when both bars are visible
+    // When only music is visible, show just the music button.
+    if (!script_visible) {
+        tkbc_ui_draw_transport_button(music_center, music_radius, music_playing, music_button_hovered);
+    } else if (!linked) {
+        tkbc_ui_draw_transport_button(music_center, music_radius, music_playing, music_button_hovered);
     }
 }
 

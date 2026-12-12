@@ -111,15 +111,16 @@ void tkbc_music_apply_pause(Env *env, float position) {
     if (!IsMusicStreamPlaying(env->music)) {
         // Ensure stream is started so seeking sticks on some backends.
         PlayMusicStream(env->music);
-        if (drift > MAX_DRIFT) SeekMusicStream(env->music, position);
+        if (drift > 0.35f) SeekMusicStream(env->music, position);
         UpdateMusicStream(env->music);
         PauseMusicStream(env->music);
     } else {
-        if (drift > MAX_DRIFT) SeekMusicStream(env->music, position);
+        // Only hard-seek when noticeably out of sync (avoids audible glitches/jumps).
+        if (drift > 0.35f) SeekMusicStream(env->music, position);
         PauseMusicStream(env->music);
     }
     env->music_is_playing = false;
-    env->music_position = position;
+    env->music_position = GetMusicTimePlayed(env->music);
 }
 
 void tkbc_music_apply_seek(Env *env, float position) {
@@ -208,36 +209,42 @@ void tkbc_input_music_handler(Env *env) {
         env->music_position = pos;
         env->music_seek_commit = true;
         env->music_seek_commit_pos = pos;
+        env->music_last_local_action_time = tkbc_get_time();
         return;
     }
     if (IsMouseButtonUp(MOUSE_BUTTON_LEFT)) {
         env->music_bar_interaction = false;
     }
 
-    // SHIFT+KEY_M: restart from the beginning while playing, otherwise play from current position.
+    // SHIFT+M: restart from beginning, but keep current play/pause state.
     if (tkbc_check_keymaps_full(env->keymaps, KMH_RESUMES_SOUND, KEY_MAP_CHECK_KEY_PRESSED_MOD_DOWN)) {
         if (IsMusicStreamPlaying(env->music)) {
             tkbc_music_apply_play(env, 0);
             env->music_pending_play = true;
             env->music_pending_play_pos = 0;
+            env->music_pending_pause = false;
+            env->music_last_local_action_time = tkbc_get_time();
         } else {
-            float pos = GetMusicTimePlayed(env->music);
-            tkbc_music_apply_play(env, pos);
-            env->music_pending_play = true;
-            env->music_pending_play_pos = pos;
+            tkbc_music_apply_pause(env, 0);
+            env->music_pending_pause = true;
+            env->music_pending_pause_pos = 0;
+            env->music_pending_play = false;
+            env->music_last_local_action_time = tkbc_get_time();
         }
-        // KEY_M: pause a playing track, otherwise start/play it.
+        // M: pause a playing track, otherwise start/play it.
     } else if (tkbc_check_keymaps_full(env->keymaps, KMH_PLAY_PAUSES_SOUND, KEY_MAP_CHECK_KEY_PRESSED)) {
         if (IsMusicStreamPlaying(env->music)) {
             float pos = GetMusicTimePlayed(env->music);
             tkbc_music_apply_pause(env, pos);
             env->music_pending_pause = true;
             env->music_pending_pause_pos = pos;
+            env->music_last_local_action_time = tkbc_get_time();
         } else {
             float pos = GetMusicTimePlayed(env->music);
             tkbc_music_apply_play(env, pos);
             env->music_pending_play = true;
             env->music_pending_play_pos = pos;
+            env->music_last_local_action_time = tkbc_get_time();
         }
     }
 }

@@ -33,6 +33,13 @@ bool tkbc_messages_script_meta_data(Message *reader) {
     if (!tkbc_message_read_u64(reader, &parsed_index)) {
         return false;
     }
+    bool parsed_finished = true;
+    // Optional for backward compatibility with older senders.
+    if (reader->i < reader->count) {
+        if (!tkbc_message_read_bool(reader, &parsed_finished)) {
+            return false;
+        }
+    }
 
     // Reset through the shared helper so the local view, the frame cursor
     // and the finished flag are cleared in one place. Afterwards the parsed
@@ -41,6 +48,7 @@ bool tkbc_messages_script_meta_data(Message *reader) {
     env->server_script_id = parsed_id;
     env->server_script_frames_count = parsed_count;
     env->server_script_frames_index = parsed_index;
+    env->script_finished = parsed_finished;
 
     if (tkbc_uuid_is_nil(parsed_id)) {
         tkbc_clear_ghost_kites(env);
