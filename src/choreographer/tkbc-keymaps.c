@@ -442,6 +442,7 @@ bool tkbc_check_key(int key, Key_Mode mode) {
     case MODE_PRESSED: check = IsKeyPressed(key); break;
     case MODE_UP: check = IsKeyUp(key); break;
     case MODE_RELEASED: check = IsKeyReleased(key); break;
+    case MODE_PRESSED_REPEAT: check = IsKeyPressed(key) || IsKeyPressedRepeat(key); break;
     case MODE_NULL:
     default: return false;
     }

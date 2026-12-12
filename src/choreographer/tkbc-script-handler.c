@@ -3552,6 +3552,15 @@ void tkbc_input_handler_script(Env *env) {
     // This is a bit of a bad design for trackpads but there
     // is no way around that.
     if (!env->script_loading) {
+        // KEY_COMMA / KEY_PERIOD: step exactly one frame collection backwards
+        // or forwards, independent of the timeline mouse scrubbing. Holding
+        // either key keeps stepping via the key-repeat events.
+        if (tkbc_check_keymaps_full(env->keymaps, KMH_SCRUB_FRAME_BACKWARD, KEY_MAP_CHECK_KEY_PRESSED_REPEAT)) {
+            tkbc_execute_scrub_slide(env, true);
+        }
+        if (tkbc_check_keymaps_full(env->keymaps, KMH_SCRUB_FRAME_FORWARD, KEY_MAP_CHECK_KEY_PRESSED_REPEAT)) {
+            tkbc_execute_scrub_slide(env, false);
+        }
         tkbc_scrub_frames(env);
     }
 

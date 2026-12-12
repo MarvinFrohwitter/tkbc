@@ -614,6 +614,8 @@ END
 | `SHIFT + KEY_O`         | Reduce the turn speed.                                            |
 | `KEY_SPACE`             | Toggles the interruption that controls the execution of a script. |
 | `KEY_TAB`               | Switches to the next loaded script (menu).                        |
+| `KEY_COMMA`             | Steps one frame collection back in the loaded script (hold repeats). |
+| `KEY_PERIOD`            | Steps one frame collection forward in the loaded script (hold repeats). |
 | `KEY_N`                 | Plays the currently loaded sound.                                 |
 | `SHIFT + KEY_N`         | Stops the current sound track.                                    |
 | `KEY_M`                 | Pauses the current sound track.                                   |

@@ -1168,6 +1168,18 @@ void tkbc_client_send_selected_script(void) {
 }
 
 /**
+ * @brief Sends a SCRIPT_SCRUB message with an absolute target frame index.
+ *
+ * @param target_index The frames_index the server timeline should jump to.
+ */
+static void tkbc_client_send_script_scrub(size_t target_index) {
+    size_t offset =
+        tkbc_message_write_begin(&client.send_msg_buffer, &client.send_msg_buffer_space, MESSAGE_SCRIPT_SCRUB);
+    tkbc_message_write_u64(&client.send_msg_buffer, &client.send_msg_buffer_space, (uint64_t) target_index);
+    tkbc_message_write_end(&client.send_msg_buffer, offset);
+}
+
+/**
  * @brief The function warps the user key inputs for script control into
  * messages that are send to the server.
  */
@@ -1198,6 +1210,26 @@ void tkbc_client_input_handler_script(void) {
         tkbc_message_write_end(&client.send_msg_buffer, offset);
     }
 
+    // KEY_COMMA / KEY_PERIOD: step exactly one frame collection backwards or
+    // forwards. The client only knows the last index broadcast by the server,
+    // so the target is clamped against that snapshot.
+    if (env->server_script_frames_count > 0) {
+        size_t current = env->server_script_frames_index;
+        if (current >= env->server_script_frames_count) {
+            current = env->server_script_frames_count - 1;
+        }
+        if (tkbc_check_keymaps_full(env->keymaps, KMH_SCRUB_FRAME_BACKWARD, KEY_MAP_CHECK_KEY_PRESSED_REPEAT)) {
+            if (current > 0) {
+                tkbc_client_send_script_scrub(current - 1);
+            }
+        } else if (tkbc_check_keymaps_full(env->keymaps, KMH_SCRUB_FRAME_FORWARD,
+                                           KEY_MAP_CHECK_KEY_PRESSED_REPEAT)) {
+            if (current + 1 < env->server_script_frames_count) {
+                tkbc_client_send_script_scrub(current + 1);
+            }
+        }
+    }
+
     static size_t last_sent_scrub_target = (size_t) -1;
     if (IsMouseButtonUp(MOUSE_BUTTON_LEFT)) {
         last_sent_scrub_target = (size_t) -1;
@@ -1217,10 +1249,7 @@ void tkbc_client_input_handler_script(void) {
             }
             if (target != last_sent_scrub_target) {
                 last_sent_scrub_target = target;
-                size_t offset = tkbc_message_write_begin(&client.send_msg_buffer, &client.send_msg_buffer_space,
-                                                         MESSAGE_SCRIPT_SCRUB);
-                tkbc_message_write_u64(&client.send_msg_buffer, &client.send_msg_buffer_space, (uint64_t) target);
-                tkbc_message_write_end(&client.send_msg_buffer, offset);
+                tkbc_client_send_script_scrub(target);
             }
         } else {
             float slider = env->timeline_front.x + env->timeline_front.width;
@@ -1230,10 +1259,7 @@ void tkbc_client_input_handler_script(void) {
             // NOTE: The server reads the scrub payload as an absolute frame
             // index, so this fallback only ever jumps to frame 0 or 1. That is
             // the behavior of the previous text protocol too.
-            size_t offset =
-                tkbc_message_write_begin(&client.send_msg_buffer, &client.send_msg_buffer_space, MESSAGE_SCRIPT_SCRUB);
-            tkbc_message_write_u64(&client.send_msg_buffer, &client.send_msg_buffer_space, (uint64_t) drag_left);
-            tkbc_message_write_end(&client.send_msg_buffer, offset);
+            tkbc_client_send_script_scrub((size_t) drag_left);
         }
     }
 }

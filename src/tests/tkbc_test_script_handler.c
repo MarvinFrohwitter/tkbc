@@ -619,6 +619,36 @@ Test scrub_to_index_stays_in_script_mode(void) {
     return test;
 }
 
+Test execute_scrub_slide_steps_one_block(void) {
+    Test test = cassert_init_test("tkbc_execute_scrub_slide()");
+    Script script = {0};
+    Env *env = scrub_test_setup_env(&script);
+
+    // Forward and backward move exactly one frame collection at a time.
+    cassert_size_t_eq(env->frames->frames_index, (size_t) 0);
+    tkbc_execute_scrub_slide(env, false);
+    cassert_size_t_eq(env->frames->frames_index, (size_t) 1);
+    tkbc_execute_scrub_slide(env, false);
+    cassert_size_t_eq(env->frames->frames_index, (size_t) 2);
+    tkbc_execute_scrub_slide(env, true);
+    cassert_size_t_eq(env->frames->frames_index, (size_t) 1);
+    tkbc_execute_scrub_slide(env, true);
+    cassert_size_t_eq(env->frames->frames_index, (size_t) 0);
+
+    // Stepping is clamped at both ends instead of wrapping around.
+    tkbc_execute_scrub_slide(env, true);
+    cassert_size_t_eq(env->frames->frames_index, (size_t) 0);
+    tkbc_scrub_to_index(env, script.count - 1);
+    tkbc_execute_scrub_slide(env, false);
+    cassert_size_t_eq(env->frames->frames_index, script.count - 1);
+    cassert_bool_eq(env->script_finished, true);
+
+    space_free_space(&script.space);
+    space_free_space(&script.upscale_space);
+    tkbc_destroy_env(env);
+    return test;
+}
+
 Test script_update_frames_stays_loaded(void) {
     Test test = cassert_init_test("tkbc_script_update_frames()");
     Script script = {0};
@@ -1447,6 +1477,7 @@ void tkbc_test_script_handler(Tests *tests) {
     cassert_dap(tests, upscale_script_move_add());
     cassert_dap(tests, upscale_script_rotation_add());
     cassert_dap(tests, scrub_to_index_stays_in_script_mode());
+    cassert_dap(tests, execute_scrub_slide_steps_one_block());
     cassert_dap(tests, script_update_frames_stays_loaded());
     cassert_dap(tests, toggle_script_execution_clamps_at_end());
     cassert_dap(tests, simulate_script_and_bake_positions_fixes_stale_starts());

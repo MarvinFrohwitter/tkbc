@@ -46,6 +46,7 @@ typedef enum {
     MODE_PRESSED,
     MODE_UP,
     MODE_RELEASED,
+    MODE_PRESSED_REPEAT,
 } Key_Mode;
 
 typedef struct {
@@ -174,6 +175,9 @@ typedef enum {
 
     KMH_SHOW_GRID_LINES,
     KMH_SHOW_KITE_INFORMATION,
+
+    KMH_SCRUB_FRAME_BACKWARD,
+    KMH_SCRUB_FRAME_FORWARD,
 
     KMH_COUNT,
 } Key_Map_Hash;

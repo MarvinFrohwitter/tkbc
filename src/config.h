@@ -171,6 +171,16 @@ static Key_Map default_keymaps[] = {
         .key = KEY_TAB,
         .hash = KMH_SWITCHES_NEXT_SCRIPT,
     },
+    {
+        .description = "Steps one frame collection back in the loaded script.",
+        .key = KEY_COMMA,
+        .hash = KMH_SCRUB_FRAME_BACKWARD,
+    },
+    {
+        .description = "Steps one frame collection forward in the loaded script.",
+        .key = KEY_PERIOD,
+        .hash = KMH_SCRUB_FRAME_FORWARD,
+    },
 
     {
         .description = "Play/Pauses the current sound track.",
