@@ -499,6 +499,50 @@ typedef struct {
                       // the number of collection elements of the array type.
 } UUIDs;              // A dynamic array collection that holds script ids (UUIDs).
 
+/**
+ * @brief One loaded sound file together with its playback and UI state.
+ *
+ * Every dropped sound file becomes its own track with a stable id. The id is
+ * what the network protocol uses to address play, pause, seek and delete
+ * actions, so multiple tracks can be controlled independently.
+ */
+typedef struct {
+    UUID id;             // Stable identity shared with the server and other clients.
+    Music music;         // The loaded audio stream (clients/choreographer only).
+    char *file_name;     // Display name of the track, centered in its timeline.
+    char *file_path;     // Original local path (NULL for tracks received over the network).
+    unsigned char *data; // Raw encoded audio bytes.
+    size_t data_size;    // Size of data in bytes.
+
+    bool is_playing;  // Shared playback state (authoritative on the server for sync).
+    float position;   // Last known playback position in seconds.
+    double server_time;  // Server monotonic time when position was sampled.
+
+    bool pending_upload;     // Newly loaded locally and needs to be sent to server.
+    bool pending_play;       // Locally requested play that still has to be announced.
+    float pending_play_pos;  // Position for the pending play action.
+    bool pending_pause;      // Locally requested pause that still has to be announced.
+    float pending_pause_pos; // Position for the pending pause action.
+    bool seek_commit;        // A seek finished and still has to be announced.
+    float seek_commit_pos;   // Position for the pending seek action.
+
+    double last_local_action_time; // Suppress stale sync replies right after a local action.
+    uint64_t sync_token;           // Last sync request token handed out.
+    uint64_t sync_pending_token;   // Token of the newest unanswered sync request.
+    double sync_pending_time;      // Local time when the newest sync request was sent.
+
+    bool bar_interaction;  // The seek bar is currently being dragged.
+    Rectangle bar_base;    // The rectangle that is below the seek slider.
+    Rectangle bar_front;   // The rectangle that represents the played part.
+} Music_Track;
+
+typedef struct {
+    Music_Track *elements;  // The dynamic array collection for all loaded tracks.
+    size_t count;           // The amount of elements in the array.
+    size_t capacity;        // The complete allocated space for the array represented as
+                            // the number of collection elements of the array type.
+} Music_Tracks;             // A dynamic array collection that holds music tracks.
+
 typedef struct {
     Rectangle base;             // The base of the scrollbar..
     Rectangle inner_scrollbar;  // The indicator inside the scrollbar.
@@ -677,28 +721,10 @@ typedef struct {
                                 // construct a script.
 
     // -------FFMPEG-------
-    Music music;            // The current loaded music stream.
-    Process *ffmpeg;        // The pipe and pid of the ffmpeg subprocess.
-    char *sound_file_name;  // The name of the sound file that should be included
-                            // in the rendered video.
-    unsigned char *music_data;  // Raw music bytes of the currently loaded song (shared over network).
-    size_t music_data_size;     // Size of music_data in bytes.
-    bool music_is_playing;      // Shared playback state (authoritative on server for sync).
-    float music_position;       // Last known playback position in seconds.
-    bool music_pending_upload;  // Newly loaded locally and needs to be sent to server.
-    bool music_pending_delete;  // Music was deleted locally and the deletion needs to be sent to server.
-    bool music_pending_play;
-    float music_pending_play_pos;
-    bool music_pending_pause;
-    float music_pending_pause_pos;
-    bool music_seek_commit;
-    float music_seek_commit_pos;
-    double music_server_time; // server monotonic time when music_position was sampled
-    double music_last_local_action_time; // suppress stale sync responses right after local action
-    uint64_t music_sync_token;           // Last sync request token handed out.
-    uint64_t music_sync_pending_token;   // Token of the newest unanswered sync request.
-    double music_sync_pending_time;      // Local time when the newest sync request was sent.
-    bool recording;         // The state if the recording of the window.
+    Music_Tracks music_tracks;    // All sound files that are currently loaded.
+    UUIDs pending_music_deletes;  // Track ids whose deletion still has to be announced.
+    Process *ffmpeg;              // The pipe and pid of the ffmpeg subprocess.
+    bool recording;               // The state if the recording of the window.
     bool rendering;         // The state of the rendering ffmpeg process
 
     // ------Font------
@@ -732,10 +758,6 @@ typedef struct {
     float timeline_segments_width;  // The width of all the finished frames in the
                                     // timeline.
     size_t timeline_segments;       // The amount of frames that the timeline displays.
-
-    bool music_bar_interaction;  // The status if the music seek bar is being dragged.
-    Rectangle music_bar_base;    // The rectangle that is below the music slider.
-    Rectangle music_bar_front;   // The rectangle that represents the played music.
 
     double bottom_bars_visible_until;  // GetTime() deadline until the bottom bars stay visible after hover.
 

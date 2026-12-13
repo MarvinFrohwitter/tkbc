@@ -77,6 +77,62 @@ static void tkbc_server_defer_client_shutdown(int fd) {
 Assets assets = {0};
 
 /**
+ * @brief Finds a stored music track by its network id.
+ *
+ * The server keeps the raw bytes and the playback state for every uploaded
+ * track, but never creates an audio stream itself.
+ */
+static Music_Track *tkbc_server_music_track_find(Env *env, UUID track_id) {
+    for (size_t i = 0; i < env->music_tracks.count; ++i) {
+        if (tkbc_uuid_equals(env->music_tracks.elements[i].id, track_id)) {
+            return &env->music_tracks.elements[i];
+        }
+    }
+    return NULL;
+}
+
+/**
+ * @brief Removes one track and frees the memory owned by the server copy.
+ */
+static void tkbc_server_music_track_remove(Env *env, UUID track_id) {
+    for (size_t i = 0; i < env->music_tracks.count; ++i) {
+        Music_Track *track = &env->music_tracks.elements[i];
+        if (!tkbc_uuid_equals(track->id, track_id)) continue;
+
+        free(track->data);
+        free(track->file_name);
+        free(track->file_path);
+        size_t remaining = env->music_tracks.count - i - 1;
+        if (remaining > 0) {
+            memmove(track, track + 1, remaining * sizeof(*track));
+        }
+        env->music_tracks.count -= 1;
+        return;
+    }
+}
+
+/**
+ * @brief Returns an empty server-side track for the given id, creating it when
+ * necessary. An existing track is reset and its old bytes are released.
+ */
+static Music_Track *tkbc_server_music_track_upsert(Env *env, UUID track_id) {
+    Music_Track *track = tkbc_server_music_track_find(env, track_id);
+    if (track) {
+        free(track->data);
+        free(track->file_name);
+        free(track->file_path);
+        *track = (Music_Track){0};
+        track->id = track_id;
+        return track;
+    }
+
+    Music_Track new_track = {0};
+    new_track.id = track_id;
+    tkbc_dap(&env->music_tracks, new_track);
+    return &env->music_tracks.elements[env->music_tracks.count - 1];
+}
+
+/**
  * @brief  The function can be used to get the pollfd structure that corresponds
  * to the given file descriptor.
  *
@@ -1305,29 +1361,34 @@ bool tkbc_received_message_handler(Client *client) {
                 tkbc_message_script_meta_data_write_to_send_msg_buffer(client, env->script->id, env->script->count,
                                                                        env->frames->frames_index, env->script_finished);
             }
-            // Sync currently loaded music to the joining client.
-            if (env->music_data && env->music_data_size > 0) {
+            // Sync every loaded track to the joining client.
+            for (size_t i = 0; i < env->music_tracks.count; ++i) {
+                Music_Track *track = &env->music_tracks.elements[i];
+                if (!track->data || track->data_size == 0) continue;
+
                 size_t off = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space,
                                                       MESSAGE_MUSIC_LOAD);
+                tkbc_message_write_uuid(&client->send_msg_buffer, &client->send_msg_buffer_space, track->id);
                 tkbc_message_write_c_string(&client->send_msg_buffer, &client->send_msg_buffer_space,
-                                            env->sound_file_name ? env->sound_file_name : "music.mp3");
+                                            track->file_name ? track->file_name : "music.mp3");
                 tkbc_message_write_u64(&client->send_msg_buffer, &client->send_msg_buffer_space,
-                                       (uint64_t) env->music_data_size);
-                tkbc_message_write_bytes(&client->send_msg_buffer, &client->send_msg_buffer_space, env->music_data,
-                                         env->music_data_size);
+                                       (uint64_t) track->data_size);
+                tkbc_message_write_bytes(&client->send_msg_buffer, &client->send_msg_buffer_space, track->data,
+                                         track->data_size);
                 tkbc_message_write_end(&client->send_msg_buffer, off);
 
-                // Also sync playback state/position. If music is playing, compensate
-                // for time elapsed since the server last saw a position update.
-                float sync_pos = env->music_position;
-                if (env->music_is_playing && env->music_server_time > 0) {
+                // Also sync playback state/position. If the track is playing,
+                // compensate for time elapsed since the last position update.
+                float sync_pos = track->position;
+                if (track->is_playing && track->server_time > 0) {
                     double now = tkbc_get_time();
-                    double elapsed = now - env->music_server_time;
+                    double elapsed = now - track->server_time;
                     if (elapsed > 0) sync_pos += (float) elapsed;
                 }
                 if (sync_pos < 0) sync_pos = 0;
-                uint8_t k = env->music_is_playing ? MESSAGE_MUSIC_PLAY : MESSAGE_MUSIC_PAUSE;
+                uint8_t k = track->is_playing ? MESSAGE_MUSIC_PLAY : MESSAGE_MUSIC_PAUSE;
                 off = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, k);
+                tkbc_message_write_uuid(&client->send_msg_buffer, &client->send_msg_buffer_space, track->id);
                 tkbc_message_write_f32(&client->send_msg_buffer, &client->send_msg_buffer_space, sync_pos);
                 tkbc_message_write_end(&client->send_msg_buffer, off);
             }
@@ -1581,6 +1642,8 @@ bool tkbc_received_message_handler(Client *client) {
             }
         } break;
         case MESSAGE_MUSIC_LOAD: {
+            UUID track_id;
+            if (!tkbc_message_read_uuid(&reader, &track_id)) goto err;
             char *name = NULL;
             size_t name_len = 0;
             if (!tkbc_message_read_c_string(&reader, space_get_tspace(), &name, &name_len)) {
@@ -1603,26 +1666,26 @@ bool tkbc_received_message_handler(Client *client) {
                 space_reset_tspace();
                 goto err;
             }
-            // Store on server (authoritative copy)
-            if (env->music_data) free(env->music_data);
-            env->music_data = data;
-            env->music_data_size = (size_t) data_size;
-            if (env->sound_file_name) {
-                free(env->sound_file_name);
-                env->sound_file_name = NULL;
-            }
-            env->sound_file_name = name ? strdup(name) : strdup("music.mp3");
-            env->music_position = 0;
-            env->music_is_playing = false;
+
+            // Store the authoritative copy on the server. A second load with
+            // the same id replaces the previous bytes and resets its state.
+            Music_Track *track = tkbc_server_music_track_upsert(env, track_id);
+            track->data = data;
+            track->data_size = (size_t) data_size;
+            track->file_name = name ? strdup(name) : strdup("music.mp3");
+            track->position = 0;
+            track->is_playing = false;
             // No authoritative position until a real play/pause/seek arrives.
             // Prevents sync replies from resetting clients to start.
-            env->music_server_time = 0;
-            // Broadcast to all other clients
+            track->server_time = 0;
+
+            // Broadcast to all other clients.
             size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(), MESSAGE_MUSIC_LOAD);
+            tkbc_message_write_uuid(&t_message, space_get_tspace(), track->id);
             tkbc_message_write_c_string(&t_message, space_get_tspace(),
-                                        env->sound_file_name ? env->sound_file_name : "music.mp3");
-            tkbc_message_write_u64(&t_message, space_get_tspace(), (uint64_t) env->music_data_size);
-            tkbc_message_write_bytes(&t_message, space_get_tspace(), env->music_data, env->music_data_size);
+                                        track->file_name ? track->file_name : "music.mp3");
+            tkbc_message_write_u64(&t_message, space_get_tspace(), (uint64_t) track->data_size);
+            tkbc_message_write_bytes(&t_message, space_get_tspace(), track->data, track->data_size);
             tkbc_message_write_end(&t_message, off);
             tkbc_write_to_all_send_msg_buffers_except(t_message, client->socket_id);
             tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
@@ -1630,85 +1693,93 @@ bool tkbc_received_message_handler(Client *client) {
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_LOAD\n");
         } break;
         case MESSAGE_MUSIC_PLAY: {
+            UUID track_id;
             float pos = 0;
-            if (!tkbc_message_read_f32(&reader, &pos)) goto err;
-            env->music_position = pos;
-            env->music_is_playing = true;
-            env->music_server_time = tkbc_get_time();
-            size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(), MESSAGE_MUSIC_PLAY);
-            tkbc_message_write_f32(&t_message, space_get_tspace(), pos);
-            tkbc_message_write_end(&t_message, off);
-            tkbc_write_to_all_send_msg_buffers_except(t_message, client->socket_id);
-            tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+            if (!tkbc_message_read_uuid(&reader, &track_id) || !tkbc_message_read_f32(&reader, &pos)) goto err;
+            Music_Track *track = tkbc_server_music_track_find(env, track_id);
+            if (track) {
+                track->position = pos;
+                track->is_playing = true;
+                track->server_time = tkbc_get_time();
+                size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(), MESSAGE_MUSIC_PLAY);
+                tkbc_message_write_uuid(&t_message, space_get_tspace(), track->id);
+                tkbc_message_write_f32(&t_message, space_get_tspace(), pos);
+                tkbc_message_write_end(&t_message, off);
+                tkbc_write_to_all_send_msg_buffers_except(t_message, client->socket_id);
+                tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+            }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_PLAY\n");
         } break;
         case MESSAGE_MUSIC_PAUSE: {
+            UUID track_id;
             float pos = 0;
-            if (!tkbc_message_read_f32(&reader, &pos)) goto err;
-            env->music_position = pos;
-            env->music_is_playing = false;
-            env->music_server_time = tkbc_get_time();
-            size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(), MESSAGE_MUSIC_PAUSE);
-            tkbc_message_write_f32(&t_message, space_get_tspace(), pos);
-            tkbc_message_write_end(&t_message, off);
-            tkbc_write_to_all_send_msg_buffers_except(t_message, client->socket_id);
-            tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+            if (!tkbc_message_read_uuid(&reader, &track_id) || !tkbc_message_read_f32(&reader, &pos)) goto err;
+            Music_Track *track = tkbc_server_music_track_find(env, track_id);
+            if (track) {
+                track->position = pos;
+                track->is_playing = false;
+                track->server_time = tkbc_get_time();
+                size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(), MESSAGE_MUSIC_PAUSE);
+                tkbc_message_write_uuid(&t_message, space_get_tspace(), track->id);
+                tkbc_message_write_f32(&t_message, space_get_tspace(), pos);
+                tkbc_message_write_end(&t_message, off);
+                tkbc_write_to_all_send_msg_buffers_except(t_message, client->socket_id);
+                tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+            }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_PAUSE\n");
         } break;
         case MESSAGE_MUSIC_SEEK: {
+            UUID track_id;
             float pos = 0;
-            if (!tkbc_message_read_f32(&reader, &pos)) goto err;
-            env->music_position = pos;
-            env->music_server_time = tkbc_get_time();
-            size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(), MESSAGE_MUSIC_SEEK);
-            tkbc_message_write_f32(&t_message, space_get_tspace(), pos);
-            tkbc_message_write_end(&t_message, off);
-            tkbc_write_to_all_send_msg_buffers_except(t_message, client->socket_id);
-            tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+            if (!tkbc_message_read_uuid(&reader, &track_id) || !tkbc_message_read_f32(&reader, &pos)) goto err;
+            Music_Track *track = tkbc_server_music_track_find(env, track_id);
+            if (track) {
+                track->position = pos;
+                track->server_time = tkbc_get_time();
+                size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(), MESSAGE_MUSIC_SEEK);
+                tkbc_message_write_uuid(&t_message, space_get_tspace(), track->id);
+                tkbc_message_write_f32(&t_message, space_get_tspace(), pos);
+                tkbc_message_write_end(&t_message, off);
+                tkbc_write_to_all_send_msg_buffers_except(t_message, client->socket_id);
+                tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+            }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_SEEK\n");
         } break;
         case MESSAGE_MUSIC_SYNC_REQUEST: {
+            UUID track_id;
             uint64_t token = 0;
-            if (!tkbc_message_read_u64(&reader, &token)) goto err;
-            // Reply with the current authoritative music state/position (no
-            // broadcast). The token is echoed so the client can drop replies
-            // that arrive after it already seeked or pressed play.
-            // Avoid replying with default/unknown state (can reset clients to start).
-            if (env->music_data && env->music_data_size > 0 && env->music_server_time > 0) {
-                float sync_pos = env->music_position;
-                if (env->music_is_playing) {
+            if (!tkbc_message_read_uuid(&reader, &track_id) || !tkbc_message_read_u64(&reader, &token)) goto err;
+            // Reply with the current authoritative state/position of the
+            // addressed track (no broadcast). The id and token are echoed so
+            // the client can match the reply to its request.
+            Music_Track *track = tkbc_server_music_track_find(env, track_id);
+            if (track && track->data && track->data_size > 0 && track->server_time > 0) {
+                float sync_pos = track->position;
+                if (track->is_playing) {
                     double now = tkbc_get_time();
-                    double elapsed = now - env->music_server_time;
+                    double elapsed = now - track->server_time;
                     if (elapsed > 0) sync_pos += (float) elapsed;
                 }
                 if (sync_pos < 0) sync_pos = 0;
                 size_t off = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space,
                                                       MESSAGE_MUSIC_SYNC_STATE);
+                tkbc_message_write_uuid(&client->send_msg_buffer, &client->send_msg_buffer_space, track->id);
                 tkbc_message_write_u64(&client->send_msg_buffer, &client->send_msg_buffer_space, token);
                 tkbc_message_write_f32(&client->send_msg_buffer, &client->send_msg_buffer_space, sync_pos);
-                tkbc_message_write_bool(&client->send_msg_buffer, &client->send_msg_buffer_space,
-                                        env->music_is_playing);
+                tkbc_message_write_bool(&client->send_msg_buffer, &client->send_msg_buffer_space, track->is_playing);
                 tkbc_message_write_end(&client->send_msg_buffer, off);
             }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_SYNC_REQUEST\n");
         } break;
         case MESSAGE_MUSIC_DELETE: {
-            // The track was removed manually or an invalid file was dropped.
+            // The addressed track was removed manually or could not be loaded.
             // Forget the authoritative copy and tell every other client.
-            if (env->music_data) {
-                free(env->music_data);
-                env->music_data = NULL;
-            }
-            env->music_data_size = 0;
-            if (env->sound_file_name) {
-                free(env->sound_file_name);
-                env->sound_file_name = NULL;
-            }
-            env->music_position = 0;
-            env->music_is_playing = false;
-            env->music_server_time = 0;
+            UUID track_id;
+            if (!tkbc_message_read_uuid(&reader, &track_id)) goto err;
+            tkbc_server_music_track_remove(env, track_id);
 
             size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(), MESSAGE_MUSIC_DELETE);
+            tkbc_message_write_uuid(&t_message, space_get_tspace(), track_id);
             tkbc_message_write_end(&t_message, off);
             tkbc_write_to_all_send_msg_buffers_except(t_message, client->socket_id);
             tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);

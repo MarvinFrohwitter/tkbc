@@ -139,11 +139,7 @@ int main(void) {
         tkbc_input_handler_camera(env);
         tkbc_input_music_handler(env);
         // Standalone choreographer has no network; clear pending flags.
-        env->music_pending_upload = false;
-        env->music_pending_delete = false;
-        env->music_seek_commit = false;
-        env->music_pending_play = false;
-        env->music_pending_pause = false;
+        tkbc_music_clear_pending_network(env);
 
         {
             bool admin = true;
@@ -162,7 +158,7 @@ int main(void) {
         tkbc_ffmpeg_handler(env);
     };
 
-    tkbc_music_destroy(env->music);
+    tkbc_music_destroy_all(env);
     if (env->rendering) {
         tkbc_ffmpeg_end(env, false);
     }

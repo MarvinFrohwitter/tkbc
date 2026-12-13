@@ -309,13 +309,22 @@ void tkbc_destroy_env(Env *env) {
     space_free_space(&env->live_editor.actions_space);
     space_free_space(&env->live_editor.ui_space);
     space_free_space(&env->live_editor.input_space);
-    free(env->sound_file_name);
-    env->sound_file_name = NULL;
-    if (env->music_data) {
-        free(env->music_data);
-        env->music_data = NULL;
-        env->music_data_size = 0;
+    for (size_t i = 0; i < env->music_tracks.count; ++i) {
+        free(env->music_tracks.elements[i].data);
+        env->music_tracks.elements[i].data = NULL;
+        free(env->music_tracks.elements[i].file_name);
+        env->music_tracks.elements[i].file_name = NULL;
+        free(env->music_tracks.elements[i].file_path);
+        env->music_tracks.elements[i].file_path = NULL;
     }
+    free(env->music_tracks.elements);
+    env->music_tracks.elements = NULL;
+    env->music_tracks.count = 0;
+    env->music_tracks.capacity = 0;
+    free(env->pending_music_deletes.elements);
+    env->pending_music_deletes.elements = NULL;
+    env->pending_music_deletes.count = 0;
+    env->pending_music_deletes.capacity = 0;
     free(env->script_file_name);
     env->script_file_name = NULL;
     free(env->vanilla_kite);
@@ -652,7 +661,8 @@ void tkbc_kite_array_start_position(Env *env, Kite_States *kite_states, size_t w
  * @param env The global state of the application.
  */
 void tkbc_file_handler(Env *env) {
-    bool issound = false;
+    bool sound_attempted = false;
+    bool sound_loaded = false;
 
     if (IsFileDropped()) {
         FilePathList file_path_list = LoadDroppedFiles();
@@ -762,29 +772,21 @@ void tkbc_file_handler(Env *env) {
                 tcc_delete(tcc);
 
             } else {
-                if (issound) {
-                    continue;
+                // Every valid sound file becomes its own track. Load the music
+                // into memory so the client can share it over the network and
+                // the server can distribute it to every other client.
+                sound_attempted = true;
+                if (tkbc_music_load_from_file(env, file_path)) {
+                    sound_loaded = true;
                 }
-                // Load music into memory so it can be shared over the network.
-                if (!tkbc_music_load_from_file(env, file_path)) {
-                    // The dropped file is not a valid audio file. Remove the
-                    // previously loaded track locally and on every other client
-                    // instead of leaving a stale track behind.
-                    tkbc_music_delete(env);
-                    continue;
-                }
-
-                // Only take the first valid sound file. If valid sound file was discovered ignore all other files even
-                // non sound files.
-                issound = true;
-                // A successfully loaded track supersedes an earlier deletion.
-                env->music_pending_delete = false;
-                // Mark for network upload (client will send to server).
-                env->music_pending_upload = true;
-                // Newly loaded track starts paused at 0.
-                env->music_is_playing = false;
-                env->music_position = 0;
             }
+        }
+
+        if (sound_attempted && !sound_loaded) {
+            // None of the dropped files could be decoded. Remove the existing
+            // tracks locally and on every other client instead of leaving
+            // stale tracks behind.
+            tkbc_music_remove_all(env, true);
         }
 
         UnloadDroppedFiles(file_path_list);

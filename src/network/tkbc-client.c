@@ -761,6 +761,8 @@ bool received_message_handler(Message *message) {
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "CLIENT_DISCONNET\n");
         } break;
         case MESSAGE_MUSIC_LOAD: {
+            UUID track_id;
+            if (!tkbc_message_read_uuid(&reader, &track_id)) goto err;
             char *name = NULL;
             size_t name_len = 0;
             if (!tkbc_message_read_c_string(&reader, space_get_tspace(), &name, &name_len)) {
@@ -782,61 +784,80 @@ bool received_message_handler(Message *message) {
                 space_reset_tspace();
                 goto err;
             }
-            tkbc_music_load_from_memory(env, name ? name : "music.mp3", data, (size_t) data_size);
+            tkbc_music_load_from_memory(env, track_id, name ? name : "music.mp3", data, (size_t) data_size);
             free(data);
             space_reset_tspace();
             // Ask server for the current compensated position after load finishes.
-            if (IsMusicValid(env->music)) {
-                tkbc_client_music_send_sync_request(&client, env);
+            Music_Track *track = tkbc_music_track_find(env, track_id);
+            if (track && IsMusicValid(track->music)) {
+                tkbc_client_music_send_sync_request(&client, track);
             }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_LOAD\n");
         } break;
         case MESSAGE_MUSIC_PLAY: {
+            UUID track_id;
             float pos = 0;
-            if (!tkbc_message_read_f32(&reader, &pos)) goto err;
-            tkbc_music_apply_play(env, pos);
+            if (!tkbc_message_read_uuid(&reader, &track_id) || !tkbc_message_read_f32(&reader, &pos)) goto err;
+            Music_Track *track = tkbc_music_track_find(env, track_id);
+            if (track) {
+                tkbc_music_apply_play(track, pos);
+            }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_PLAY\n");
         } break;
         case MESSAGE_MUSIC_PAUSE: {
+            UUID track_id;
             float pos = 0;
-            if (!tkbc_message_read_f32(&reader, &pos)) goto err;
-            tkbc_music_apply_pause(env, pos);
+            if (!tkbc_message_read_uuid(&reader, &track_id) || !tkbc_message_read_f32(&reader, &pos)) goto err;
+            Music_Track *track = tkbc_music_track_find(env, track_id);
+            if (track) {
+                tkbc_music_apply_pause(track, pos);
+            }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_PAUSE\n");
         } break;
         case MESSAGE_MUSIC_SEEK: {
+            UUID track_id;
             float pos = 0;
-            if (!tkbc_message_read_f32(&reader, &pos)) goto err;
-            tkbc_music_apply_seek(env, pos);
+            if (!tkbc_message_read_uuid(&reader, &track_id) || !tkbc_message_read_f32(&reader, &pos)) goto err;
+            Music_Track *track = tkbc_music_track_find(env, track_id);
+            if (track) {
+                tkbc_music_apply_seek(track, pos);
+            }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_SEEK\n");
         } break;
         case MESSAGE_MUSIC_SYNC_STATE: {
+            UUID track_id;
             uint64_t token = 0;
             float pos = 0;
             bool playing = false;
-            if (!tkbc_message_read_u64(&reader, &token) || !tkbc_message_read_f32(&reader, &pos) ||
-                !tkbc_message_read_bool(&reader, &playing)) {
+            if (!tkbc_message_read_uuid(&reader, &track_id) || !tkbc_message_read_u64(&reader, &token) ||
+                !tkbc_message_read_f32(&reader, &pos) || !tkbc_message_read_bool(&reader, &playing)) {
                 goto err;
             }
+            Music_Track *track = tkbc_music_track_find(env, track_id);
             // Only apply the reply to the newest request, and only when that
             // request was sent after the last local action. A reply to an
             // older request still carries the position from before the user
             // seeked/pressed play, so applying it would jump the timeline back.
-            bool is_newest = token == env->music_sync_pending_token;
-            bool is_fresh = env->music_sync_pending_time >= env->music_last_local_action_time;
-            if (is_newest && is_fresh) {
-                env->music_sync_pending_token = 0;
-                if (playing) {
-                    tkbc_music_apply_play(env, pos);
-                } else {
-                    tkbc_music_apply_pause(env, pos);
+            if (track) {
+                bool is_newest = token == track->sync_pending_token;
+                bool is_fresh = track->sync_pending_time >= track->last_local_action_time;
+                if (is_newest && is_fresh) {
+                    track->sync_pending_token = 0;
+                    if (playing) {
+                        tkbc_music_apply_play(track, pos);
+                    } else {
+                        tkbc_music_apply_pause(track, pos);
+                    }
                 }
             }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_SYNC_STATE\n");
         } break;
         case MESSAGE_MUSIC_DELETE: {
             // A track was removed by another client (or by an invalid load).
-            // Clear it locally without queueing another broadcast.
-            tkbc_music_clear(env);
+            // Remove it locally without queueing another broadcast.
+            UUID track_id;
+            if (!tkbc_message_read_uuid(&reader, &track_id)) goto err;
+            tkbc_music_remove(env, track_id, false);
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_DELETE\n");
         } break;
         default: tkbc_fprintf(stderr, "ERROR", "Unknown KIND: %d\n", kind); goto err;
@@ -1096,17 +1117,13 @@ void tkbc_client_file_handler(void) {
 
     tkbc_file_handler(env);
     if (offline_mode) {
-        // Nobody else has to know about the local deletion offline.
-        env->music_pending_delete = false;
+        // Nobody else has to know about local uploads or deletions offline.
+        tkbc_music_clear_pending_network(env);
         return;
     }
     // Share newly loaded music with the server (and thus all clients).
-    if (env->music_pending_upload) {
-        tkbc_client_music_send_load(&client, env);
-    }
-    if (env->music_pending_delete) {
-        tkbc_client_music_send_delete(&client, env);
-    }
+    tkbc_client_music_send_load(&client, env);
+    tkbc_client_music_send_pending_deletes(&client, env);
     if (env->scripts.count > 0) {
         tkbc_message_script(&client, false);
     }
@@ -1543,42 +1560,23 @@ int main(int argc, char *argv[]) {
         tkbc_input_music_handler(env);
         // Broadcast local music control actions to server.
         if (!offline_mode) {
-            bool can_send = client.socket_id != -1 && client.handshake_passed;
-            if (env->music_seek_commit) {
-                if (can_send) {
-                    tkbc_client_music_send_seek(&client, env, env->music_seek_commit_pos);
-                    env->music_seek_commit = false;
-                }
-                // keep pending until we can send
-            }
-            if (env->music_pending_play) {
-                if (can_send) {
-                    tkbc_client_music_send_play(&client, env, env->music_pending_play_pos);
-                    env->music_pending_play = false;
-                }
-            }
-            if (env->music_pending_pause) {
-                if (can_send) {
-                    tkbc_client_music_send_pause(&client, env, env->music_pending_pause_pos);
-                    env->music_pending_pause = false;
-                }
-            }
+            tkbc_client_music_send_pending_actions(&client, env);
 
             // Periodic sync keeps late joiners / drifting clients aligned.
-            {
-                static double last_music_sync = 0;
-                double now = tkbc_get_time();
-                if (IsMusicValid(env->music) && (now - last_music_sync) > 2.0 &&
-                    (now - env->music_last_local_action_time) > 1.0) {
-                    last_music_sync = now;
-                    tkbc_client_music_send_sync_request(&client, env);
+            static double last_music_sync = 0;
+            double now = tkbc_get_time();
+            if ((now - last_music_sync) > 2.0) {
+                last_music_sync = now;
+                for (size_t i = 0; i < env->music_tracks.count; ++i) {
+                    Music_Track *track = &env->music_tracks.elements[i];
+                    if (!IsMusicValid(track->music)) continue;
+                    if ((now - track->last_local_action_time) <= 1.0) continue;
+                    tkbc_client_music_send_sync_request(&client, track);
                 }
             }
         } else {
             // Offline: flags were applied locally already.
-            env->music_seek_commit = false;
-            env->music_pending_play = false;
-            env->music_pending_pause = false;
+            tkbc_music_clear_pending_network(env);
         }
 
         {
@@ -1648,7 +1646,7 @@ int main(int argc, char *argv[]) {
 #endif
     }
 
-    tkbc_music_destroy(env->music);
+    tkbc_music_destroy_all(env);
     if (env->rendering) {
         tkbc_ffmpeg_end(env, false);
     }

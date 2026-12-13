@@ -46,13 +46,13 @@ typedef enum {
                              // with the resulting controller count.
     MESSAGE_ADMIN_KITE_DELETION,
 
-    MESSAGE_MUSIC_LOAD,   // Client -> server: upload music file. Server -> clients: distribute it.
-    MESSAGE_MUSIC_PLAY,   // Play music from the given position.
-    MESSAGE_MUSIC_PAUSE,  // Pause music at the given position.
-    MESSAGE_MUSIC_SEEK,   // Seek music to the given position.
-    MESSAGE_MUSIC_SYNC_REQUEST, // Client -> server: request current music position/state.
+    MESSAGE_MUSIC_LOAD,   // Client -> server: upload a music file. Server -> clients: distribute it.
+    MESSAGE_MUSIC_PLAY,   // Play the addressed track from the given position.
+    MESSAGE_MUSIC_PAUSE,  // Pause the addressed track at the given position.
+    MESSAGE_MUSIC_SEEK,   // Seek the addressed track to the given position.
+    MESSAGE_MUSIC_SYNC_REQUEST, // Client -> server: request one track's current position/state.
     MESSAGE_MUSIC_SYNC_STATE,   // Server -> client: authoritative reply to a sync request.
-    MESSAGE_MUSIC_DELETE,       // Client -> server: remove the current track. Server -> clients: remove it.
+    MESSAGE_MUSIC_DELETE,       // Client -> server: remove the addressed track. Server -> clients: remove it.
 
     MESSAGE_COUNT,
 } Message_Kind;  // Messages that are supported in the current PROTOCOL_VERSION.
@@ -375,73 +375,77 @@ typedef enum {
 /**
  *
  * MESSAGE_MUSIC_LOAD:
- * Carries a music file so every client can play the same track.
+ * Carries a music file so every client can play the same track. The track id
+ * identifies the file in all following play/pause/seek/delete messages. The
+ * same id may be sent again to replace the stored bytes.
  *
  *****
- * MESSAGE_MUSIC_LOAD -> string file_name -> uint64 data_size -> bytes[data_size]
+ * MESSAGE_MUSIC_LOAD -> uuid track_id -> string file_name -> uint64 data_size -> bytes[data_size]
  *****
  */
 
 /**
  *
  * MESSAGE_MUSIC_PLAY:
- * Start/resume playback at the given position (seconds).
+ * Start/resume playback of the addressed track at the given position (seconds).
  *
  *****
- * MESSAGE_MUSIC_PLAY -> f32 position
+ * MESSAGE_MUSIC_PLAY -> uuid track_id -> f32 position
  *****
  */
 
 /**
  *
  * MESSAGE_MUSIC_PAUSE:
- * Pause playback at the given position (seconds).
+ * Pause playback of the addressed track at the given position (seconds).
  *
  *****
- * MESSAGE_MUSIC_PAUSE -> f32 position
+ * MESSAGE_MUSIC_PAUSE -> uuid track_id -> f32 position
  *****
  */
 
 /**
  *
  * MESSAGE_MUSIC_SEEK:
- * Seek playback to the given position (seconds). Keeps current play/pause state.
+ * Seek the addressed track to the given position (seconds). Keeps the current
+ * play/pause state.
  *
  *****
- * MESSAGE_MUSIC_SEEK -> f32 position
+ * MESSAGE_MUSIC_SEEK -> uuid track_id -> f32 position
  *****
  */
 
 /**
  *
  * MESSAGE_MUSIC_SYNC_REQUEST:
- * Ask the server for the authoritative playback state.
+ * Ask the server for the authoritative playback state of one track.
  *
  *****
- * MESSAGE_MUSIC_SYNC_REQUEST -> u64 token
+ * MESSAGE_MUSIC_SYNC_REQUEST -> uuid track_id -> u64 token
  *****
  */
 
 /**
  *
  * MESSAGE_MUSIC_SYNC_STATE:
- * Authoritative reply to MESSAGE_MUSIC_SYNC_REQUEST. The token is echoed from
- * the request so a late reply can be dropped instead of moving playback back.
+ * Authoritative reply to MESSAGE_MUSIC_SYNC_REQUEST. The track id and token
+ * are echoed from the request so a late reply can be dropped instead of
+ * moving playback back.
  *
  *****
- * MESSAGE_MUSIC_SYNC_STATE -> u64 token -> f32 position -> bool playing
+ * MESSAGE_MUSIC_SYNC_STATE -> uuid track_id -> u64 token -> f32 position -> bool playing
  *****
  */
 
 /**
  *
  * MESSAGE_MUSIC_DELETE:
- * Remove the currently loaded track on every client. Sent by a client whose
- * local track was deleted manually or could not be loaded, and rebroadcast by
- * the server to all other clients.
+ * Remove the addressed track on every client. Sent by a client whose local
+ * track was deleted manually or could not be loaded, and rebroadcast by the
+ * server to all other clients.
  *
  *****
- * MESSAGE_MUSIC_DELETE -> (empty payload)
+ * MESSAGE_MUSIC_DELETE -> uuid track_id
  *****
  */
 #endif  // TKBC_INTERFACE_H

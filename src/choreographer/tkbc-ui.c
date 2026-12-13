@@ -3751,55 +3751,77 @@ static bool tkbc_ui_transport_bracket_hit(Rectangle r, Vector2 mouse_pos) {
     return CheckCollisionPointRec(mouse_pos, hit);
 }
 
-static void tkbc_ui_transport_toggle_music(Env *env) {
-    if (!IsMusicValid(env->music)) return;
-    if (IsMusicStreamPlaying(env->music)) {
-        float pos = GetMusicTimePlayed(env->music);
-        tkbc_music_apply_pause(env, pos);
-        env->music_pending_pause = true;
-        env->music_pending_pause_pos = pos;
-        env->music_pending_play = false;
-        env->music_last_local_action_time = tkbc_get_time();
-    } else {
-        float pos = GetMusicTimePlayed(env->music);
-        tkbc_music_apply_play(env, pos);
-        env->music_pending_play = true;
-        env->music_pending_play_pos = pos;
-        env->music_pending_pause = false;
-        env->music_last_local_action_time = tkbc_get_time();
-    }
+static void tkbc_ui_transport_toggle_music(Env *env, Music_Track *track) {
+    (void) env;
+    tkbc_music_toggle_playback(track);
 }
 
 static void tkbc_ui_transport_toggle_combined(Env *env, bool music_available, bool script_available) {
-    bool music_playing = music_available && IsMusicStreamPlaying(env->music);
+    bool music_playing = false;
+    if (music_available) {
+        for (size_t i = 0; i < env->music_tracks.count; ++i) {
+            Music_Track *track = &env->music_tracks.elements[i];
+            if (IsMusicValid(track->music) && IsMusicStreamPlaying(track->music)) {
+                music_playing = true;
+                break;
+            }
+        }
+    }
     bool script_playing = script_available && !env->script_finished;
     bool playing = music_playing || script_playing;
 
-    if (playing) {
-        if (music_playing) {
-            float pos = GetMusicTimePlayed(env->music);
-            tkbc_music_apply_pause(env, pos);
-            env->music_pending_pause = true;
-            env->music_pending_pause_pos = pos;
-            env->music_pending_play = false;
-            env->music_last_local_action_time = tkbc_get_time();
-        }
-        if (script_playing) {
-            env->script_toggle_pending = true;
-        }
-    } else {
-        if (music_available) {
-            float pos = GetMusicTimePlayed(env->music);
-            tkbc_music_apply_play(env, pos);
-            env->music_pending_play = true;
-            env->music_pending_play_pos = pos;
-            env->music_pending_pause = false;
-            env->music_last_local_action_time = tkbc_get_time();
-        }
-        if (script_available) {
-            env->script_toggle_pending = true;
+    if (music_available) {
+        for (size_t i = 0; i < env->music_tracks.count; ++i) {
+            Music_Track *track = &env->music_tracks.elements[i];
+            if (!IsMusicValid(track->music)) continue;
+
+            if (playing) {
+                // Pause every track that is still running.
+                if (IsMusicStreamPlaying(track->music)) {
+                    float pos = GetMusicTimePlayed(track->music);
+                    tkbc_music_apply_pause(track, pos);
+                    track->pending_pause = true;
+                    track->pending_pause_pos = pos;
+                    track->pending_play = false;
+                    track->last_local_action_time = tkbc_get_time();
+                }
+            } else {
+                // Start every paused track together.
+                float pos = GetMusicTimePlayed(track->music);
+                tkbc_music_apply_play(track, pos);
+                track->pending_play = true;
+                track->pending_play_pos = pos;
+                track->pending_pause = false;
+                track->last_local_action_time = tkbc_get_time();
+            }
         }
     }
+
+    if (script_available && (!playing || script_playing)) {
+        env->script_toggle_pending = true;
+    }
+}
+
+/**
+ * @brief Counts the music tracks that have a valid audio stream. Those are the
+ * rows that actually get drawn.
+ */
+static size_t tkbc_ui_visible_music_count(Env *env) {
+    size_t count = 0;
+    for (size_t i = 0; i < env->music_tracks.count; ++i) {
+        if (IsMusicValid(env->music_tracks.elements[i].music)) {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+/**
+ * @brief Computes the center of the merged transport button used when the
+ * script and all music rows are linked.
+ */
+static Vector2 tkbc_ui_merged_transport_center(Vector2 script_center, Vector2 music_center) {
+    return (Vector2){script_center.x, (script_center.y + music_center.y) / 2.0f};
 }
 
 /**
@@ -3841,52 +3863,64 @@ static void tkbc_ui_bottom_bars_hold_visible(Env *env) {
 void tkbc_ui_bottom_bars_update_visibility(Env *env) {
     if (tkbc_ui_bottom_bars_suppressed(env)) {
         env->timeline_interaction = false;
-        env->music_bar_interaction = false;
+        for (size_t i = 0; i < env->music_tracks.count; ++i) {
+            env->music_tracks.elements[i].bar_interaction = false;
+        }
         return;
     }
 
     Vector2 mouse_pos = GetMousePosition();
-    bool any_hover = env->timeline_interaction || env->music_bar_interaction;
+    bool any_hover = env->timeline_interaction;
 
-    bool music_visible = IsMusicValid(env->music);
     bool script_visible = tkbc_ui_script_timeline_visible(env);
+    bool linked = env->transport_linked && tkbc_ui_visible_music_count(env) > 0 && script_visible;
 
-    Rectangle music_bar = {0};
-    Vector2 music_center = {0};
-    float music_radius = 0;
-    if (music_visible) {
-        tkbc_ui_bottom_bar_layout(env, &music_bar, &music_center, &music_radius, 0);
+    size_t music_slot = 0;
+    bool music_visible = false;
+    Vector2 bottom_music_center = {0};
+
+    for (size_t i = 0; i < env->music_tracks.count; ++i) {
+        Music_Track *track = &env->music_tracks.elements[i];
+        if (!IsMusicValid(track->music)) continue;
+
+        music_visible = true;
+        any_hover = any_hover || track->bar_interaction;
+
+        Rectangle music_bar = {0};
+        Vector2 music_center = {0};
+        float music_radius = 0;
+        tkbc_ui_bottom_bar_layout(env, &music_bar, &music_center, &music_radius, music_slot);
+        if (music_slot == 0) {
+            bottom_music_center = music_center;
+        }
+        music_slot += 1;
+
         any_hover = any_hover || CheckCollisionPointRec(mouse_pos, music_bar);
         Vector2 delete_center = tkbc_ui_bottom_bar_right_button_center(music_bar, music_radius);
         any_hover = any_hover || tkbc_ui_circle_button_hit(delete_center, music_radius, mouse_pos);
+        if (!linked) {
+            any_hover = any_hover || tkbc_ui_circle_button_hit(music_center, music_radius, mouse_pos);
+        }
     }
 
     Rectangle script_bar = {0};
     Vector2 script_center = {0};
     float script_radius = 0;
     if (script_visible) {
-        size_t slot = music_visible ? 1 : 0;
-        tkbc_ui_bottom_bar_layout(env, &script_bar, &script_center, &script_radius, slot);
+        tkbc_ui_bottom_bar_layout(env, &script_bar, &script_center, &script_radius, music_slot);
         any_hover = any_hover || CheckCollisionPointRec(mouse_pos, script_bar);
     }
 
-    bool linked = env->transport_linked && music_visible && script_visible;
-
     if (music_visible && script_visible) {
-        Rectangle bracket = tkbc_ui_transport_bracket_rect(music_center, script_center, script_radius);
+        Rectangle bracket = tkbc_ui_transport_bracket_rect(bottom_music_center, script_center, script_radius);
         any_hover = any_hover || tkbc_ui_transport_bracket_hit(bracket, mouse_pos);
     }
 
     if (linked) {
-        Vector2 merged_center = (Vector2){script_center.x, (script_center.y + music_center.y) / 2.0f};
+        Vector2 merged_center = tkbc_ui_merged_transport_center(script_center, bottom_music_center);
         any_hover = any_hover || tkbc_ui_circle_button_hit(merged_center, script_radius, mouse_pos);
-    } else {
-        if (music_visible) {
-            any_hover = any_hover || tkbc_ui_circle_button_hit(music_center, music_radius, mouse_pos);
-        }
-        if (script_visible) {
-            any_hover = any_hover || tkbc_ui_circle_button_hit(script_center, script_radius, mouse_pos);
-        }
+    } else if (script_visible) {
+        any_hover = any_hover || tkbc_ui_circle_button_hit(script_center, script_radius, mouse_pos);
     }
 
     if (any_hover) {
@@ -3914,15 +3948,16 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
         return;
     }
 
-    bool music_visible = IsMusicValid(env->music);
+    size_t music_slots = tkbc_ui_visible_music_count(env);
+    bool music_visible = music_slots > 0;
     bool linked = env->transport_linked && music_visible;
 
-    size_t slot = music_visible ? 1 : 0;
     Vector2 script_center = {0};
     float script_radius = 0;
-    tkbc_ui_bottom_bar_layout(env, &env->timeline_base, &script_center, &script_radius, slot);
+    tkbc_ui_bottom_bar_layout(env, &env->timeline_base, &script_center, &script_radius, music_slots);
 
-    // Also compute music row geometry when linked/visible for merged control.
+    // The bracket spans from the bottom-most music row to the script timeline,
+    // so it links every audio row with the script at once.
     Rectangle music_bar = {0};
     Vector2 music_center = {0};
     float music_radius = 0;
@@ -3940,7 +3975,7 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
     Vector2 merged_center = script_center;
     float merged_radius = script_radius;
     if (linked) {
-        merged_center = (Vector2){script_center.x, (script_center.y + music_center.y) / 2.0f};
+        merged_center = tkbc_ui_merged_transport_center(script_center, music_center);
         merged_radius = script_radius;
     }
 
@@ -4025,8 +4060,16 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
     }
 
     if (linked) {
-        // Merged button (drawn once; timeline draws it so it's above music visually too)
-        bool music_playing = music_visible && IsMusicStreamPlaying(env->music);
+        // Merged button (drawn once; timeline draws it so it's above the music
+        // rows visually too). It reflects whether any linked stream is running.
+        bool music_playing = false;
+        for (size_t i = 0; i < env->music_tracks.count; ++i) {
+            Music_Track *track = &env->music_tracks.elements[i];
+            if (IsMusicValid(track->music) && IsMusicStreamPlaying(track->music)) {
+                music_playing = true;
+                break;
+            }
+        }
         tkbc_ui_draw_transport_button(merged_center, merged_radius, script_playing || music_playing, merged_hovered);
     } else {
         tkbc_ui_draw_transport_button(script_center, script_radius, script_playing, script_button_hovered);
@@ -4034,162 +4077,144 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
 }
 
 /**
- * @brief Draws the music seek bar below the script timeline and arms mouse
- * dragging while a music stream is loaded.
+ * @brief Draws one seek bar per loaded sound file below the script timeline
+ * and arms mouse dragging for the bar under the cursor.
+ *
+ * When the bracket links script and audio, the timeline draws the single
+ * merged transport button. The per-track delete buttons stay available so any
+ * individual sound file can still be removed.
  */
 void tkbc_ui_music_bar(Env *env) {
-    if (!IsMusicValid(env->music)) {
-        // If we have music data but stream isn't valid yet, keep interaction off but don't flicker state.
-        env->music_bar_interaction = false;
+    if (env->music_tracks.count == 0) {
         return;
     }
-    if (tkbc_ui_bottom_bars_suppressed(env)) {
-        env->music_bar_interaction = false;
-        return;
-    }
-    if (!tkbc_ui_bottom_bars_visible(env)) {
-        env->music_bar_interaction = false;
+    if (tkbc_ui_bottom_bars_suppressed(env) || !tkbc_ui_bottom_bars_visible(env)) {
+        for (size_t i = 0; i < env->music_tracks.count; ++i) {
+            env->music_tracks.elements[i].bar_interaction = false;
+        }
         return;
     }
 
-    Vector2 music_center = {0};
-    float music_radius = 0;
-    tkbc_ui_bottom_bar_layout(env, &env->music_bar_base, &music_center, &music_radius, 0);
-    Vector2 delete_center = tkbc_ui_bottom_bar_right_button_center(env->music_bar_base, music_radius);
-
-    // For merged mode we need script row geometry.
     bool script_visible = tkbc_ui_script_timeline_visible(env);
-    bool linked = env->transport_linked && script_visible;
-
-    Rectangle script_bar = {0};
-    Vector2 script_center = {0};
-    float script_radius = 0;
-    if (script_visible) {
-        tkbc_ui_bottom_bar_layout(env, &script_bar, &script_center, &script_radius, 1);
-    }
-
-    Vector2 merged_center = music_center;
-    float merged_radius = music_radius;
-    if (linked) {
-        merged_center = (Vector2){music_center.x, (script_center.y + music_center.y) / 2.0f};
-        merged_radius = music_radius;
-    }
-
-    env->music_bar_front.x = env->music_bar_base.x;
-    env->music_bar_front.y = env->music_bar_base.y;
-    env->music_bar_front.height = env->music_bar_base.height;
-
-    float length = GetMusicTimeLength(env->music);
-    float played = GetMusicTimePlayed(env->music);
-    float progress = length > 0 ? tkbc_clamp(played / length, 0, 1) : 0;
-    env->music_bar_front.width = progress * env->music_bar_base.width;
+    bool linked = env->transport_linked && script_visible && tkbc_ui_visible_music_count(env) > 0;
 
     Vector2 mouse_pos = GetMousePosition();
-    bool bar_hovered = CheckCollisionPointRec(mouse_pos, env->music_bar_base);
-    bool delete_hovered = tkbc_ui_circle_button_hit(delete_center, music_radius, mouse_pos);
+    size_t slot = 0;
 
-    Rectangle bracket = {0};
-    bool show_bracket = script_visible;  // both visible
-    bool bracket_hovered = false;
-    if (show_bracket) {
-        bracket = tkbc_ui_transport_bracket_rect(music_center, script_center, music_radius);
-        bracket_hovered = tkbc_ui_transport_bracket_hit(bracket, mouse_pos);
+    for (size_t i = 0; i < env->music_tracks.count; ++i) {
+        Music_Track *track = &env->music_tracks.elements[i];
+        if (!IsMusicValid(track->music)) {
+            track->bar_interaction = false;
+            continue;
+        }
+
+        Rectangle bar = {0};
+        Vector2 center = {0};
+        float radius = 0;
+        tkbc_ui_bottom_bar_layout(env, &bar, &center, &radius, slot);
+        slot += 1;
+
+        track->bar_base = bar;
+        Vector2 delete_center = tkbc_ui_bottom_bar_right_button_center(bar, radius);
+
+        float length = GetMusicTimeLength(track->music);
+        float played = GetMusicTimePlayed(track->music);
+        float progress = length > 0 ? tkbc_clamp(played / length, 0, 1) : 0;
+
+        track->bar_front.x = bar.x;
+        track->bar_front.y = bar.y;
+        track->bar_front.height = bar.height;
+        track->bar_front.width = progress * bar.width;
+
+        bool bar_hovered = CheckCollisionPointRec(mouse_pos, bar);
+        bool delete_hovered = tkbc_ui_circle_button_hit(delete_center, radius, mouse_pos);
+        bool music_button_hovered = !linked && tkbc_ui_circle_button_hit(center, radius, mouse_pos);
+
+        // NOTE: The interaction flag is not cleared on IsMouseButtonUp() here.
+        // tkbc_input_music_handler() runs after drawing and needs to see the
+        // flag on the release frame to commit the final seek position.
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && delete_hovered) {
+            // Manual deletion: remove this track locally and let the server
+            // broadcast the deletion to every other client.
+            UUID track_id = track->id;
+            tkbc_music_remove(env, track_id, true);
+            return;
+        }
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && music_button_hovered) {
+            tkbc_ui_transport_toggle_music(env, track);
+        } else if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && bar_hovered) {
+            // Only one seek bar can be dragged at a time.
+            for (size_t j = 0; j < env->music_tracks.count; ++j) {
+                env->music_tracks.elements[j].bar_interaction = (j == i);
+            }
+        }
+
+        bool music_playing = IsMusicStreamPlaying(track->music);
+
+        DrawRectangleRec(bar, TKBC_UI_GRAY);
+        DrawRectangleRec(track->bar_front, DARKPURPLE);
+
+        // Current position at the beginning and total duration at the end of
+        // the bar. The file name is centered in the middle of the timeline.
+        char current_time_text[32] = {0};
+        char total_time_text[32] = {0};
+        tkbc_ui_format_music_time(played, current_time_text, sizeof(current_time_text));
+        tkbc_ui_format_music_time(length, total_time_text, sizeof(total_time_text));
+
+        int time_font_size = (int) fmaxf(10.0f, floorf(bar.height * 0.62f));
+        const float time_spacing = 1.0f;
+        float time_padding = fmaxf(4.0f, bar.height * 0.18f);
+
+        Vector2 current_size = MeasureTextEx(env->font, current_time_text, (float) time_font_size, time_spacing);
+        Vector2 total_size = MeasureTextEx(env->font, total_time_text, (float) time_font_size, time_spacing);
+        Vector2 current_position = {
+            .x = bar.x + time_padding,
+            .y = bar.y + (bar.height - current_size.y) * 0.5f,
+        };
+        Vector2 total_position = {
+            .x = bar.x + bar.width - time_padding - total_size.x,
+            .y = bar.y + (bar.height - total_size.y) * 0.5f,
+        };
+
+        const char *file_name = track->file_name ? track->file_name : "music";
+        Vector2 file_name_size = MeasureTextEx(env->font, file_name, (float) time_font_size, time_spacing);
+        Vector2 file_name_position = {
+            .x = bar.x + (bar.width - file_name_size.x) * 0.5f,
+            .y = bar.y + (bar.height - file_name_size.y) * 0.5f,
+        };
+
+        tkbc_ui_draw_music_time(env, current_time_text, current_position, time_font_size, time_spacing);
+        tkbc_ui_draw_music_time(env, total_time_text, total_position, time_font_size, time_spacing);
+        tkbc_ui_draw_music_time(env, file_name, file_name_position, time_font_size, time_spacing);
+
+        // While hovering or dragging, preview the position the mouse would
+        // seek to.
+        if (length > 0 && (bar_hovered || track->bar_interaction)) {
+            float seek_progress = tkbc_clamp((mouse_pos.x - bar.x) / bar.width, 0, 1);
+            float seek_time = seek_progress * length;
+
+            char seek_time_text[32] = {0};
+            tkbc_ui_format_music_time(seek_time, seek_time_text, sizeof(seek_time_text));
+
+            float seek_x = bar.x + seek_progress * bar.width;
+            DrawLineEx((Vector2){seek_x, bar.y}, (Vector2){seek_x, bar.y + bar.height}, 1.0f, TKBC_UI_WHITE_ALPHA);
+
+            Vector2 seek_size = MeasureTextEx(env->font, seek_time_text, (float) time_font_size, time_spacing);
+            float tooltip_padding = 6.0f;
+            tkbc_draw_tool_tip(env, env->font, mouse_pos, seek_size.x + tooltip_padding, seek_size.y, seek_time_text,
+                               time_font_size, time_spacing, tooltip_padding / 2);
+        }
+
+        // The merged transport button is drawn by the timeline when linked.
+        if (!linked) {
+            tkbc_ui_draw_transport_button(center, radius, music_playing, music_button_hovered);
+        }
+
+        // Delete button on the right side of the bar, mirroring the padding of
+        // the transport button on the left. It shares the bottom-bar
+        // visibility and keeps the bars visible while hovered.
+        tkbc_draw_circle_with_x(delete_center, radius, delete_hovered ? TKBC_UI_PURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
     }
-
-    bool music_button_hovered = false;
-    bool merged_hovered = false;
-    if (linked) {
-        merged_hovered = tkbc_ui_circle_button_hit(merged_center, merged_radius, mouse_pos);
-    } else {
-        music_button_hovered = tkbc_ui_circle_button_hit(music_center, music_radius, mouse_pos);
-    }
-
-    // NOTE: The interaction flag is not cleared on IsMouseButtonUp() here.
-    // tkbc_input_music_handler() runs after drawing and needs to see the flag
-    // on the release frame to commit the final seek position; clearing it here
-    // would swallow the release and the server would keep the old position.
-
-    // When both bars visible, timeline pass handles bracket/merged click to avoid double-toggle.
-    bool timeline_handles_shared = script_visible;
-    if (!timeline_handles_shared && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && bracket_hovered && show_bracket) {
-        env->transport_linked = !env->transport_linked;
-        env->music_bar_interaction = false;
-    } else if (!timeline_handles_shared && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && linked && merged_hovered) {
-        tkbc_ui_transport_toggle_combined(env, true, script_visible);
-        env->music_bar_interaction = false;
-    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && delete_hovered) {
-        // Manual deletion: remove the track locally and let the server
-        // broadcast the deletion to every other client.
-        tkbc_music_delete(env);
-        env->music_bar_interaction = false;
-        return;
-    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !linked && music_button_hovered) {
-        tkbc_ui_transport_toggle_music(env);
-        env->music_bar_interaction = false;
-    } else if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && bar_hovered) {
-        env->music_bar_interaction = true;
-    }
-
-    bool music_playing = IsMusicStreamPlaying(env->music);
-
-    DrawRectangleRec(env->music_bar_base, TKBC_UI_GRAY);
-    DrawRectangleRec(env->music_bar_front, DARKPURPLE);
-
-    // Current position at the beginning and total duration at the end of the
-    // music bar. They share the bar's visibility, so they hide with it.
-    char current_time_text[32] = {0};
-    char total_time_text[32] = {0};
-    tkbc_ui_format_music_time(played, current_time_text, sizeof(current_time_text));
-    tkbc_ui_format_music_time(length, total_time_text, sizeof(total_time_text));
-
-    int time_font_size = (int) fmaxf(10.0f, floorf(env->music_bar_base.height * 0.62f));
-    const float time_spacing = 1.0f;
-    float time_padding = fmaxf(4.0f, env->music_bar_base.height * 0.18f);
-
-    Vector2 current_size = MeasureTextEx(env->font, current_time_text, (float) time_font_size, time_spacing);
-    Vector2 total_size = MeasureTextEx(env->font, total_time_text, (float) time_font_size, time_spacing);
-    Vector2 current_position = {
-        .x = env->music_bar_base.x + time_padding,
-        .y = env->music_bar_base.y + (env->music_bar_base.height - current_size.y) * 0.5f,
-    };
-    Vector2 total_position = {
-        .x = env->music_bar_base.x + env->music_bar_base.width - time_padding - total_size.x,
-        .y = env->music_bar_base.y + (env->music_bar_base.height - total_size.y) * 0.5f,
-    };
-
-    tkbc_ui_draw_music_time(env, current_time_text, current_position, time_font_size, time_spacing);
-    tkbc_ui_draw_music_time(env, total_time_text, total_position, time_font_size, time_spacing);
-
-    // While hovering or dragging, preview the position the mouse would seek to.
-    if (length > 0 && (bar_hovered || env->music_bar_interaction)) {
-        float seek_progress = tkbc_clamp((mouse_pos.x - env->music_bar_base.x) / env->music_bar_base.width, 0, 1);
-        float seek_time = seek_progress * length;
-
-        char seek_time_text[32] = {0};
-        tkbc_ui_format_music_time(seek_time, seek_time_text, sizeof(seek_time_text));
-
-        float seek_x = env->music_bar_base.x + seek_progress * env->music_bar_base.width;
-        DrawLineEx((Vector2){seek_x, env->music_bar_base.y},
-                   (Vector2){seek_x, env->music_bar_base.y + env->music_bar_base.height}, 1.0f, TKBC_UI_WHITE_ALPHA);
-
-        Vector2 seek_size = MeasureTextEx(env->font, seek_time_text, (float) time_font_size, time_spacing);
-        float tooltip_padding = 6.0f;
-        tkbc_draw_tool_tip(env, env->font, mouse_pos, seek_size.x + tooltip_padding, seek_size.y, seek_time_text,
-                           time_font_size, time_spacing, tooltip_padding / 2);
-    }
-
-    // Bracket and merged button are drawn by the timeline when both bars are visible
-    // When only music is visible, show just the music button.
-    if (!script_visible) {
-        tkbc_ui_draw_transport_button(music_center, music_radius, music_playing, music_button_hovered);
-    } else if (!linked) {
-        tkbc_ui_draw_transport_button(music_center, music_radius, music_playing, music_button_hovered);
-    }
-
-    // Delete button on the right side of the music bar, mirroring the padding
-    // of the transport button on the left. It shares the bottom-bar visibility
-    // and keeps the bars visible while hovered.
-    tkbc_draw_circle_with_x(delete_center, music_radius, delete_hovered ? TKBC_UI_PURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
 }
 
 /**

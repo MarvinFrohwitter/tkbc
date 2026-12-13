@@ -618,8 +618,8 @@ END
 | `KEY_PERIOD`            | Steps one frame collection forward in the loaded script (hold repeats). |
 | `KEY_N`                 | Plays the currently loaded sound.                                 |
 | `SHIFT + KEY_N`         | Stops the current sound track.                                    |
-| `KEY_M`                 | Pauses the current sound track.                                   |
-| `SHIFT + KEY_M`         | Resumes the currently loaded sound track.                         |
+| `KEY_M`                 | Play/pauses all loaded sound tracks.                              |
+| `SHIFT + KEY_M`         | Restarts all loaded sound tracks from the beginning.              |
 | `KEY_ZERO`              | Switch to mouse control movement.                                 |
 | `SHIFT`                 | Lock the angle of the kite.                                       |
 | `CONTROL`               | Lock the angle for tip turn.                                      |

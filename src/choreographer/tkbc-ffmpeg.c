@@ -5,7 +5,7 @@
 //
 // Output: MP4 with H.264 video (libx264 when available, otherwise any H.264
 // or MPEG-4 encoder) in yuv420p at the window framerate, plus the selected
-// sound file transcoded to AAC when env->sound_file_name is set.
+// sound file transcoded to AAC when a loaded track still has its local path.
 
 #include "raylib.h"
 
@@ -560,8 +560,9 @@ void tkbc_ffmpeg_handler(Env *env) {
 
 /**
  * @brief Create the in-process video encoder for capturing the current
- * display. With env->sound_file_name set, that audio file is transcoded to
- * AAC and muxed (truncated to the video duration) when the recording ends.
+ * display. With a loaded track that still has its local file path, that audio
+ * file is transcoded to AAC and muxed (truncated to the video duration) when
+ * the recording ends.
  *
  * @param env The global state of the application.
  * @param output_file_path The file path of the output video.
@@ -666,8 +667,15 @@ bool tkbc_ffmpeg_create_proc(Env *env, const char *output_file_path) {
     p->video_st->avg_frame_rate = (AVRational){fps, 1};
     p->video_st->r_frame_rate = (AVRational){fps, 1};
 
-    if (env->sound_file_name) {
-        p->audio_path = strdup(env->sound_file_name);
+    const char *sound_file_path = NULL;
+    for (size_t i = 0; i < env->music_tracks.count; ++i) {
+        if (env->music_tracks.elements[i].file_path) {
+            sound_file_path = env->music_tracks.elements[i].file_path;
+            break;
+        }
+    }
+    if (sound_file_path) {
+        p->audio_path = strdup(sound_file_path);
         if (p->audio_path && tkbc_ffmpeg_open_audio_input(p, p->audio_path) &&
             tkbc_ffmpeg_setup_audio_encoder(p) && tkbc_ffmpeg_add_audio_stream(p)) {
             p->has_audio = true;
