@@ -4066,9 +4066,10 @@ void tkbc_ui_music_bar(Env *env) {
         music_button_hovered = tkbc_ui_circle_button_hit(music_center, music_radius, mouse_pos);
     }
 
-    if (IsMouseButtonUp(MOUSE_BUTTON_LEFT)) {
-        env->music_bar_interaction = false;
-    }
+    // NOTE: The interaction flag is not cleared on IsMouseButtonUp() here.
+    // tkbc_input_music_handler() runs after drawing and needs to see the flag
+    // on the release frame to commit the final seek position; clearing it here
+    // would swallow the release and the server would keep the old position.
 
     // When both bars visible, timeline pass handles bracket/merged click to avoid double-toggle.
     bool timeline_handles_shared = script_visible;

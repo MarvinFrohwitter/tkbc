@@ -498,7 +498,7 @@ bool received_message_handler(Message *message) {
             }
         }
 
-        static_assert(MESSAGE_COUNT == 28, "NEW MESSAGE_COUNT WAS INTRODUCED");
+        static_assert(MESSAGE_COUNT == 29, "NEW MESSAGE_COUNT WAS INTRODUCED");
         switch (kind) {
         case MESSAGE_HELLO: {
             if (!tkbc_messages_hello_verification(&reader, "Hello client from server!" PROTOCOL_VERSION)) {
@@ -786,53 +786,50 @@ bool received_message_handler(Message *message) {
             free(data);
             space_reset_tspace();
             // Ask server for the current compensated position after load finishes.
-            tkbc_client_music_send_sync_request(&client);
+            tkbc_client_music_send_sync_request(&client, env);
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_LOAD\n");
         } break;
         case MESSAGE_MUSIC_PLAY: {
             float pos = 0;
             if (!tkbc_message_read_f32(&reader, &pos)) goto err;
-            // Ignore stale sync replies shortly after a local action to avoid "reset to start".
-            if ((tkbc_get_time() - env->music_last_local_action_time) < 0.5) {
-                // but still accept explicit pause/play from others? we can't distinguish; skip position jump
-                // Apply play state but keep local position if close to start-reset symptom.
-                if (!(pos < 0.25f && env->music_position > 1.0f)) {
-                    tkbc_music_apply_play(env, pos);
-                } else {
-                    tkbc_music_apply_play(env, env->music_position);
-                }
-            } else {
-                tkbc_music_apply_play(env, pos);
-            }
+            tkbc_music_apply_play(env, pos);
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_PLAY\n");
         } break;
         case MESSAGE_MUSIC_PAUSE: {
             float pos = 0;
             if (!tkbc_message_read_f32(&reader, &pos)) goto err;
-            if ((tkbc_get_time() - env->music_last_local_action_time) < 0.5) {
-                if (!(pos < 0.25f && env->music_position > 1.0f)) {
-                    tkbc_music_apply_pause(env, pos);
-                } else {
-                    tkbc_music_apply_pause(env, env->music_position);
-                }
-            } else {
-                tkbc_music_apply_pause(env, pos);
-            }
+            tkbc_music_apply_pause(env, pos);
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_PAUSE\n");
         } break;
         case MESSAGE_MUSIC_SEEK: {
             float pos = 0;
             if (!tkbc_message_read_f32(&reader, &pos)) goto err;
-            if ((tkbc_get_time() - env->music_last_local_action_time) < 0.5) {
-                if (!(pos < 0.25f && env->music_position > 1.0f)) {
-                    tkbc_music_apply_seek(env, pos);
-                } else {
-                    tkbc_music_apply_seek(env, env->music_position);
-                }
-            } else {
-                tkbc_music_apply_seek(env, pos);
-            }
+            tkbc_music_apply_seek(env, pos);
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_SEEK\n");
+        } break;
+        case MESSAGE_MUSIC_SYNC_STATE: {
+            uint64_t token = 0;
+            float pos = 0;
+            bool playing = false;
+            if (!tkbc_message_read_u64(&reader, &token) || !tkbc_message_read_f32(&reader, &pos) ||
+                !tkbc_message_read_bool(&reader, &playing)) {
+                goto err;
+            }
+            // Only apply the reply to the newest request, and only when that
+            // request was sent after the last local action. A reply to an
+            // older request still carries the position from before the user
+            // seeked/pressed play, so applying it would jump the timeline back.
+            bool is_newest = token == env->music_sync_pending_token;
+            bool is_fresh = env->music_sync_pending_time >= env->music_last_local_action_time;
+            if (is_newest && is_fresh) {
+                env->music_sync_pending_token = 0;
+                if (playing) {
+                    tkbc_music_apply_play(env, pos);
+                } else {
+                    tkbc_music_apply_pause(env, pos);
+                }
+            }
+            tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_SYNC_STATE\n");
         } break;
         default: tkbc_fprintf(stderr, "ERROR", "Unknown KIND: %d\n", kind); goto err;
         }
@@ -1561,7 +1558,7 @@ int main(int argc, char *argv[]) {
                 if (IsMusicValid(env->music) && (now - last_music_sync) > 2.0 &&
                     (now - env->music_last_local_action_time) > 1.0) {
                     last_music_sync = now;
-                    tkbc_client_music_send_sync_request(&client);
+                    tkbc_client_music_send_sync_request(&client, env);
                 }
             }
         } else {

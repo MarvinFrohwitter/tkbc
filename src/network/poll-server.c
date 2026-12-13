@@ -1275,7 +1275,7 @@ bool tkbc_received_message_handler(Client *client) {
             goto err;
         }
 
-        static_assert(MESSAGE_COUNT == 28, "NEW MESSAGE_COUNT WAS INTRODUCED");
+        static_assert(MESSAGE_COUNT == 29, "NEW MESSAGE_COUNT WAS INTRODUCED");
         switch (kind) {
         case MESSAGE_HELLO: {
             if (!tkbc_messages_hello_verification(&reader, "Hello server from client!" PROTOCOL_VERSION)) {
@@ -1668,7 +1668,11 @@ bool tkbc_received_message_handler(Client *client) {
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_SEEK\n");
         } break;
         case MESSAGE_MUSIC_SYNC_REQUEST: {
-            // Reply with current authoritative music state/position (no broadcast).
+            uint64_t token = 0;
+            if (!tkbc_message_read_u64(&reader, &token)) goto err;
+            // Reply with the current authoritative music state/position (no
+            // broadcast). The token is echoed so the client can drop replies
+            // that arrive after it already seeked or pressed play.
             // Avoid replying with default/unknown state (can reset clients to start).
             if (env->music_data && env->music_data_size > 0 && env->music_server_time > 0) {
                 float sync_pos = env->music_position;
@@ -1678,9 +1682,12 @@ bool tkbc_received_message_handler(Client *client) {
                     if (elapsed > 0) sync_pos += (float) elapsed;
                 }
                 if (sync_pos < 0) sync_pos = 0;
-                uint8_t k = env->music_is_playing ? MESSAGE_MUSIC_PLAY : MESSAGE_MUSIC_PAUSE;
-                size_t off = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, k);
+                size_t off = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space,
+                                                      MESSAGE_MUSIC_SYNC_STATE);
+                tkbc_message_write_u64(&client->send_msg_buffer, &client->send_msg_buffer_space, token);
                 tkbc_message_write_f32(&client->send_msg_buffer, &client->send_msg_buffer_space, sync_pos);
+                tkbc_message_write_bool(&client->send_msg_buffer, &client->send_msg_buffer_space,
+                                        env->music_is_playing);
                 tkbc_message_write_end(&client->send_msg_buffer, off);
             }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_SYNC_REQUEST\n");

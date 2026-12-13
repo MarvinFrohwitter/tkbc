@@ -109,11 +109,22 @@ void tkbc_music_apply_pause(Env *env, float position) {
     if (drift < 0) drift = -drift;
 
     if (!IsMusicStreamPlaying(env->music)) {
-        // Ensure stream is started so seeking sticks on some backends.
-        PlayMusicStream(env->music);
-        if (drift > 0.35f) SeekMusicStream(env->music, position);
-        UpdateMusicStream(env->music);
-        PauseMusicStream(env->music);
+        // Already paused. Only restart the stream when the position is
+        // noticeably wrong and we actually need to seek.
+        //
+        // NOTE: PlayMusicStream() resets raylib's internal playback counters
+        // (framesProcessed/frameCursorPos). Calling it without a follow-up
+        // SeekMusicStream() makes GetMusicTimePlayed() report ~0 even though
+        // the decoded audio position did not change. The periodic sync used to
+        // do exactly that every couple of seconds while paused, so the music
+        // bar jumped back to the start and pressing play then sent ~0 to the
+        // server, resetting playback for every client.
+        if (drift > 0.35f) {
+            PlayMusicStream(env->music);
+            SeekMusicStream(env->music, position);
+            UpdateMusicStream(env->music);
+            PauseMusicStream(env->music);
+        }
     } else {
         // Only hard-seek when noticeably out of sync (avoids audible glitches/jumps).
         if (drift > 0.35f) SeekMusicStream(env->music, position);
@@ -201,10 +212,18 @@ void tkbc_input_music_handler(Env *env) {
         float pos = tkbc_music_bar_position_from_mouse(env);
         tkbc_music_apply_seek(env, pos);
         env->music_seek_commit_pos = pos;
+        // Scrubbing is a local action as well: keep in-flight sync replies from
+        // pulling the position back to the server's older state while dragging.
+        env->music_last_local_action_time = tkbc_get_time();
     }
     // On release, commit the seek (network layer may broadcast).
     if (env->music_bar_interaction && IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
-        float pos = GetMusicTimePlayed(env->music);
+        // Derive the final position from the mouse instead of
+        // GetMusicTimePlayed(): the stream is updated asynchronously and the
+        // reported playback time can lag behind the slider, which would send
+        // an outdated position to the server.
+        float pos = tkbc_music_bar_position_from_mouse(env);
+        tkbc_music_apply_seek(env, pos);
         env->music_bar_interaction = false;
         env->music_position = pos;
         env->music_seek_commit = true;
@@ -297,9 +316,13 @@ void tkbc_client_music_send_seek(Client *client, Env *env, float position) {
     tkbc_message_write_end(&client->send_msg_buffer, off);
 }
 
-void tkbc_client_music_send_sync_request(Client *client) {
-    if (!tkbc_music_can_send(client)) return;
+void tkbc_client_music_send_sync_request(Client *client, Env *env) {
+    if (!tkbc_music_can_send(client) || !env) return;
+    uint64_t token = ++env->music_sync_token;
+    env->music_sync_pending_token = token;
+    env->music_sync_pending_time = tkbc_get_time();
     size_t off =
         tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, MESSAGE_MUSIC_SYNC_REQUEST);
+    tkbc_message_write_u64(&client->send_msg_buffer, &client->send_msg_buffer_space, token);
     tkbc_message_write_end(&client->send_msg_buffer, off);
 }

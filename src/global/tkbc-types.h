@@ -694,6 +694,9 @@ typedef struct {
     float music_seek_commit_pos;
     double music_server_time; // server monotonic time when music_position was sampled
     double music_last_local_action_time; // suppress stale sync responses right after local action
+    uint64_t music_sync_token;           // Last sync request token handed out.
+    uint64_t music_sync_pending_token;   // Token of the newest unanswered sync request.
+    double music_sync_pending_time;      // Local time when the newest sync request was sent.
     bool recording;         // The state if the recording of the window.
     bool rendering;         // The state of the rendering ffmpeg process
 

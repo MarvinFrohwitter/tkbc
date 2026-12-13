@@ -25,6 +25,6 @@ void tkbc_client_music_send_load(Client *client, Env *env);
 void tkbc_client_music_send_play(Client *client, Env *env, float position);
 void tkbc_client_music_send_pause(Client *client, Env *env, float position);
 void tkbc_client_music_send_seek(Client *client, Env *env, float position);
-void tkbc_client_music_send_sync_request(Client *client);
+void tkbc_client_music_send_sync_request(Client *client, Env *env);
 
 #endif  // TKBC_SOUND_H_

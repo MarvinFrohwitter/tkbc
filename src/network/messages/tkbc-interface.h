@@ -51,6 +51,7 @@ typedef enum {
     MESSAGE_MUSIC_PAUSE,  // Pause music at the given position.
     MESSAGE_MUSIC_SEEK,   // Seek music to the given position.
     MESSAGE_MUSIC_SYNC_REQUEST, // Client -> server: request current music position/state.
+    MESSAGE_MUSIC_SYNC_STATE,   // Server -> client: authoritative reply to a sync request.
 
     MESSAGE_COUNT,
 } Message_Kind;  // Messages that are supported in the current PROTOCOL_VERSION.
@@ -407,6 +408,27 @@ typedef enum {
  *
  *****
  * MESSAGE_MUSIC_SEEK -> f32 position
+ *****
+ */
+
+/**
+ *
+ * MESSAGE_MUSIC_SYNC_REQUEST:
+ * Ask the server for the authoritative playback state.
+ *
+ *****
+ * MESSAGE_MUSIC_SYNC_REQUEST -> u64 token
+ *****
+ */
+
+/**
+ *
+ * MESSAGE_MUSIC_SYNC_STATE:
+ * Authoritative reply to MESSAGE_MUSIC_SYNC_REQUEST. The token is echoed from
+ * the request so a late reply can be dropped instead of moving playback back.
+ *
+ *****
+ * MESSAGE_MUSIC_SYNC_STATE -> u64 token -> f32 position -> bool playing
  *****
  */
 #endif  // TKBC_INTERFACE_H
