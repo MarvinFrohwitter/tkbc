@@ -3650,6 +3650,36 @@ static bool tkbc_ui_circle_button_hit(Vector2 center, float radius, Vector2 mous
     return CheckCollisionPointCircle(mouse_pos, center, radius);
 }
 
+/**
+ * @brief Formats a music position as M:SS, or H:MM:SS for long tracks.
+ */
+static void tkbc_ui_format_music_time(float seconds, char *buffer, size_t buffer_size) {
+    if (!(seconds > 0.0f)) {
+        seconds = 0.0f;
+    }
+
+    int total_seconds = (int) seconds;
+    int hours = total_seconds / 3600;
+    int minutes = (total_seconds % 3600) / 60;
+    int remaining_seconds = total_seconds % 60;
+
+    if (hours > 0) {
+        snprintf(buffer, buffer_size, "%d:%02d:%02d", hours, minutes, remaining_seconds);
+    } else {
+        snprintf(buffer, buffer_size, "%d:%02d", minutes, remaining_seconds);
+    }
+}
+
+/**
+ * @brief Draws a music time label on top of the seek bar with a subtle shadow
+ * so it stays readable over both the played and unplayed parts.
+ */
+static void tkbc_ui_draw_music_time(Env *env, const char *text, Vector2 position, int font_size, float spacing) {
+    Vector2 shadow_position = {position.x + 1.0f, position.y + 1.0f};
+    DrawTextEx(env->font, text, shadow_position, (float) font_size, spacing, TKBC_UI_BLACK);
+    DrawTextEx(env->font, text, position, (float) font_size, spacing, TKBC_UI_WHITE);
+}
+
 static void tkbc_draw_circle_with_play(Vector2 center, float radius, Color color) {
     DrawCircleV(center, radius, color);
     // Regular triangle pointing right (rotation 0 in raylib points to the right).
@@ -4090,6 +4120,49 @@ void tkbc_ui_music_bar(Env *env) {
 
     DrawRectangleRec(env->music_bar_base, TKBC_UI_GRAY);
     DrawRectangleRec(env->music_bar_front, DARKPURPLE);
+
+    // Current position at the beginning and total duration at the end of the
+    // music bar. They share the bar's visibility, so they hide with it.
+    char current_time_text[32] = {0};
+    char total_time_text[32] = {0};
+    tkbc_ui_format_music_time(played, current_time_text, sizeof(current_time_text));
+    tkbc_ui_format_music_time(length, total_time_text, sizeof(total_time_text));
+
+    int time_font_size = (int) fmaxf(10.0f, floorf(env->music_bar_base.height * 0.62f));
+    const float time_spacing = 1.0f;
+    float time_padding = fmaxf(4.0f, env->music_bar_base.height * 0.18f);
+
+    Vector2 current_size = MeasureTextEx(env->font, current_time_text, (float) time_font_size, time_spacing);
+    Vector2 total_size = MeasureTextEx(env->font, total_time_text, (float) time_font_size, time_spacing);
+    Vector2 current_position = {
+        .x = env->music_bar_base.x + time_padding,
+        .y = env->music_bar_base.y + (env->music_bar_base.height - current_size.y) * 0.5f,
+    };
+    Vector2 total_position = {
+        .x = env->music_bar_base.x + env->music_bar_base.width - time_padding - total_size.x,
+        .y = env->music_bar_base.y + (env->music_bar_base.height - total_size.y) * 0.5f,
+    };
+
+    tkbc_ui_draw_music_time(env, current_time_text, current_position, time_font_size, time_spacing);
+    tkbc_ui_draw_music_time(env, total_time_text, total_position, time_font_size, time_spacing);
+
+    // While hovering or dragging, preview the position the mouse would seek to.
+    if (length > 0 && (bar_hovered || env->music_bar_interaction)) {
+        float seek_progress = tkbc_clamp((mouse_pos.x - env->music_bar_base.x) / env->music_bar_base.width, 0, 1);
+        float seek_time = seek_progress * length;
+
+        char seek_time_text[32] = {0};
+        tkbc_ui_format_music_time(seek_time, seek_time_text, sizeof(seek_time_text));
+
+        float seek_x = env->music_bar_base.x + seek_progress * env->music_bar_base.width;
+        DrawLineEx((Vector2){seek_x, env->music_bar_base.y},
+                   (Vector2){seek_x, env->music_bar_base.y + env->music_bar_base.height}, 1.0f, TKBC_UI_WHITE_ALPHA);
+
+        Vector2 seek_size = MeasureTextEx(env->font, seek_time_text, (float) time_font_size, time_spacing);
+        float tooltip_padding = 6.0f;
+        tkbc_draw_tool_tip(env, env->font, mouse_pos, seek_size.x + tooltip_padding, seek_size.y, seek_time_text,
+                           time_font_size, time_spacing, tooltip_padding / 2);
+    }
 
     // Bracket and merged button are drawn by the timeline when both bars are visible
     // When only music is visible, show just the music button.
