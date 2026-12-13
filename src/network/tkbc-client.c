@@ -498,7 +498,7 @@ bool received_message_handler(Message *message) {
             }
         }
 
-        static_assert(MESSAGE_COUNT == 29, "NEW MESSAGE_COUNT WAS INTRODUCED");
+        static_assert(MESSAGE_COUNT == 30, "NEW MESSAGE_COUNT WAS INTRODUCED");
         switch (kind) {
         case MESSAGE_HELLO: {
             if (!tkbc_messages_hello_verification(&reader, "Hello client from server!" PROTOCOL_VERSION)) {
@@ -786,7 +786,9 @@ bool received_message_handler(Message *message) {
             free(data);
             space_reset_tspace();
             // Ask server for the current compensated position after load finishes.
-            tkbc_client_music_send_sync_request(&client, env);
+            if (IsMusicValid(env->music)) {
+                tkbc_client_music_send_sync_request(&client, env);
+            }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_LOAD\n");
         } break;
         case MESSAGE_MUSIC_PLAY: {
@@ -830,6 +832,12 @@ bool received_message_handler(Message *message) {
                 }
             }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_SYNC_STATE\n");
+        } break;
+        case MESSAGE_MUSIC_DELETE: {
+            // A track was removed by another client (or by an invalid load).
+            // Clear it locally without queueing another broadcast.
+            tkbc_music_clear(env);
+            tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_DELETE\n");
         } break;
         default: tkbc_fprintf(stderr, "ERROR", "Unknown KIND: %d\n", kind); goto err;
         }
@@ -1088,11 +1096,16 @@ void tkbc_client_file_handler(void) {
 
     tkbc_file_handler(env);
     if (offline_mode) {
+        // Nobody else has to know about the local deletion offline.
+        env->music_pending_delete = false;
         return;
     }
     // Share newly loaded music with the server (and thus all clients).
     if (env->music_pending_upload) {
         tkbc_client_music_send_load(&client, env);
+    }
+    if (env->music_pending_delete) {
+        tkbc_client_music_send_delete(&client, env);
     }
     if (env->scripts.count > 0) {
         tkbc_message_script(&client, false);

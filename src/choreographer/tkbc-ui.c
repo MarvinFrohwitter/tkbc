@@ -3627,14 +3627,10 @@ static bool tkbc_ui_script_timeline_visible(Env *env) {
                                   (!tkbc_uuid_is_nil(env->server_script_id) && env->server_script_frames_count > 0));
 }
 
-/**
- * @brief Computes the geometry for a bottom bar (slot 0 = lowest) and the
- * circular transport button placed to the left of it.
- */
+#define TKBC_UI_BAR_BUTTON_GAP 10.0f
 static void tkbc_ui_bottom_bar_layout(Env *env, Rectangle *bar, Vector2 *center, float *radius, size_t slot) {
     const float margin = 10;
     const float gap = 4;
-    const float button_gap = 10;
 
     bar->width = env->window_width / 2.0f;
     bar->height = env->window_height / 42.0f;
@@ -3642,8 +3638,16 @@ static void tkbc_ui_bottom_bar_layout(Env *env, Rectangle *bar, Vector2 *center,
     bar->y = env->window_height - margin - bar->height - (float) slot * (bar->height + gap);
 
     *radius = bar->height * 0.5f;
-    center->x = bar->x - button_gap - *radius;
+    center->x = bar->x - TKBC_UI_BAR_BUTTON_GAP - *radius;
     center->y = bar->y + bar->height / 2.0f;
+}
+
+/**
+ * @brief Computes the center of a circular button placed to the right of a
+ * bottom bar, using the same padding as the transport button on the left.
+ */
+static Vector2 tkbc_ui_bottom_bar_right_button_center(Rectangle bar, float radius) {
+    return (Vector2){bar.x + bar.width + TKBC_UI_BAR_BUTTON_GAP + radius, bar.y + bar.height / 2.0f};
 }
 
 static bool tkbc_ui_circle_button_hit(Vector2 center, float radius, Vector2 mouse_pos) {
@@ -3853,6 +3857,8 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
     if (music_visible) {
         tkbc_ui_bottom_bar_layout(env, &music_bar, &music_center, &music_radius, 0);
         any_hover = any_hover || CheckCollisionPointRec(mouse_pos, music_bar);
+        Vector2 delete_center = tkbc_ui_bottom_bar_right_button_center(music_bar, music_radius);
+        any_hover = any_hover || tkbc_ui_circle_button_hit(delete_center, music_radius, mouse_pos);
     }
 
     Rectangle script_bar = {0};
@@ -4049,6 +4055,7 @@ void tkbc_ui_music_bar(Env *env) {
     Vector2 music_center = {0};
     float music_radius = 0;
     tkbc_ui_bottom_bar_layout(env, &env->music_bar_base, &music_center, &music_radius, 0);
+    Vector2 delete_center = tkbc_ui_bottom_bar_right_button_center(env->music_bar_base, music_radius);
 
     // For merged mode we need script row geometry.
     bool script_visible = tkbc_ui_script_timeline_visible(env);
@@ -4079,6 +4086,7 @@ void tkbc_ui_music_bar(Env *env) {
 
     Vector2 mouse_pos = GetMousePosition();
     bool bar_hovered = CheckCollisionPointRec(mouse_pos, env->music_bar_base);
+    bool delete_hovered = tkbc_ui_circle_button_hit(delete_center, music_radius, mouse_pos);
 
     Rectangle bracket = {0};
     bool show_bracket = script_visible;  // both visible
@@ -4109,6 +4117,12 @@ void tkbc_ui_music_bar(Env *env) {
     } else if (!timeline_handles_shared && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && linked && merged_hovered) {
         tkbc_ui_transport_toggle_combined(env, true, script_visible);
         env->music_bar_interaction = false;
+    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && delete_hovered) {
+        // Manual deletion: remove the track locally and let the server
+        // broadcast the deletion to every other client.
+        tkbc_music_delete(env);
+        env->music_bar_interaction = false;
+        return;
     } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !linked && music_button_hovered) {
         tkbc_ui_transport_toggle_music(env);
         env->music_bar_interaction = false;
@@ -4171,6 +4185,11 @@ void tkbc_ui_music_bar(Env *env) {
     } else if (!linked) {
         tkbc_ui_draw_transport_button(music_center, music_radius, music_playing, music_button_hovered);
     }
+
+    // Delete button on the right side of the music bar, mirroring the padding
+    // of the transport button on the left. It shares the bottom-bar visibility
+    // and keeps the bars visible while hovered.
+    tkbc_draw_circle_with_x(delete_center, music_radius, delete_hovered ? TKBC_UI_PURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
 }
 
 /**

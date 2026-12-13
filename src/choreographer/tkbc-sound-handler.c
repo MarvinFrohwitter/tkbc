@@ -28,6 +28,49 @@ static void tkbc_music_unload_current(Env *env) {
     env->music_position = 0;
 }
 
+/**
+ * @brief Removes the current track locally without telling anybody.
+ *
+ * Used for remote deletions.
+ */
+void tkbc_music_clear(Env *env) {
+    if (!env) return;
+
+    tkbc_music_unload_current(env);
+
+    if (env->music_data) {
+        free(env->music_data);
+        env->music_data = NULL;
+    }
+    env->music_data_size = 0;
+
+    if (env->sound_file_name) {
+        free(env->sound_file_name);
+        env->sound_file_name = NULL;
+    }
+
+    env->music_pending_upload = false;
+    env->music_pending_delete = false;
+    env->music_pending_play = false;
+    env->music_pending_pause = false;
+    env->music_seek_commit = false;
+    env->music_server_time = 0;
+    env->music_sync_pending_token = 0;
+}
+
+/**
+ * @brief Deletes the current track locally and queues a broadcast deletion.
+ *
+ * The network layer drains music_pending_delete and sends it to the server, so
+ * every other client removes the same track.
+ */
+void tkbc_music_delete(Env *env) {
+    if (!env) return;
+
+    tkbc_music_clear(env);
+    env->music_pending_delete = true;
+}
+
 bool tkbc_music_load_from_memory(Env *env, const char *file_name, const unsigned char *data, size_t data_size) {
     if (!env || !data || data_size == 0) return false;
     // Keep a copy of raw bytes (needed for network sync / reload).
@@ -52,12 +95,13 @@ bool tkbc_music_load_from_memory(Env *env, const char *file_name, const unsigned
     env->music = LoadMusicStreamFromMemory(tkbc_music_file_ext(file_name), env->music_data, (int) env->music_data_size);
     env->music.looping = false;
     if (!IsMusicValid(env->music)) {
-        // Keep data so it could be resent? no, report failure.
-        free(env->music_data);
-        env->music_data = NULL;
-        env->music_data_size = 0;
+        // The new file could not be decoded. Remove it together with whatever
+        // track was loaded before, so no stale track stays around.
+        tkbc_music_clear(env);
         return false;
     }
+    // A successful load supersedes a deletion that has not been sent yet.
+    env->music_pending_delete = false;
     return true;
 }
 
@@ -343,4 +387,13 @@ void tkbc_client_music_send_sync_request(Client *client, Env *env) {
         tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, MESSAGE_MUSIC_SYNC_REQUEST);
     tkbc_message_write_u64(&client->send_msg_buffer, &client->send_msg_buffer_space, token);
     tkbc_message_write_end(&client->send_msg_buffer, off);
+}
+
+void tkbc_client_music_send_delete(Client *client, Env *env) {
+    if (!client || !env || !env->music_pending_delete) return;
+    if (!tkbc_music_can_send(client)) return;  // keep pending until connected
+    size_t off =
+        tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, MESSAGE_MUSIC_DELETE);
+    tkbc_message_write_end(&client->send_msg_buffer, off);
+    env->music_pending_delete = false;
 }

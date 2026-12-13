@@ -1275,7 +1275,7 @@ bool tkbc_received_message_handler(Client *client) {
             goto err;
         }
 
-        static_assert(MESSAGE_COUNT == 29, "NEW MESSAGE_COUNT WAS INTRODUCED");
+        static_assert(MESSAGE_COUNT == 30, "NEW MESSAGE_COUNT WAS INTRODUCED");
         switch (kind) {
         case MESSAGE_HELLO: {
             if (!tkbc_messages_hello_verification(&reader, "Hello server from client!" PROTOCOL_VERSION)) {
@@ -1691,6 +1691,28 @@ bool tkbc_received_message_handler(Client *client) {
                 tkbc_message_write_end(&client->send_msg_buffer, off);
             }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_SYNC_REQUEST\n");
+        } break;
+        case MESSAGE_MUSIC_DELETE: {
+            // The track was removed manually or an invalid file was dropped.
+            // Forget the authoritative copy and tell every other client.
+            if (env->music_data) {
+                free(env->music_data);
+                env->music_data = NULL;
+            }
+            env->music_data_size = 0;
+            if (env->sound_file_name) {
+                free(env->sound_file_name);
+                env->sound_file_name = NULL;
+            }
+            env->music_position = 0;
+            env->music_is_playing = false;
+            env->music_server_time = 0;
+
+            size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(), MESSAGE_MUSIC_DELETE);
+            tkbc_message_write_end(&t_message, off);
+            tkbc_write_to_all_send_msg_buffers_except(t_message, client->socket_id);
+            tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+            tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_DELETE\n");
         } break;
         default: tkbc_fprintf(stderr, "ERROR", "Unknown KIND: %d\n", kind); goto err;
         }

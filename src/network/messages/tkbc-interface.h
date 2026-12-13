@@ -52,6 +52,7 @@ typedef enum {
     MESSAGE_MUSIC_SEEK,   // Seek music to the given position.
     MESSAGE_MUSIC_SYNC_REQUEST, // Client -> server: request current music position/state.
     MESSAGE_MUSIC_SYNC_STATE,   // Server -> client: authoritative reply to a sync request.
+    MESSAGE_MUSIC_DELETE,       // Client -> server: remove the current track. Server -> clients: remove it.
 
     MESSAGE_COUNT,
 } Message_Kind;  // Messages that are supported in the current PROTOCOL_VERSION.
@@ -429,6 +430,18 @@ typedef enum {
  *
  *****
  * MESSAGE_MUSIC_SYNC_STATE -> u64 token -> f32 position -> bool playing
+ *****
+ */
+
+/**
+ *
+ * MESSAGE_MUSIC_DELETE:
+ * Remove the currently loaded track on every client. Sent by a client whose
+ * local track was deleted manually or could not be loaded, and rebroadcast by
+ * the server to all other clients.
+ *
+ *****
+ * MESSAGE_MUSIC_DELETE -> (empty payload)
  *****
  */
 #endif  // TKBC_INTERFACE_H

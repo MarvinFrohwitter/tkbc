@@ -767,13 +767,18 @@ void tkbc_file_handler(Env *env) {
                 }
                 // Load music into memory so it can be shared over the network.
                 if (!tkbc_music_load_from_file(env, file_path)) {
-                    // No valid sound file or any other file.
+                    // The dropped file is not a valid audio file. Remove the
+                    // previously loaded track locally and on every other client
+                    // instead of leaving a stale track behind.
+                    tkbc_music_delete(env);
                     continue;
                 }
 
                 // Only take the first valid sound file. If valid sound file was discovered ignore all other files even
                 // non sound files.
                 issound = true;
+                // A successfully loaded track supersedes an earlier deletion.
+                env->music_pending_delete = false;
                 // Mark for network upload (client will send to server).
                 env->music_pending_upload = true;
                 // Newly loaded track starts paused at 0.

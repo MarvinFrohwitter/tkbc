@@ -10058,6 +10058,7 @@ static const char* global_api_header_string =
 "    bool music_is_playing;      // Shared playback state (authoritative on server for sync).\n"
 "    float music_position;       // Last known playback position in seconds.\n"
 "    bool music_pending_upload;  // Newly loaded locally and needs to be sent to server.\n"
+"    bool music_pending_delete;  // Music was deleted locally and the deletion needs to be sent to server.\n"
 "    bool music_pending_play;\n"
 "    float music_pending_play_pos;\n"
 "    bool music_pending_pause;\n"

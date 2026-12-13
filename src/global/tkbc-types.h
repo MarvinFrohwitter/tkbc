@@ -686,6 +686,7 @@ typedef struct {
     bool music_is_playing;      // Shared playback state (authoritative on server for sync).
     float music_position;       // Last known playback position in seconds.
     bool music_pending_upload;  // Newly loaded locally and needs to be sent to server.
+    bool music_pending_delete;  // Music was deleted locally and the deletion needs to be sent to server.
     bool music_pending_play;
     float music_pending_play_pos;
     bool music_pending_pause;

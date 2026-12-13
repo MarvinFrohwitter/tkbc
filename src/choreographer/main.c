@@ -139,6 +139,8 @@ int main(void) {
         tkbc_input_handler_camera(env);
         tkbc_input_music_handler(env);
         // Standalone choreographer has no network; clear pending flags.
+        env->music_pending_upload = false;
+        env->music_pending_delete = false;
         env->music_seek_commit = false;
         env->music_pending_play = false;
         env->music_pending_pause = false;
