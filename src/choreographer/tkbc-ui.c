@@ -255,6 +255,11 @@ void tkbc_draw_ui(Env *env) {
         return;
     }
 
+    // Refresh the hover timeout once per frame, before any bottom bar is drawn,
+    // so the timeline, music bar, transport buttons and bracket all share the
+    // same visibility state.
+    tkbc_ui_bottom_bars_update_visibility(env);
+
     if ((env->frames || !tkbc_uuid_is_nil(env->server_script_id)) &&
         !(env->script_menu_interaction || env->keymaps_interaction)) {
         // A script is currently executing.
@@ -276,7 +281,9 @@ void tkbc_draw_ui(Env *env) {
         }
     }
 
-    tkbc_ui_music_bar(env);
+    if (!tkbc_ui_bottom_bars_suppressed(env)) {
+        tkbc_ui_music_bar(env);
+    }
 
     if (!env->rendering) {
         Color color = TKBC_UI_TEAL;
@@ -3616,9 +3623,8 @@ void tkbc_set_colorizer_texture_insted_of_texture_id(Kite_States *kite_array, UU
 }
 
 static bool tkbc_ui_script_timeline_visible(Env *env) {
-    return !env->script_setup &&
-           ((env->frames && env->script && env->script->count > 0) ||
-            (!tkbc_uuid_is_nil(env->server_script_id) && env->server_script_frames_count > 0));
+    return !env->script_setup && ((env->frames && env->script && env->script->count > 0) ||
+                                  (!tkbc_uuid_is_nil(env->server_script_id) && env->server_script_frames_count > 0));
 }
 
 /**
@@ -3763,12 +3769,93 @@ static void tkbc_ui_transport_toggle_combined(Env *env, bool music_available, bo
 }
 
 /**
- * @brief Keeps bottom-bar hover state alive for a short grace period after hover.
- * (Bars/buttons are always drawn now; this remains for hover timing if needed.)
+ * @brief Returns whether a menu is open that should fully suppress the bottom
+ * bars (timelines, transport buttons and bracket).
+ *
+ * The live editor is modal and already blocks every other UI element before
+ * this check is reached.
+ */
+bool tkbc_ui_bottom_bars_suppressed(Env *env) {
+    return env->script_menu_interaction || env->keymaps_interaction;
+}
+
+/**
+ * @brief Returns whether the bottom bars (timelines, transport buttons and
+ * bracket) should currently be drawn.
+ */
+static bool tkbc_ui_bottom_bars_visible(Env *env) {
+    return tkbc_get_time() < env->bottom_bars_visible_until;
+}
+
+/**
+ * @brief Keeps bottom-bar hover state alive for a short grace period after
+ * hover or interaction, so the UI only hides after the user stopped using it.
  */
 static void tkbc_ui_bottom_bars_hold_visible(Env *env) {
     const double hide_delay = 1.0;
-    env->bottom_bars_visible_until = GetTime() + hide_delay;
+    env->bottom_bars_visible_until = tkbc_get_time() + hide_delay;
+}
+
+/**
+ * @brief Computes the hover state of every bottom-bar element once per frame
+ * and refreshes the shared visibility deadline.
+ *
+ * The timeline, music bar, their transport buttons and the bracket all use the
+ * same deadline, so they hide and reappear together. Hovering any element (or
+ * dragging a bar) keeps the complete set visible.
+ */
+void tkbc_ui_bottom_bars_update_visibility(Env *env) {
+    if (tkbc_ui_bottom_bars_suppressed(env)) {
+        env->timeline_interaction = false;
+        env->music_bar_interaction = false;
+        return;
+    }
+
+    Vector2 mouse_pos = GetMousePosition();
+    bool any_hover = env->timeline_interaction || env->music_bar_interaction;
+
+    bool music_visible = IsMusicValid(env->music);
+    bool script_visible = tkbc_ui_script_timeline_visible(env);
+
+    Rectangle music_bar = {0};
+    Vector2 music_center = {0};
+    float music_radius = 0;
+    if (music_visible) {
+        tkbc_ui_bottom_bar_layout(env, &music_bar, &music_center, &music_radius, 0);
+        any_hover = any_hover || CheckCollisionPointRec(mouse_pos, music_bar);
+    }
+
+    Rectangle script_bar = {0};
+    Vector2 script_center = {0};
+    float script_radius = 0;
+    if (script_visible) {
+        size_t slot = music_visible ? 1 : 0;
+        tkbc_ui_bottom_bar_layout(env, &script_bar, &script_center, &script_radius, slot);
+        any_hover = any_hover || CheckCollisionPointRec(mouse_pos, script_bar);
+    }
+
+    bool linked = env->transport_linked && music_visible && script_visible;
+
+    if (music_visible && script_visible) {
+        Rectangle bracket = tkbc_ui_transport_bracket_rect(music_center, script_center, script_radius);
+        any_hover = any_hover || tkbc_ui_transport_bracket_hit(bracket, mouse_pos);
+    }
+
+    if (linked) {
+        Vector2 merged_center = (Vector2){script_center.x, (script_center.y + music_center.y) / 2.0f};
+        any_hover = any_hover || tkbc_ui_circle_button_hit(merged_center, script_radius, mouse_pos);
+    } else {
+        if (music_visible) {
+            any_hover = any_hover || tkbc_ui_circle_button_hit(music_center, music_radius, mouse_pos);
+        }
+        if (script_visible) {
+            any_hover = any_hover || tkbc_ui_circle_button_hit(script_center, script_radius, mouse_pos);
+        }
+    }
+
+    if (any_hover) {
+        tkbc_ui_bottom_bars_hold_visible(env);
+    }
 }
 
 /**
@@ -3780,6 +3867,14 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
         return;
     }
     if (frames_index_count == 0) {
+        return;
+    }
+    if (tkbc_ui_bottom_bars_suppressed(env)) {
+        env->timeline_interaction = false;
+        return;
+    }
+    if (!tkbc_ui_bottom_bars_visible(env)) {
+        env->timeline_interaction = false;
         return;
     }
 
@@ -3810,11 +3905,11 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
     float merged_radius = script_radius;
     if (linked) {
         merged_center = (Vector2){script_center.x, (script_center.y + music_center.y) / 2.0f};
-        merged_radius = script_radius; // same row sizing
+        merged_radius = script_radius;
     }
 
     Rectangle bracket = {0};
-    bool show_bracket = music_visible; // both rows visible
+    bool show_bracket = music_visible;
     bool bracket_hovered = false;
     if (show_bracket) {
         bracket = tkbc_ui_transport_bracket_rect(music_center, script_center, script_radius);
@@ -3881,10 +3976,6 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
     }
 
     bool script_playing = !env->script_finished;
-    bool any_hover = bar_hovered || bracket_hovered || script_button_hovered || merged_hovered || env->timeline_interaction;
-    if (any_hover) {
-        tkbc_ui_bottom_bars_hold_visible(env);
-    }
     // Always draw when timeline exists (don't hide status/progress).
     DrawRectangleRec(env->timeline_base, TKBC_UI_GRAY);
     if (env->rendering) {
@@ -3913,6 +4004,14 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
 void tkbc_ui_music_bar(Env *env) {
     if (!IsMusicValid(env->music)) {
         // If we have music data but stream isn't valid yet, keep interaction off but don't flicker state.
+        env->music_bar_interaction = false;
+        return;
+    }
+    if (tkbc_ui_bottom_bars_suppressed(env)) {
+        env->music_bar_interaction = false;
+        return;
+    }
+    if (!tkbc_ui_bottom_bars_visible(env)) {
         env->music_bar_interaction = false;
         return;
     }
@@ -3952,7 +4051,7 @@ void tkbc_ui_music_bar(Env *env) {
     bool bar_hovered = CheckCollisionPointRec(mouse_pos, env->music_bar_base);
 
     Rectangle bracket = {0};
-    bool show_bracket = script_visible; // both visible
+    bool show_bracket = script_visible;  // both visible
     bool bracket_hovered = false;
     if (show_bracket) {
         bracket = tkbc_ui_transport_bracket_rect(music_center, script_center, music_radius);
@@ -3987,10 +4086,6 @@ void tkbc_ui_music_bar(Env *env) {
     }
 
     bool music_playing = IsMusicStreamPlaying(env->music);
-    bool any_hover = bar_hovered || bracket_hovered || music_button_hovered || merged_hovered || env->music_bar_interaction;
-    if (any_hover) {
-        tkbc_ui_bottom_bars_hold_visible(env);
-    }
 
     DrawRectangleRec(env->music_bar_base, TKBC_UI_GRAY);
     DrawRectangleRec(env->music_bar_front, DARKPURPLE);

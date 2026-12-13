@@ -18,6 +18,8 @@ bool tkbc_ui_script_menu(Env *env);
 void tkbc_ui_live_script_editor(Env *env);
 void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count);
 void tkbc_ui_music_bar(Env *env);
+void tkbc_ui_bottom_bars_update_visibility(Env *env);
+bool tkbc_ui_bottom_bars_suppressed(Env *env);
 
 void tkbc_set_key_or_delete(int *dest_key, const char **dest_str, int key_value);
 void tkbc_draw_key_box(Env *env, Rectangle rectangle, Key_Box iteration, size_t cur_major_box);
@@ -65,5 +67,6 @@ bool tkbc_activate_script_text_input(Text_Input *input, void *data);
 void tkbc_draw_tool_tip(Env *env, Font font, Vector2 mouse, float width, float height, const char *text, int font_size,
                         float spacing, float padding);
 void tkbc_BeginScissorMode(Rectangle box);
+
 
 #endif  // TKBC_UI_H
