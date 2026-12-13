@@ -50,6 +50,7 @@ bool tkbc_music_load_from_memory(Env *env, const char *file_name, const unsigned
     }
 
     env->music = LoadMusicStreamFromMemory(tkbc_music_file_ext(file_name), env->music_data, (int) env->music_data_size);
+    env->music.looping = false;
     if (!IsMusicValid(env->music)) {
         // Keep data so it could be resent? no, report failure.
         free(env->music_data);
@@ -167,11 +168,26 @@ void tkbc_music_apply_seek(Env *env, float position) {
  * @param env The environment that holds the current state of the application.
  */
 void tkbc_update_music_stream(Env *env) {
-    if (IsMusicValid(env->music)) {
-        UpdateMusicStream(env->music);
-        env->music_position = GetMusicTimePlayed(env->music);
-        env->music_is_playing = IsMusicStreamPlaying(env->music);
+    if (!IsMusicValid(env->music)) return;
+
+    bool was_playing = IsMusicStreamPlaying(env->music);
+    UpdateMusicStream(env->music);
+    bool is_playing = IsMusicStreamPlaying(env->music);
+
+    if (was_playing && !is_playing) {
+        // UpdateMusicStream() stops a non-looping stream once it reaches the
+        // end. Report that as an explicit pause at the start so the server and
+        // every other client stop as well. Without this the server keeps
+        // music_is_playing = true and periodic sync replies would restart the
+        // finished track over and over.
+        env->music_pending_play = false;
+        env->music_pending_pause = true;
+        env->music_pending_pause_pos = 0;
+        env->music_last_local_action_time = tkbc_get_time();
     }
+
+    env->music_position = GetMusicTimePlayed(env->music);
+    env->music_is_playing = is_playing;
 }
 
 /**
@@ -257,12 +273,14 @@ void tkbc_input_music_handler(Env *env) {
             tkbc_music_apply_pause(env, pos);
             env->music_pending_pause = true;
             env->music_pending_pause_pos = pos;
+            env->music_pending_play = false;
             env->music_last_local_action_time = tkbc_get_time();
         } else {
             float pos = GetMusicTimePlayed(env->music);
             tkbc_music_apply_play(env, pos);
             env->music_pending_play = true;
             env->music_pending_play_pos = pos;
+            env->music_pending_pause = false;
             env->music_last_local_action_time = tkbc_get_time();
         }
     }
