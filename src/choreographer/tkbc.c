@@ -778,6 +778,7 @@ void tkbc_kite_array_start_position(Env *env, Kite_States *kite_states, size_t w
 void tkbc_file_handler(Env *env) {
     bool sound_attempted = false;
     bool sound_loaded = false;
+    bool kite_design_upload_attempted = false;
 
     if (IsFileDropped()) {
         FilePathList file_path_list = LoadDroppedFiles();
@@ -794,8 +795,11 @@ void tkbc_file_handler(Env *env) {
             }
 
             if (env->kite_design_upload_mode) {
+                // Import every file of this drop as a kite design. Upload
+                // mode is only left after the whole batch was processed
+                // (see below), so several designs can be dropped at once.
+                kite_design_upload_attempted = true;
                 tkbc_import_kite_design_from_file(file_path, env->colorizer_111);
-                env->kite_design_upload_mode = false;
                 continue;
             }
 
@@ -895,6 +899,10 @@ void tkbc_file_handler(Env *env) {
                     sound_loaded = true;
                 }
             }
+        }
+
+        if (kite_design_upload_attempted) {
+            env->kite_design_upload_mode = false;
         }
 
         if (sound_attempted && !sound_loaded) {

@@ -6278,7 +6278,7 @@ bool tkbc_display_kite_designs(Env *env, Rectangle display_box, float padding) {
         DrawRectangleRounded(drop_zone, 0.15f, 20, drop_bg);
         DrawRectangleRoundedLinesEx(drop_zone, 0.15f, 20, 2, TKBC_UI_BLACK);
 
-        const char *line1 = "Drop image here";
+        const char *line1 = "Drop image(s) here";
         const char *line2 = env->colorizer_111 ? "as dual line kite design" : "as quad line kite design";
         int font_size = 18;
         float spacing = 2;
