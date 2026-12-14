@@ -498,7 +498,7 @@ bool received_message_handler(Message *message) {
             }
         }
 
-        static_assert(MESSAGE_COUNT == 30, "NEW MESSAGE_COUNT WAS INTRODUCED");
+        static_assert(MESSAGE_COUNT == 31, "NEW MESSAGE_COUNT WAS INTRODUCED");
         switch (kind) {
         case MESSAGE_HELLO: {
             if (!tkbc_messages_hello_verification(&reader, "Hello client from server!" PROTOCOL_VERSION)) {
@@ -823,6 +823,16 @@ bool received_message_handler(Message *message) {
                 tkbc_music_apply_seek(track, pos);
             }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_SEEK\n");
+        } break;
+        case MESSAGE_MUSIC_VOLUME: {
+            UUID track_id;
+            float volume = 1.0f;
+            if (!tkbc_message_read_uuid(&reader, &track_id) || !tkbc_message_read_f32(&reader, &volume)) goto err;
+            Music_Track *track = tkbc_music_track_find(env, track_id);
+            if (track) {
+                tkbc_music_set_volume(track, volume, false);
+            }
+            tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_VOLUME\n");
         } break;
         case MESSAGE_MUSIC_SYNC_STATE: {
             UUID track_id;

@@ -12,6 +12,35 @@
 
 #define MAX_DRIFT 0.001f
 
+static float tkbc_music_clamp_volume(float volume) {
+    if (volume < 0.0f) return 0.0f;
+    if (volume > 1.0f) return 1.0f;
+    return volume;
+}
+
+/**
+ * @brief Applies a per-track volume to the live stream and stores it.
+ *
+ * @param track The track whose volume should change.
+ * @param volume The new volume in [0, 1].
+ * @param queue_network When true, the change is announced to the server and
+ * every other client by the next tkbc_client_music_send_pending_actions().
+ */
+void tkbc_music_set_volume(Music_Track *track, float volume, bool queue_network) {
+    if (!track) return;
+
+    volume = tkbc_music_clamp_volume(volume);
+    track->volume = volume;
+    if (IsMusicValid(track->music)) {
+        SetMusicVolume(track->music, volume);
+    }
+
+    if (queue_network) {
+        track->pending_volume = true;
+        track->pending_volume_value = volume;
+    }
+}
+
 static const char *tkbc_music_file_ext(const char *name) {
     if (!name) return ".mp3";
     const char *dot = strrchr(name, '.');
@@ -164,6 +193,11 @@ bool tkbc_music_load_from_memory(Env *env, UUID track_id, const char *file_name,
     // A second load with the same id replaces the old track. A queued
     // deletion for this id is obsolete now that the track is loaded again.
     tkbc_music_cancel_delete(env, track_id);
+    float previous_volume = 1.0f;
+    Music_Track *previous = tkbc_music_track_find(env, track_id);
+    if (previous) {
+        previous_volume = previous->volume;
+    }
     tkbc_music_remove(env, track_id, false);
 
     unsigned char *copy = (unsigned char *) malloc(data_size);
@@ -172,6 +206,7 @@ bool tkbc_music_load_from_memory(Env *env, UUID track_id, const char *file_name,
 
     Music_Track track = {0};
     track.id = track_id;
+    track.volume = tkbc_music_clamp_volume(previous_volume);
     track.data = copy;
     track.data_size = data_size;
     track.file_name = strdup(file_name ? file_name : "music.mp3");
@@ -183,6 +218,7 @@ bool tkbc_music_load_from_memory(Env *env, UUID track_id, const char *file_name,
         return false;
     }
 
+    SetMusicVolume(track.music, track.volume);
     tkbc_dap(&env->music_tracks, track);
     return true;
 }
@@ -359,6 +395,7 @@ void tkbc_music_clear_pending_network(Env *env) {
         track->pending_play = false;
         track->pending_pause = false;
         track->seek_commit = false;
+        track->pending_volume = false;
     }
     env->pending_music_deletes.count = 0;
 }
@@ -561,6 +598,15 @@ void tkbc_client_music_send_seek(Client *client, Music_Track *track, float posit
     tkbc_message_write_end(&client->send_msg_buffer, off);
 }
 
+void tkbc_client_music_send_volume(Client *client, Music_Track *track, float volume) {
+    if (!client || !track || !tkbc_music_can_send(client)) return;
+    size_t off =
+        tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, MESSAGE_MUSIC_VOLUME);
+    tkbc_message_write_uuid(&client->send_msg_buffer, &client->send_msg_buffer_space, track->id);
+    tkbc_message_write_f32(&client->send_msg_buffer, &client->send_msg_buffer_space, volume);
+    tkbc_message_write_end(&client->send_msg_buffer, off);
+}
+
 void tkbc_client_music_send_sync_request(Client *client, Music_Track *track) {
     if (!tkbc_music_can_send(client) || !track) return;
     uint64_t token = ++track->sync_token;
@@ -596,6 +642,10 @@ void tkbc_client_music_send_pending_actions(Client *client, Env *env) {
         if (track->pending_pause) {
             tkbc_client_music_send_pause(client, track, track->pending_pause_pos);
             track->pending_pause = false;
+        }
+        if (track->pending_volume) {
+            tkbc_client_music_send_volume(client, track, track->pending_volume_value);
+            track->pending_volume = false;
         }
     }
 }

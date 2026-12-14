@@ -33,6 +33,7 @@
 #define TKBC_AUDIO_CHANNELS 2
 #define TKBC_AUDIO_IO_BUFFER_SIZE 4096
 #define TKBC_MUSIC_SEEK_EVENT_EPSILON 0.1
+#define TKBC_MUSIC_VOLUME_EVENT_EPSILON 0.001f
 
 /**
  * @brief A byte reader over one track's in-memory encoded audio.
@@ -65,6 +66,7 @@ typedef struct {
     bool sampled_playing;
     double sampled_position;
     double sampled_time;
+    float sampled_volume;
     bool seen;
     bool removed;
 
@@ -72,6 +74,8 @@ typedef struct {
     bool play_active;
     double play_position;
     bool play_needs_seek;
+    float initial_volume;  // Volume captured when the track was snapshotted.
+    float volume;          // Volume applied while mixing at the current sample.
 
     // Decoder state. The reader is heap allocated because the AVIOContext keeps
     // a pointer to it while the source array may still grow.
@@ -93,6 +97,7 @@ typedef enum {
     MUSIC_EVENT_PLAY,
     MUSIC_EVENT_PAUSE,
     MUSIC_EVENT_SEEK,
+    MUSIC_EVENT_VOLUME,
 } Music_Event_Kind;
 
 typedef struct {
@@ -100,6 +105,7 @@ typedef struct {
     double time;  // Recording time in seconds.
     Music_Event_Kind kind;
     double position;  // Track playback position in seconds.
+    float volume;     // Per-track gain for MUSIC_EVENT_VOLUME.
 } Music_Event;
 
 struct Process {
@@ -561,6 +567,12 @@ static Audio_Source *tkbc_ffmpeg_audio_source_add(Process *p, Music_Track *track
     src->sampled_playing = track->is_playing;
     src->sampled_position = track->position;
     src->sampled_time = now;
+    float volume = track->volume;
+    if (volume < 0.0f) volume = 0.0f;
+    if (volume > 1.0f) volume = 1.0f;
+    src->sampled_volume = volume;
+    src->initial_volume = volume;
+    src->volume = volume;
     if (track->file_name) src->name = strdup(track->file_name);
     if (track->data && track->data_size > 0) {
         src->data = malloc(track->data_size);
@@ -583,7 +595,7 @@ static Audio_Source *tkbc_ffmpeg_audio_source_add(Process *p, Music_Track *track
 }
 
 static void tkbc_ffmpeg_append_music_event(Process *p, UUID track_id, Music_Event_Kind kind, double time,
-                                           double position) {
+                                           double position, float volume) {
     if (p->music_event_count == p->music_event_capacity) {
         size_t capacity = p->music_event_capacity ? p->music_event_capacity * 2 : 16;
         Music_Event *grown = realloc(p->music_events, capacity * sizeof(*grown));
@@ -596,6 +608,7 @@ static void tkbc_ffmpeg_append_music_event(Process *p, UUID track_id, Music_Even
     event->time = time;
     event->kind = kind;
     event->position = position;
+    event->volume = volume;
 }
 
 /**
@@ -619,12 +632,13 @@ static void tkbc_ffmpeg_sample_music_state(Env *env) {
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
         Music_Track *track = &env->music_tracks.elements[i];
         Audio_Source *src = tkbc_ffmpeg_audio_source_find(p, track->id);
+        float volume = tkbc_clamp(track->volume, 0.0f, 1.0f);
         if (!src) {
             src = tkbc_ffmpeg_audio_source_add(p, track, now);
             if (!src) continue;
             src->seen = true;
             if (src->valid && track->is_playing) {
-                tkbc_ffmpeg_append_music_event(p, track->id, MUSIC_EVENT_PLAY, now, track->position);
+                tkbc_ffmpeg_append_music_event(p, track->id, MUSIC_EVENT_PLAY, now, track->position, 0.0f);
             }
             continue;
         }
@@ -638,16 +652,29 @@ static void tkbc_ffmpeg_sample_music_state(Env *env) {
             src->sampled_playing = false;
             src->sampled_position = track->position;
             src->sampled_time = now;
+            if (volume < src->sampled_volume - TKBC_MUSIC_VOLUME_EVENT_EPSILON ||
+                volume > src->sampled_volume + TKBC_MUSIC_VOLUME_EVENT_EPSILON) {
+                tkbc_ffmpeg_append_music_event(p, track->id, MUSIC_EVENT_VOLUME, now, 0.0, volume);
+            }
+            src->sampled_volume = volume;
             if (src->valid && track->is_playing) {
-                tkbc_ffmpeg_append_music_event(p, track->id, MUSIC_EVENT_PLAY, now, track->position);
+                tkbc_ffmpeg_append_music_event(p, track->id, MUSIC_EVENT_PLAY, now, track->position, 0.0f);
                 src->sampled_playing = true;
             }
             continue;
         }
 
+        // Volume changes are recorded independently of play/pause so a muted
+        // track becomes audible again exactly when the slider was moved.
+        if (volume < src->sampled_volume - TKBC_MUSIC_VOLUME_EVENT_EPSILON ||
+            volume > src->sampled_volume + TKBC_MUSIC_VOLUME_EVENT_EPSILON) {
+            tkbc_ffmpeg_append_music_event(p, track->id, MUSIC_EVENT_VOLUME, now, 0.0, volume);
+            src->sampled_volume = volume;
+        }
+
         if (track->is_playing != src->sampled_playing) {
             Music_Event_Kind kind = track->is_playing ? MUSIC_EVENT_PLAY : MUSIC_EVENT_PAUSE;
-            tkbc_ffmpeg_append_music_event(p, track->id, kind, now, track->position);
+            tkbc_ffmpeg_append_music_event(p, track->id, kind, now, track->position, 0.0f);
             src->sampled_playing = track->is_playing;
         } else if (track->is_playing) {
             // While playing, the position advances with real time. A larger
@@ -655,7 +682,7 @@ static void tkbc_ffmpeg_sample_music_state(Env *env) {
             double expected = src->sampled_position + (now - src->sampled_time);
             double delta = (double) track->position - expected;
             if (delta > TKBC_MUSIC_SEEK_EVENT_EPSILON || delta < -TKBC_MUSIC_SEEK_EVENT_EPSILON) {
-                tkbc_ffmpeg_append_music_event(p, track->id, MUSIC_EVENT_SEEK, now, track->position);
+                tkbc_ffmpeg_append_music_event(p, track->id, MUSIC_EVENT_SEEK, now, track->position, 0.0f);
             }
         }
         src->sampled_position = track->position;
@@ -670,7 +697,7 @@ static void tkbc_ffmpeg_sample_music_state(Env *env) {
         src->removed = true;
         if (src->sampled_playing && src->valid) {
             double position = src->sampled_position + (now - src->sampled_time);
-            tkbc_ffmpeg_append_music_event(p, src->id, MUSIC_EVENT_PAUSE, now, position);
+            tkbc_ffmpeg_append_music_event(p, src->id, MUSIC_EVENT_PAUSE, now, position, 0.0f);
         }
         src->sampled_playing = false;
     }
@@ -804,6 +831,9 @@ static void tkbc_ffmpeg_apply_music_event(Process *p, Music_Event *event) {
             src->play_position = event->position;
             if (src->play_active) src->play_needs_seek = true;
             break;
+        case MUSIC_EVENT_VOLUME:
+            src->volume = tkbc_clamp(event->volume, 0.0f, 1.0f);
+            break;
     }
 }
 
@@ -831,6 +861,7 @@ static bool tkbc_ffmpeg_transcode_audio(Process *p, double max_sec) {
         src->play_active = false;
         src->play_position = 0.0;
         src->play_needs_seek = false;
+        src->volume = src->initial_volume;
     }
 
     // A single fixed gain keeps the level stable when tracks start or stop and
@@ -939,7 +970,8 @@ static bool tkbc_ffmpeg_transcode_audio(Process *p, double max_sec) {
             for (int c = 0; c < enc_channels; ++c) {
                 float *dst = (float *) eframe->data[c] + frame_fill;
                 const float *part = (const float *) scratch[c];
-                for (int s = 0; s < take; ++s) dst[s] += part[s] * gain;
+                float track_gain = gain * src->volume;
+                for (int s = 0; s < take; ++s) dst[s] += part[s] * track_gain;
             }
         }
 
@@ -1197,7 +1229,7 @@ bool tkbc_ffmpeg_create_proc(Env *env, const char *output_file_path) {
         if (!src || !src->valid) continue;
         valid++;
         if (track->is_playing) {
-            tkbc_ffmpeg_append_music_event(p, track->id, MUSIC_EVENT_PLAY, 0.0, track->position);
+            tkbc_ffmpeg_append_music_event(p, track->id, MUSIC_EVENT_PLAY, 0.0, track->position, 0.0f);
             playing++;
         }
     }

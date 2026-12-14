@@ -518,13 +518,17 @@ typedef struct {
     float position;   // Last known playback position in seconds.
     double server_time;  // Server monotonic time when position was sampled.
 
-    bool pending_upload;     // Newly loaded locally and needs to be sent to server.
-    bool pending_play;       // Locally requested play that still has to be announced.
-    float pending_play_pos;  // Position for the pending play action.
-    bool pending_pause;      // Locally requested pause that still has to be announced.
-    float pending_pause_pos; // Position for the pending pause action.
-    bool seek_commit;        // A seek finished and still has to be announced.
-    float seek_commit_pos;   // Position for the pending seek action.
+    float volume;  // Playback and recording volume in [0, 1] (1 is the original level).
+
+    bool pending_upload;        // Newly loaded locally and needs to be sent to server.
+    bool pending_play;          // Locally requested play that still has to be announced.
+    float pending_play_pos;     // Position for the pending play action.
+    bool pending_pause;         // Locally requested pause that still has to be announced.
+    float pending_pause_pos;    // Position for the pending pause action.
+    bool seek_commit;           // A seek finished and still has to be announced.
+    float seek_commit_pos;      // Position for the pending seek action.
+    bool pending_volume;        // Locally changed volume still has to be announced.
+    float pending_volume_value; // Volume for the pending announcement.
 
     double last_local_action_time; // Suppress stale sync replies right after a local action.
     uint64_t sync_token;           // Last sync request token handed out.
@@ -534,6 +538,9 @@ typedef struct {
     bool bar_interaction;  // The seek bar is currently being dragged.
     Rectangle bar_base;    // The rectangle that is below the seek slider.
     Rectangle bar_front;   // The rectangle that represents the played part.
+
+    bool volume_interaction; // The volume slider is currently being dragged.
+    Rectangle volume_bar;    // The rectangle of the per-track volume slider.
 } Music_Track;
 
 typedef struct {

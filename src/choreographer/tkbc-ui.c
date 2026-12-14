@@ -3650,6 +3650,105 @@ static Vector2 tkbc_ui_bottom_bar_right_button_center(Rectangle bar, float radiu
     return (Vector2){bar.x + bar.width + TKBC_UI_BAR_BUTTON_GAP + radius, bar.y + bar.height / 2.0f};
 }
 
+#define TKBC_UI_MUSIC_VOLUME_AREA_RATIO 0.18f
+#define TKBC_UI_MUSIC_VOLUME_AREA_MIN 80.0f
+#define TKBC_UI_MUSIC_VOLUME_AREA_MAX 180.0f
+
+/**
+ * @brief Width reserved at the right end of a music bar for the volume slider.
+ */
+static float tkbc_ui_music_volume_area_width(Rectangle bar) {
+    float width = bar.width * TKBC_UI_MUSIC_VOLUME_AREA_RATIO;
+    if (width < TKBC_UI_MUSIC_VOLUME_AREA_MIN) width = TKBC_UI_MUSIC_VOLUME_AREA_MIN;
+    if (width > TKBC_UI_MUSIC_VOLUME_AREA_MAX) width = TKBC_UI_MUSIC_VOLUME_AREA_MAX;
+    // Never let the volume area swallow the seek bar on a very narrow window.
+    if (width > bar.width * 0.45f) width = bar.width * 0.45f;
+    return width;
+}
+
+/**
+ * @brief The part of one music row that is used for seeking.
+ */
+static Rectangle tkbc_ui_music_seek_rect(Rectangle bar) {
+    Rectangle seek = bar;
+    seek.width = fmaxf(bar.width - tkbc_ui_music_volume_area_width(bar), bar.width * 0.5f);
+    return seek;
+}
+
+/**
+ * @brief The clickable/draggable slider of the per-track volume control.
+ */
+static Rectangle tkbc_ui_music_volume_slider_rect(Rectangle bar) {
+    float area = tkbc_ui_music_volume_area_width(bar);
+    float icon_size = fmaxf(8.0f, fminf(bar.height * 0.6f, 16.0f));
+    float left_pad = fmaxf(4.0f, bar.height * 0.18f);
+    float right_pad = fmaxf(6.0f, bar.height * 0.28f);
+    float left = bar.x + bar.width - area + icon_size + left_pad;
+    float right = bar.x + bar.width - right_pad;
+    if (right < left + 8.0f) right = left + 8.0f;
+    float height = fmaxf(3.0f, bar.height * 0.2f);
+    return (Rectangle){left, bar.y + (bar.height - height) * 0.5f, right - left, height};
+}
+
+static Vector2 tkbc_ui_music_volume_icon_center(Rectangle bar, Rectangle slider) {
+    float icon_size = fmaxf(8.0f, fminf(bar.height * 0.6f, 16.0f));
+    float left_pad = fmaxf(4.0f, bar.height * 0.18f);
+    return (Vector2){slider.x - left_pad - icon_size * 0.5f, bar.y + bar.height * 0.5f};
+}
+
+/**
+ * @brief Easy-to-hit area for the volume control.
+ *
+ * The drawn slider itself is only a few pixels tall, so the whole right end of
+ * the music row (icon plus slider) accepts the mouse.
+ */
+static Rectangle tkbc_ui_music_volume_hit_rect(Rectangle bar) {
+    float area = tkbc_ui_music_volume_area_width(bar);
+    return (Rectangle){bar.x + bar.width - area, bar.y, area, bar.height};
+}
+
+static float tkbc_ui_music_volume_from_mouse(Rectangle slider) {
+    if (slider.width <= 0) return 1.0f;
+    Vector2 mouse = GetMousePosition();
+    return tkbc_clamp((mouse.x - slider.x) / slider.width, 0.0f, 1.0f);
+}
+
+static void tkbc_ui_draw_volume_icon(Vector2 center, float size, Color color) {
+    Rectangle body = {center.x - size * 0.5f, center.y - size * 0.22f, size * 0.24f, size * 0.44f};
+    DrawRectangleRec(body, color);
+    DrawTriangle((Vector2){body.x + body.width, center.y - size * 0.42f},
+                 (Vector2){center.x + size * 0.12f, center.y},
+                 (Vector2){body.x + body.width, center.y + size * 0.42f}, color);
+    float wave = fmaxf(1.0f, size * 0.08f);
+    DrawLineEx((Vector2){center.x + size * 0.24f, center.y - size * 0.14f},
+               (Vector2){center.x + size * 0.42f, center.y - size * 0.3f}, wave, color);
+    DrawLineEx((Vector2){center.x + size * 0.24f, center.y + size * 0.14f},
+               (Vector2){center.x + size * 0.42f, center.y + size * 0.3f}, wave, color);
+}
+
+/**
+ * @brief Draws the volume icon, slider and its filled part for one track.
+ */
+static void tkbc_ui_draw_music_volume(Music_Track *track, Rectangle bar) {
+    Rectangle slider = track->volume_bar;
+    Vector2 icon_center = tkbc_ui_music_volume_icon_center(bar, slider);
+    float icon_size = fmaxf(8.0f, fminf(bar.height * 0.6f, 16.0f));
+    bool active = track->volume_interaction;
+    Color color = active ? TKBC_UI_PURPLE : TKBC_UI_TEAL;
+
+    tkbc_ui_draw_volume_icon(icon_center, icon_size, color);
+
+    DrawRectangleRec(slider, TKBC_UI_GRAY_ALPHA);
+    Rectangle filled = slider;
+    filled.width *= tkbc_clamp(track->volume, 0.0f, 1.0f);
+    DrawRectangleRec(filled, color);
+
+    float knob_radius = fmaxf(3.0f, slider.height * 0.9f);
+    Vector2 knob = {slider.x + tkbc_clamp(track->volume, 0.0f, 1.0f) * slider.width,
+                    slider.y + slider.height * 0.5f};
+    DrawCircleV(knob, knob_radius, active ? TKBC_UI_PURPLE : TKBC_UI_TEAL);
+}
+
 static bool tkbc_ui_circle_button_hit(Vector2 center, float radius, Vector2 mouse_pos) {
     return CheckCollisionPointCircle(mouse_pos, center, radius);
 }
@@ -3865,6 +3964,7 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
         env->timeline_interaction = false;
         for (size_t i = 0; i < env->music_tracks.count; ++i) {
             env->music_tracks.elements[i].bar_interaction = false;
+            env->music_tracks.elements[i].volume_interaction = false;
         }
         return;
     }
@@ -3885,6 +3985,7 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
 
         music_visible = true;
         any_hover = any_hover || track->bar_interaction;
+        any_hover = any_hover || track->volume_interaction;
 
         Rectangle music_bar = {0};
         Vector2 music_center = {0};
@@ -3895,7 +3996,9 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
         }
         music_slot += 1;
 
+        Rectangle volume_bar = tkbc_ui_music_volume_hit_rect(music_bar);
         any_hover = any_hover || CheckCollisionPointRec(mouse_pos, music_bar);
+        any_hover = any_hover || CheckCollisionPointRec(mouse_pos, volume_bar);
         Vector2 delete_center = tkbc_ui_bottom_bar_right_button_center(music_bar, music_radius);
         any_hover = any_hover || tkbc_ui_circle_button_hit(delete_center, music_radius, mouse_pos);
         if (!linked) {
@@ -4091,6 +4194,7 @@ void tkbc_ui_music_bar(Env *env) {
     if (tkbc_ui_bottom_bars_suppressed(env) || !tkbc_ui_bottom_bars_visible(env)) {
         for (size_t i = 0; i < env->music_tracks.count; ++i) {
             env->music_tracks.elements[i].bar_interaction = false;
+            env->music_tracks.elements[i].volume_interaction = false;
         }
         return;
     }
@@ -4105,6 +4209,7 @@ void tkbc_ui_music_bar(Env *env) {
         Music_Track *track = &env->music_tracks.elements[i];
         if (!IsMusicValid(track->music)) {
             track->bar_interaction = false;
+            track->volume_interaction = false;
             continue;
         }
 
@@ -4114,21 +4219,48 @@ void tkbc_ui_music_bar(Env *env) {
         tkbc_ui_bottom_bar_layout(env, &bar, &center, &radius, slot);
         slot += 1;
 
-        track->bar_base = bar;
+        Rectangle seek_rect = tkbc_ui_music_seek_rect(bar);
+        Rectangle volume_rect = tkbc_ui_music_volume_slider_rect(bar);
+        Rectangle volume_hit_rect = tkbc_ui_music_volume_hit_rect(bar);
+        track->bar_base = seek_rect;
+        track->volume_bar = volume_rect;
         Vector2 delete_center = tkbc_ui_bottom_bar_right_button_center(bar, radius);
 
         float length = GetMusicTimeLength(track->music);
         float played = GetMusicTimePlayed(track->music);
         float progress = length > 0 ? tkbc_clamp(played / length, 0, 1) : 0;
 
-        track->bar_front.x = bar.x;
-        track->bar_front.y = bar.y;
-        track->bar_front.height = bar.height;
-        track->bar_front.width = progress * bar.width;
+        track->bar_front.x = seek_rect.x;
+        track->bar_front.y = seek_rect.y;
+        track->bar_front.height = seek_rect.height;
+        track->bar_front.width = progress * seek_rect.width;
 
-        bool bar_hovered = CheckCollisionPointRec(mouse_pos, bar);
+        bool bar_hovered = CheckCollisionPointRec(mouse_pos, seek_rect);
+        bool volume_hovered = CheckCollisionPointRec(mouse_pos, volume_hit_rect);
         bool delete_hovered = tkbc_ui_circle_button_hit(delete_center, radius, mouse_pos);
         bool music_button_hovered = !linked && tkbc_ui_circle_button_hit(center, radius, mouse_pos);
+
+        // Volume: apply locally while dragging and announce the final value to
+        // the server on release. This keeps the live playback smooth and still
+        // syncs every other client in online mode.
+        if ((IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && volume_hovered) ||
+            (track->volume_interaction && IsMouseButtonDown(MOUSE_BUTTON_LEFT))) {
+            if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                for (size_t j = 0; j < env->music_tracks.count; ++j) {
+                    env->music_tracks.elements[j].volume_interaction = (j == i);
+                    env->music_tracks.elements[j].bar_interaction = false;
+                }
+            }
+            float volume = tkbc_ui_music_volume_from_mouse(volume_rect);
+            tkbc_music_set_volume(track, volume, false);
+            track->last_local_action_time = tkbc_get_time();
+        }
+        if (track->volume_interaction && IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
+            float volume = tkbc_ui_music_volume_from_mouse(volume_rect);
+            tkbc_music_set_volume(track, volume, true);
+            track->volume_interaction = false;
+            track->last_local_action_time = tkbc_get_time();
+        }
 
         // NOTE: The interaction flag is not cleared on IsMouseButtonUp() here.
         // tkbc_input_music_handler() runs after drawing and needs to see the
@@ -4142,10 +4274,11 @@ void tkbc_ui_music_bar(Env *env) {
         }
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && music_button_hovered) {
             tkbc_ui_transport_toggle_music(env, track);
-        } else if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && bar_hovered) {
+        } else if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && bar_hovered && !track->volume_interaction) {
             // Only one seek bar can be dragged at a time.
             for (size_t j = 0; j < env->music_tracks.count; ++j) {
                 env->music_tracks.elements[j].bar_interaction = (j == i);
+                env->music_tracks.elements[j].volume_interaction = false;
             }
         }
 
@@ -4155,7 +4288,7 @@ void tkbc_ui_music_bar(Env *env) {
         DrawRectangleRec(track->bar_front, DARKPURPLE);
 
         // Current position at the beginning and total duration at the end of
-        // the bar. The file name is centered in the middle of the timeline.
+        // the seek area. The file name is centered in the seek area.
         char current_time_text[32] = {0};
         char total_time_text[32] = {0};
         tkbc_ui_format_music_time(played, current_time_text, sizeof(current_time_text));
@@ -4168,18 +4301,18 @@ void tkbc_ui_music_bar(Env *env) {
         Vector2 current_size = MeasureTextEx(env->font, current_time_text, (float) time_font_size, time_spacing);
         Vector2 total_size = MeasureTextEx(env->font, total_time_text, (float) time_font_size, time_spacing);
         Vector2 current_position = {
-            .x = bar.x + time_padding,
+            .x = seek_rect.x + time_padding,
             .y = bar.y + (bar.height - current_size.y) * 0.5f,
         };
         Vector2 total_position = {
-            .x = bar.x + bar.width - time_padding - total_size.x,
+            .x = seek_rect.x + seek_rect.width - time_padding - total_size.x,
             .y = bar.y + (bar.height - total_size.y) * 0.5f,
         };
 
         const char *file_name = track->file_name ? track->file_name : "music";
         Vector2 file_name_size = MeasureTextEx(env->font, file_name, (float) time_font_size, time_spacing);
         Vector2 file_name_position = {
-            .x = bar.x + (bar.width - file_name_size.x) * 0.5f,
+            .x = seek_rect.x + (seek_rect.width - file_name_size.x) * 0.5f,
             .y = bar.y + (bar.height - file_name_size.y) * 0.5f,
         };
 
@@ -4187,22 +4320,33 @@ void tkbc_ui_music_bar(Env *env) {
         tkbc_ui_draw_music_time(env, total_time_text, total_position, time_font_size, time_spacing);
         tkbc_ui_draw_music_time(env, file_name, file_name_position, time_font_size, time_spacing);
 
+        tkbc_ui_draw_music_volume(track, bar);
+
         // While hovering or dragging, preview the position the mouse would
         // seek to.
         if (length > 0 && (bar_hovered || track->bar_interaction)) {
-            float seek_progress = tkbc_clamp((mouse_pos.x - bar.x) / bar.width, 0, 1);
+            float seek_progress = tkbc_clamp((mouse_pos.x - seek_rect.x) / seek_rect.width, 0, 1);
             float seek_time = seek_progress * length;
 
             char seek_time_text[32] = {0};
             tkbc_ui_format_music_time(seek_time, seek_time_text, sizeof(seek_time_text));
 
-            float seek_x = bar.x + seek_progress * bar.width;
+            float seek_x = seek_rect.x + seek_progress * seek_rect.width;
             DrawLineEx((Vector2){seek_x, bar.y}, (Vector2){seek_x, bar.y + bar.height}, 1.0f, TKBC_UI_WHITE_ALPHA);
 
             Vector2 seek_size = MeasureTextEx(env->font, seek_time_text, (float) time_font_size, time_spacing);
             float tooltip_padding = 6.0f;
             tkbc_draw_tool_tip(env, env->font, mouse_pos, seek_size.x + tooltip_padding, seek_size.y, seek_time_text,
                                time_font_size, time_spacing, tooltip_padding / 2);
+        }
+
+        if (volume_hovered || track->volume_interaction) {
+            char volume_text[32] = {0};
+            snprintf(volume_text, sizeof(volume_text), "Volume %d%%", (int) lroundf(track->volume * 100.0f));
+            Vector2 volume_size = MeasureTextEx(env->font, volume_text, 18, 2);
+            float tooltip_padding = 6.0f;
+            tkbc_draw_tool_tip(env, env->font, mouse_pos, volume_size.x + tooltip_padding, volume_size.y, volume_text,
+                               18, 2, tooltip_padding / 2);
         }
 
         // The merged transport button is drawn by the timeline when linked.

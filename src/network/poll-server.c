@@ -123,11 +123,13 @@ static Music_Track *tkbc_server_music_track_upsert(Env *env, UUID track_id) {
         free(track->file_path);
         *track = (Music_Track){0};
         track->id = track_id;
+        track->volume = 1.0f;
         return track;
     }
 
     Music_Track new_track = {0};
     new_track.id = track_id;
+    new_track.volume = 1.0f;
     tkbc_dap(&env->music_tracks, new_track);
     return &env->music_tracks.elements[env->music_tracks.count - 1];
 }
@@ -1331,7 +1333,7 @@ bool tkbc_received_message_handler(Client *client) {
             goto err;
         }
 
-        static_assert(MESSAGE_COUNT == 30, "NEW MESSAGE_COUNT WAS INTRODUCED");
+        static_assert(MESSAGE_COUNT == 31, "NEW MESSAGE_COUNT WAS INTRODUCED");
         switch (kind) {
         case MESSAGE_HELLO: {
             if (!tkbc_messages_hello_verification(&reader, "Hello server from client!" PROTOCOL_VERSION)) {
@@ -1390,6 +1392,12 @@ bool tkbc_received_message_handler(Client *client) {
                 off = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, k);
                 tkbc_message_write_uuid(&client->send_msg_buffer, &client->send_msg_buffer_space, track->id);
                 tkbc_message_write_f32(&client->send_msg_buffer, &client->send_msg_buffer_space, sync_pos);
+                tkbc_message_write_end(&client->send_msg_buffer, off);
+
+                off = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space,
+                                               MESSAGE_MUSIC_VOLUME);
+                tkbc_message_write_uuid(&client->send_msg_buffer, &client->send_msg_buffer_space, track->id);
+                tkbc_message_write_f32(&client->send_msg_buffer, &client->send_msg_buffer_space, track->volume);
                 tkbc_message_write_end(&client->send_msg_buffer, off);
             }
             tkbc_message_kiteadd_write_to_all_send_msg_buffers(client->kite_id);
@@ -1689,6 +1697,15 @@ bool tkbc_received_message_handler(Client *client) {
             tkbc_message_write_end(&t_message, off);
             tkbc_write_to_all_send_msg_buffers_except(t_message, client->socket_id);
             tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+
+            // A re-upload resets the authoritative volume. Tell every client
+            // (including the uploader) so the per-track slider stays in sync.
+            off = tkbc_message_write_begin(&t_message, space_get_tspace(), MESSAGE_MUSIC_VOLUME);
+            tkbc_message_write_uuid(&t_message, space_get_tspace(), track->id);
+            tkbc_message_write_f32(&t_message, space_get_tspace(), track->volume);
+            tkbc_message_write_end(&t_message, off);
+            tkbc_write_to_all_send_msg_buffers(t_message);
+            tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
             space_reset_tspace();
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_LOAD\n");
         } break;
@@ -1744,6 +1761,24 @@ bool tkbc_received_message_handler(Client *client) {
                 tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
             }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_SEEK\n");
+        } break;
+        case MESSAGE_MUSIC_VOLUME: {
+            UUID track_id;
+            float volume = 1.0f;
+            if (!tkbc_message_read_uuid(&reader, &track_id) || !tkbc_message_read_f32(&reader, &volume)) goto err;
+            if (volume < 0.0f) volume = 0.0f;
+            if (volume > 1.0f) volume = 1.0f;
+            Music_Track *track = tkbc_server_music_track_find(env, track_id);
+            if (track) {
+                track->volume = volume;
+                size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(), MESSAGE_MUSIC_VOLUME);
+                tkbc_message_write_uuid(&t_message, space_get_tspace(), track->id);
+                tkbc_message_write_f32(&t_message, space_get_tspace(), volume);
+                tkbc_message_write_end(&t_message, off);
+                tkbc_write_to_all_send_msg_buffers_except(t_message, client->socket_id);
+                tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+            }
+            tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_VOLUME\n");
         } break;
         case MESSAGE_MUSIC_SYNC_REQUEST: {
             UUID track_id;

@@ -50,6 +50,7 @@ typedef enum {
     MESSAGE_MUSIC_PLAY,   // Play the addressed track from the given position.
     MESSAGE_MUSIC_PAUSE,  // Pause the addressed track at the given position.
     MESSAGE_MUSIC_SEEK,   // Seek the addressed track to the given position.
+    MESSAGE_MUSIC_VOLUME, // Set the per-track playback/mix volume.
     MESSAGE_MUSIC_SYNC_REQUEST, // Client -> server: request one track's current position/state.
     MESSAGE_MUSIC_SYNC_STATE,   // Server -> client: authoritative reply to a sync request.
     MESSAGE_MUSIC_DELETE,       // Client -> server: remove the addressed track. Server -> clients: remove it.
@@ -412,6 +413,19 @@ typedef enum {
  *
  *****
  * MESSAGE_MUSIC_SEEK -> uuid track_id -> f32 position
+ *****
+ */
+
+/**
+ *
+ * MESSAGE_MUSIC_VOLUME:
+ * Set the per-track volume used for playback and for mixing into a recording.
+ * The value is clamped to [0, 1] by the receiver, where 1 is the original
+ * level. The server stores the value and rebroadcasts it to every other client
+ * so all clients hear the same mix.
+ *
+ *****
+ * MESSAGE_MUSIC_VOLUME -> uuid track_id -> f32 volume
  *****
  */
 
