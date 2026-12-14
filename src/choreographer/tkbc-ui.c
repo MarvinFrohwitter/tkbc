@@ -3810,15 +3810,69 @@ static void tkbc_ui_draw_transport_button(Vector2 center, float radius, bool pla
     }
 }
 
-static Rectangle tkbc_ui_transport_bracket_rect(Vector2 music_center, Vector2 script_center, float radius) {
-    float x = fminf(music_center.x, script_center.x) - radius - 18.0f;
-    float y = fminf(music_center.y, script_center.y) - radius * 0.8f;
-    float w = 14.0f;
-    float h = (fabsf(script_center.y - music_center.y)) + radius * 1.6f;
-    return (Rectangle){x, y, w, h};
+// Bracket columns left of the transport buttons: the inner audio and script
+// brackets share the column just left of the buttons (stacked over their
+// groups), and the outer (all timelines) bracket sits one column further
+// left, enclosing both inner brackets.
+enum {
+    TKBC_UI_BRACKET_INNER_COLUMN = 0,
+    TKBC_UI_BRACKET_OUTER_COLUMN = 1,
+};
+#define TKBC_UI_BRACKET_WIDTH 14.0f
+#define TKBC_UI_BRACKET_COLUMN_STEP 19.0f
+#define TKBC_UI_BRACKET_BUTTON_OFFSET 18.0f
+
+static Rectangle tkbc_ui_transport_bracket_rect_columns(Vector2 first_center, Vector2 second_center, float radius,
+                                                        int columns_left) {
+    float x = fminf(first_center.x, second_center.x) - radius - TKBC_UI_BRACKET_BUTTON_OFFSET -
+              (float) columns_left * TKBC_UI_BRACKET_COLUMN_STEP;
+    float y = fminf(first_center.y, second_center.y) - radius * 0.8f;
+    float h = (fabsf(second_center.y - first_center.y)) + radius * 1.6f;
+    return (Rectangle){x, y, TKBC_UI_BRACKET_WIDTH, h};
 }
 
-static void tkbc_ui_draw_transport_bracket(Env *env, Rectangle r, bool hovered) {
+static Rectangle tkbc_ui_transport_bracket_rect(Vector2 music_center, Vector2 script_center, float radius) {
+    return tkbc_ui_transport_bracket_rect_columns(music_center, script_center, radius, TKBC_UI_BRACKET_OUTER_COLUMN);
+}
+
+// Effective bracket state: a group counts as merged when its own bracket or
+// the outer bracket is on. The inner brackets therefore show as connected
+// while everything is merged by the outer bracket.
+static bool tkbc_ui_transport_script_effective(Env *env) {
+    return env->transport_linked || env->transport_script_linked;
+}
+
+// Clicking a bracket toggles its effective state. Toggling an inner bracket
+// while the outer bracket merges everything first splits that group out of
+// the joint control (the other group keeps its merged button), instead of
+// silently storing an inner flag that would have no visible effect. Turning
+// the outer bracket off keeps the stored inner flags, so a previously chosen
+// per-group merging comes back.
+static void tkbc_ui_transport_toggle_all(Env *env) {
+    env->transport_linked = !env->transport_linked;
+}
+
+static void tkbc_ui_transport_toggle_audio(Env *env) {
+    if (env->transport_linked) {
+        env->transport_linked = false;
+        env->transport_audio_linked = false;
+        env->transport_script_linked = true;
+        return;
+    }
+    env->transport_audio_linked = !env->transport_audio_linked;
+}
+
+static void tkbc_ui_transport_toggle_script(Env *env) {
+    if (env->transport_linked) {
+        env->transport_linked = false;
+        env->transport_script_linked = false;
+        env->transport_audio_linked = true;
+        return;
+    }
+    env->transport_script_linked = !env->transport_script_linked;
+}
+
+static void tkbc_ui_draw_transport_bracket(Rectangle r, bool linked, bool hovered) {
     Color color = hovered ? TKBC_UI_PURPLE_ALPHA : TKBC_UI_DARKPURPLE_ALPHA;
     float thick = 3.0f;
     float x = r.x;
@@ -3827,15 +3881,17 @@ static void tkbc_ui_draw_transport_bracket(Env *env, Rectangle r, bool hovered) 
     float mid = r.y + r.height / 2.0f;
     float arm = r.width;
 
-    if (env->transport_linked) {
+    if (linked) {
         // Connected bracket: one linked control.
         DrawLineEx((Vector2){x, top}, (Vector2){x, bottom}, thick, color);
         DrawLineEx((Vector2){x, top}, (Vector2){x + arm, top}, thick, color);
         DrawLineEx((Vector2){x, bottom}, (Vector2){x + arm, bottom}, thick, color);
         DrawLineEx((Vector2){x, mid}, (Vector2){x + arm * 0.55f, mid}, thick, color);
     } else {
-        // Disconnected bracket: split in the middle (separate controls).
-        float split = 8.0f;
+        // Disconnected bracket: split in the middle (separate controls). The
+        // split shrinks on the short single-row brackets so the two halves
+        // still fit between their arms.
+        float split = fminf(8.0f, (bottom - top) * 0.25f);
         DrawLineEx((Vector2){x, top}, (Vector2){x, mid - split}, thick, color);
         DrawLineEx((Vector2){x, bottom}, (Vector2){x, mid + split}, thick, color);
         DrawLineEx((Vector2){x, top}, (Vector2){x + arm, top}, thick, color);
@@ -3846,7 +3902,11 @@ static void tkbc_ui_draw_transport_bracket(Env *env, Rectangle r, bool hovered) 
 }
 
 static bool tkbc_ui_transport_bracket_hit(Rectangle r, Vector2 mouse_pos) {
-    Rectangle hit = {r.x - 6, r.y - 4, r.width + 12, r.height + 8};
+    // Only a small horizontal margin: the bracket columns are one step apart,
+    // so wider hit rects of adjacent brackets would overlap and a click
+    // could toggle two brackets at once (the timeline and the music bars
+    // both handle their own bracket on the same press).
+    Rectangle hit = {r.x - 2, r.y - 4, r.width + 4, r.height + 8};
     return CheckCollisionPointRec(mouse_pos, hit);
 }
 
@@ -3855,45 +3915,58 @@ static void tkbc_ui_transport_toggle_music(Env *env, Music_Track *track) {
     tkbc_music_toggle_playback(track);
 }
 
-static void tkbc_ui_transport_toggle_combined(Env *env, bool music_available, bool script_available) {
-    bool music_playing = false;
-    if (music_available) {
-        for (size_t i = 0; i < env->music_tracks.count; ++i) {
-            Music_Track *track = &env->music_tracks.elements[i];
-            if (IsMusicValid(track->music) && IsMusicStreamPlaying(track->music)) {
-                music_playing = true;
-                break;
-            }
+static bool tkbc_ui_any_music_playing(Env *env) {
+    for (size_t i = 0; i < env->music_tracks.count; ++i) {
+        Music_Track *track = &env->music_tracks.elements[i];
+        if (IsMusicValid(track->music) && IsMusicStreamPlaying(track->music)) {
+            return true;
         }
     }
+    return false;
+}
+
+// Pauses every running track, or starts every track together when @p playing
+// is false. Announced through the pending flags like the combined toggle.
+static void tkbc_ui_transport_set_all_music_playing(Env *env, bool playing) {
+    for (size_t i = 0; i < env->music_tracks.count; ++i) {
+        Music_Track *track = &env->music_tracks.elements[i];
+        if (!IsMusicValid(track->music)) continue;
+
+        if (playing) {
+            // Pause every track that is still running.
+            if (IsMusicStreamPlaying(track->music)) {
+                float pos = GetMusicTimePlayed(track->music);
+                tkbc_music_apply_pause(track, pos);
+                track->pending_pause = true;
+                track->pending_pause_pos = pos;
+                track->pending_play = false;
+                track->last_local_action_time = tkbc_get_time();
+            }
+        } else {
+            // Start every paused track together.
+            float pos = GetMusicTimePlayed(track->music);
+            tkbc_music_apply_play(track, pos);
+            track->pending_play = true;
+            track->pending_play_pos = pos;
+            track->pending_pause = false;
+            track->last_local_action_time = tkbc_get_time();
+        }
+    }
+}
+
+// The merged audio button: toggles all music tracks together, based only on
+// whether any audio is playing (the script keeps its own state).
+static void tkbc_ui_transport_toggle_all_music(Env *env) {
+    tkbc_ui_transport_set_all_music_playing(env, tkbc_ui_any_music_playing(env));
+}
+
+static void tkbc_ui_transport_toggle_combined(Env *env, bool music_available, bool script_available) {
+    bool music_playing = music_available && tkbc_ui_any_music_playing(env);
     bool script_playing = script_available && !env->script_finished;
     bool playing = music_playing || script_playing;
 
     if (music_available) {
-        for (size_t i = 0; i < env->music_tracks.count; ++i) {
-            Music_Track *track = &env->music_tracks.elements[i];
-            if (!IsMusicValid(track->music)) continue;
-
-            if (playing) {
-                // Pause every track that is still running.
-                if (IsMusicStreamPlaying(track->music)) {
-                    float pos = GetMusicTimePlayed(track->music);
-                    tkbc_music_apply_pause(track, pos);
-                    track->pending_pause = true;
-                    track->pending_pause_pos = pos;
-                    track->pending_play = false;
-                    track->last_local_action_time = tkbc_get_time();
-                }
-            } else {
-                // Start every paused track together.
-                float pos = GetMusicTimePlayed(track->music);
-                tkbc_music_apply_play(track, pos);
-                track->pending_play = true;
-                track->pending_play_pos = pos;
-                track->pending_pause = false;
-                track->last_local_action_time = tkbc_get_time();
-            }
-        }
+        tkbc_ui_transport_set_all_music_playing(env, playing);
     }
 
     if (script_available && (!playing || script_playing)) {
@@ -3916,11 +3989,12 @@ static size_t tkbc_ui_visible_music_count(Env *env) {
 }
 
 /**
- * @brief Computes the center of the merged transport button used when the
- * script and all music rows are linked.
+ * @brief Computes the center of a merged transport button placed midway
+ * between the two outermost rows of its group (script and bottom music row
+ * for the joint button, top and bottom music rows for the audio button).
  */
-static Vector2 tkbc_ui_merged_transport_center(Vector2 script_center, Vector2 music_center) {
-    return (Vector2){script_center.x, (script_center.y + music_center.y) / 2.0f};
+static Vector2 tkbc_ui_merged_transport_center(Vector2 first_center, Vector2 second_center) {
+    return (Vector2){first_center.x, (first_center.y + second_center.y) / 2.0f};
 }
 
 /**
@@ -3973,11 +4047,15 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
     bool any_hover = env->timeline_interaction;
 
     bool script_visible = tkbc_ui_script_timeline_visible(env);
-    bool linked = env->transport_linked && tkbc_ui_visible_music_count(env) > 0 && script_visible;
+    size_t visible_music_count = tkbc_ui_visible_music_count(env);
+    bool linked = env->transport_linked && visible_music_count > 0 && script_visible;
+    bool audio_linked = !linked && env->transport_audio_linked && visible_music_count > 0;
 
     size_t music_slot = 0;
     bool music_visible = false;
     Vector2 bottom_music_center = {0};
+    Vector2 top_music_center = {0};
+    float any_music_radius = 0;
 
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
         Music_Track *track = &env->music_tracks.elements[i];
@@ -3994,6 +4072,8 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
         if (music_slot == 0) {
             bottom_music_center = music_center;
         }
+        top_music_center = music_center;
+        any_music_radius = music_radius;
         music_slot += 1;
 
         Rectangle volume_bar = tkbc_ui_music_volume_hit_rect(music_bar);
@@ -4001,7 +4081,7 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
         any_hover = any_hover || CheckCollisionPointRec(mouse_pos, volume_bar);
         Vector2 delete_center = tkbc_ui_bottom_bar_right_button_center(music_bar, music_radius);
         any_hover = any_hover || tkbc_ui_circle_button_hit(delete_center, music_radius, mouse_pos);
-        if (!linked) {
+        if (!linked && !audio_linked) {
             any_hover = any_hover || tkbc_ui_circle_button_hit(music_center, music_radius, mouse_pos);
         }
     }
@@ -4018,12 +4098,29 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
         Rectangle bracket = tkbc_ui_transport_bracket_rect(bottom_music_center, script_center, script_radius);
         any_hover = any_hover || tkbc_ui_transport_bracket_hit(bracket, mouse_pos);
     }
+    if (music_visible) {
+        Rectangle audio_bracket =
+            tkbc_ui_transport_bracket_rect_columns(top_music_center, bottom_music_center, any_music_radius,
+                                                   TKBC_UI_BRACKET_INNER_COLUMN);
+        any_hover = any_hover || tkbc_ui_transport_bracket_hit(audio_bracket, mouse_pos);
+    }
+    if (script_visible) {
+        Rectangle script_bracket = tkbc_ui_transport_bracket_rect_columns(script_center, script_center, script_radius,
+                                                                           TKBC_UI_BRACKET_INNER_COLUMN);
+        any_hover = any_hover || tkbc_ui_transport_bracket_hit(script_bracket, mouse_pos);
+    }
 
     if (linked) {
         Vector2 merged_center = tkbc_ui_merged_transport_center(script_center, bottom_music_center);
         any_hover = any_hover || tkbc_ui_circle_button_hit(merged_center, script_radius, mouse_pos);
-    } else if (script_visible) {
-        any_hover = any_hover || tkbc_ui_circle_button_hit(script_center, script_radius, mouse_pos);
+    } else {
+        if (audio_linked) {
+            Vector2 merged_audio_center = tkbc_ui_merged_transport_center(top_music_center, bottom_music_center);
+            any_hover = any_hover || tkbc_ui_circle_button_hit(merged_audio_center, any_music_radius, mouse_pos);
+        }
+        if (script_visible) {
+            any_hover = any_hover || tkbc_ui_circle_button_hit(script_center, script_radius, mouse_pos);
+        }
     }
 
     if (any_hover) {
@@ -4059,8 +4156,10 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
     float script_radius = 0;
     tkbc_ui_bottom_bar_layout(env, &env->timeline_base, &script_center, &script_radius, music_slots);
 
-    // The bracket spans from the bottom-most music row to the script timeline,
-    // so it links every audio row with the script at once.
+    // The outer bracket spans from the bottom-most music row to the script
+    // timeline, so it links every audio row with the script at once. Inside
+    // it, the script bracket (drawn here) spans only the script row and the
+    // audio bracket (drawn by the music bars) spans only the music rows.
     Rectangle music_bar = {0};
     Vector2 music_center = {0};
     float music_radius = 0;
@@ -4090,6 +4189,14 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
         bracket_hovered = tkbc_ui_transport_bracket_hit(bracket, mouse_pos);
     }
 
+    // Inner script bracket, just left of the script button. There is a
+    // single script timeline today, so its merged group button is the script
+    // button itself; the bracket still records the grouping for the row.
+    Rectangle script_bracket = tkbc_ui_transport_bracket_rect_columns(script_center, script_center, script_radius,
+                                                                      TKBC_UI_BRACKET_INNER_COLUMN);
+    bool script_bracket_hovered = tkbc_ui_transport_bracket_hit(script_bracket, mouse_pos);
+    bool script_bracket_linked = tkbc_ui_transport_script_effective(env);
+
     bool script_button_hovered = false;
     bool merged_hovered = false;
     if (linked) {
@@ -4103,7 +4210,10 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
     }
 
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && bracket_hovered && show_bracket) {
-        env->transport_linked = !env->transport_linked;
+        tkbc_ui_transport_toggle_all(env);
+        env->timeline_interaction = false;
+    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && script_bracket_hovered) {
+        tkbc_ui_transport_toggle_script(env);
         env->timeline_interaction = false;
     } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && linked && merged_hovered) {
         tkbc_ui_transport_toggle_combined(env, music_visible, true);
@@ -4159,21 +4269,15 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
     }
 
     if (show_bracket) {
-        tkbc_ui_draw_transport_bracket(env, bracket, bracket_hovered);
+        tkbc_ui_draw_transport_bracket(bracket, linked, bracket_hovered);
     }
+    tkbc_ui_draw_transport_bracket(script_bracket, script_bracket_linked, script_bracket_hovered);
 
     if (linked) {
         // Merged button (drawn once; timeline draws it so it's above the music
         // rows visually too). It reflects whether any linked stream is running.
-        bool music_playing = false;
-        for (size_t i = 0; i < env->music_tracks.count; ++i) {
-            Music_Track *track = &env->music_tracks.elements[i];
-            if (IsMusicValid(track->music) && IsMusicStreamPlaying(track->music)) {
-                music_playing = true;
-                break;
-            }
-        }
-        tkbc_ui_draw_transport_button(merged_center, merged_radius, script_playing || music_playing, merged_hovered);
+        tkbc_ui_draw_transport_button(merged_center, merged_radius, script_playing || tkbc_ui_any_music_playing(env),
+                                      merged_hovered);
     } else {
         tkbc_ui_draw_transport_button(script_center, script_radius, script_playing, script_button_hovered);
     }
@@ -4183,9 +4287,12 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
  * @brief Draws one seek bar per loaded sound file below the script timeline
  * and arms mouse dragging for the bar under the cursor.
  *
- * When the bracket links script and audio, the timeline draws the single
- * merged transport button. The per-track delete buttons stay available so any
- * individual sound file can still be removed.
+ * When the outer bracket links script and audio, the timeline draws the
+ * single merged transport button. When only the inner audio bracket links
+ * the music rows, one merged audio button (drawn after the rows, midway
+ * between the topmost and bottommost row) replaces the per-track buttons.
+ * The per-track delete buttons stay available so any individual sound file
+ * can still be removed.
  */
 void tkbc_ui_music_bar(Env *env) {
     if (env->music_tracks.count == 0) {
@@ -4201,9 +4308,13 @@ void tkbc_ui_music_bar(Env *env) {
 
     bool script_visible = tkbc_ui_script_timeline_visible(env);
     bool linked = env->transport_linked && script_visible && tkbc_ui_visible_music_count(env) > 0;
+    bool audio_linked = !linked && env->transport_audio_linked && tkbc_ui_visible_music_count(env) > 0;
 
     Vector2 mouse_pos = GetMousePosition();
     size_t slot = 0;
+    Vector2 bottom_music_center = {0};
+    Vector2 top_music_center = {0};
+    float music_radius = 0;
 
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
         Music_Track *track = &env->music_tracks.elements[i];
@@ -4217,6 +4328,11 @@ void tkbc_ui_music_bar(Env *env) {
         Vector2 center = {0};
         float radius = 0;
         tkbc_ui_bottom_bar_layout(env, &bar, &center, &radius, slot);
+        if (slot == 0) {
+            bottom_music_center = center;
+        }
+        top_music_center = center;
+        music_radius = radius;
         slot += 1;
 
         Rectangle seek_rect = tkbc_ui_music_seek_rect(bar);
@@ -4238,7 +4354,7 @@ void tkbc_ui_music_bar(Env *env) {
         bool bar_hovered = CheckCollisionPointRec(mouse_pos, seek_rect);
         bool volume_hovered = CheckCollisionPointRec(mouse_pos, volume_hit_rect);
         bool delete_hovered = tkbc_ui_circle_button_hit(delete_center, radius, mouse_pos);
-        bool music_button_hovered = !linked && tkbc_ui_circle_button_hit(center, radius, mouse_pos);
+        bool music_button_hovered = !linked && !audio_linked && tkbc_ui_circle_button_hit(center, radius, mouse_pos);
 
         // Volume: apply locally while dragging and announce the final value to
         // the server on release. This keeps the live playback smooth and still
@@ -4349,8 +4465,9 @@ void tkbc_ui_music_bar(Env *env) {
                                18, 2, tooltip_padding / 2);
         }
 
-        // The merged transport button is drawn by the timeline when linked.
-        if (!linked) {
+        // The merged transport buttons are drawn by the timeline (all
+        // timelines) and after the rows (all audio rows) when linked.
+        if (!linked && !audio_linked) {
             tkbc_ui_draw_transport_button(center, radius, music_playing, music_button_hovered);
         }
 
@@ -4358,6 +4475,36 @@ void tkbc_ui_music_bar(Env *env) {
         // the transport button on the left. It shares the bottom-bar
         // visibility and keeps the bars visible while hovered.
         tkbc_draw_circle_with_x(delete_center, radius, delete_hovered ? TKBC_UI_PURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
+    }
+
+    // Inner audio bracket spanning only the music rows, plus the merged
+    // audio button when it (or the outer bracket, which then draws the joint
+    // button in the timeline instead) links all tracks. Snapshot the
+    // effective state before handling clicks, like the timeline does, so the
+    // buttons drawn above and below do not disagree on the click frame.
+    if (slot > 0) {
+        // Linked when the joint button or the merged audio button is the one
+        // in effect above; without a script timeline the outer bracket links
+        // nothing, so only the audio bracket itself merges the tracks then.
+        bool audio_bracket_linked = linked || audio_linked;
+        Rectangle audio_bracket = tkbc_ui_transport_bracket_rect_columns(top_music_center, bottom_music_center,
+                                                                         music_radius, TKBC_UI_BRACKET_INNER_COLUMN);
+        bool audio_bracket_hovered = tkbc_ui_transport_bracket_hit(audio_bracket, mouse_pos);
+        Vector2 merged_audio_center = tkbc_ui_merged_transport_center(top_music_center, bottom_music_center);
+        bool audio_button_hovered =
+            audio_linked && tkbc_ui_circle_button_hit(merged_audio_center, music_radius, mouse_pos);
+
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && audio_bracket_hovered) {
+            tkbc_ui_transport_toggle_audio(env);
+        } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && audio_button_hovered) {
+            tkbc_ui_transport_toggle_all_music(env);
+        }
+
+        tkbc_ui_draw_transport_bracket(audio_bracket, audio_bracket_linked, audio_bracket_hovered);
+        if (audio_linked) {
+            tkbc_ui_draw_transport_button(merged_audio_center, music_radius, tkbc_ui_any_music_playing(env),
+                                          audio_button_hovered);
+        }
     }
 }
 

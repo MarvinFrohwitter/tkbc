@@ -711,6 +711,10 @@ typedef struct {
                           // see the script.
     bool script_toggle_pending; // UI requested script play/pause toggle.
     bool transport_linked;      // When true, one transport button controls music+script together.
+    bool transport_audio_linked;  // Inner audio bracket: one button controls all music tracks together
+                                  // (unless transport_linked already merges them with the script).
+    bool transport_script_linked; // Inner script bracket: all script timelines share one button
+                                  // (unless transport_linked already merges them with the music).
 
     int fps;               // The fps of the application.
     size_t window_width;   // The window width of the application.
