@@ -912,11 +912,73 @@ void tkbc_file_handler(Env *env) {
 /**
  * @brief This function checks if the given point intersect with the kite structure.
  *
+ * For a dual line kite the point is transformed into the texture's local
+ * coordinates (the same axes used to draw the texture) and the texture
+ * pixel at that position is tested instead: the point hits only if that
+ * pixel's alpha is bigger than 0. Points outside the drawn texture rect
+ * therefore miss, even if they are inside the geometric kite structure.
+ * If the texture cannot be resolved, the geometric check below is used.
+ *
  * @param point The point to check for collision.
  * @param kite The kite that is possibly intersecting.
+ * @param is_kite_reversed Whether the kite's texture is drawn mirrored.
  * @return True if the point intersects the kite structure, otherwise false.
  */
-bool tkbc_check_collision_point_kite(Vector2 point, Kite *kite) {
+bool tkbc_check_collision_point_kite(Vector2 point, Kite *kite, bool is_kite_reversed) {
+    if (kite->is_dual_line) {
+        Asset *asset = tkbc_find_asset_from_id(kite->texture_id);
+        if (asset != NULL && asset->type == ASSETS_KITE_DESIGN) {
+            Kite_Image kite_image = asset->as.kite_image;
+            Image image = kite_image.normal;
+
+            if (image.width > 0 && image.height > 0 && image.data != NULL && kite->width > 0) {
+                const float phi = (PI * kite->angle / 180);
+                const float cosphi = cosf(phi);
+                const float sinphi = sinf(phi);
+                Vector2 rel = {point.x - kite->center.x, point.y - kite->center.y};
+                // Local texture axes in world space, as used when drawing:
+                // along the leading edge and down towards the bottom.
+                float along = rel.x * cosphi - rel.y * sinphi;
+                float down = rel.x * sinphi + rel.y * cosphi;
+
+                float drawn_width = kite->width;
+                float drawn_height = drawn_width * (float) image.height / (float) image.width;
+                if (along < -drawn_width / 2 || along >= drawn_width / 2 || down < 0 || down >= drawn_height) {
+                    return false;
+                }
+
+                float scale = drawn_width / (float) image.width;
+                int pixel_x = (int) tkbc_clamp(floorf((along + drawn_width / 2) / scale), 0, (float) (image.width - 1));
+                int pixel_y = (int) tkbc_clamp(floorf(down / scale), 0, (float) (image.height - 1));
+                if (is_kite_reversed) {
+                    // The texture is drawn mirrored, so mirror the pixel.
+                    pixel_x = image.width - 1 - pixel_x;
+                }
+
+                bool temporary_decode = false;
+                if (image.format == TKBC_IMAGE_FORMAT_COMPRESSED_PNG) {
+                    if (kite_image.compressed_size <= 0) {
+                        // Cannot decode the texture, fall through to the
+                        // geometric check below.
+                        goto geometric_check;
+                    }
+                    image = LoadImageFromMemory(".png", image.data, kite_image.compressed_size);
+                    if (!IsImageValid(image)) {
+                        goto geometric_check;
+                    }
+                    temporary_decode = true;
+                }
+
+                bool hit = GetImageColor(image, pixel_x, pixel_y).a > 0;
+                if (temporary_decode) {
+                    UnloadImage(image);
+                }
+                return hit;
+            }
+        }
+    }
+
+geometric_check:
     return CheckCollisionPointRec(point, kite->rec) ||
            CheckCollisionPointTriangle(point, kite->left.v1, kite->left.v2, kite->left.v3) ||
            CheckCollisionPointTriangle(point, kite->right.v1, kite->right.v2, kite->right.v3);

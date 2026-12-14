@@ -3,6 +3,8 @@
 #include "../choreographer/tkbc.h"
 #include "../global/tkbc-types.h"
 
+extern Assets assets;
+
 Test kite_update_internal(void) {
     Test test = cassert_init_test("tkbc_kite_update_internal()");
 
@@ -427,6 +429,45 @@ Test tip_rotation_dual_line_right(void) {
     return test;
 }
 
+Test collision_point_dual_line(void) {
+    Test test = cassert_init_test("tkbc_check_collision_point_kite() dual line checks texture alpha");
+
+    Kite_State kite_state = tkbc_init_kite();
+    Kite kite = *kite_state.kite;
+
+    // Use the baked in dual line design so the texture alpha check runs
+    // against real pixels.
+    tkbc_set_kite_texture_id(&kite, _tkbc_get_asset_kite_design(IMAGE_111_DEFAULT).id);
+    cassert_bool_eq(kite.is_dual_line, true);
+
+    Vector2 position = {200, 100};
+    tkbc_center_rotation(&kite, &position, 0);
+
+    // Opaque texture center below the top-center.
+    cassert_bool_eq(tkbc_check_collision_point_kite((Vector2){200, 130}, &kite, false), true);
+    // Inside the drawn texture rect (near its top-left corner) but on a
+    // transparent pixel of the texture.
+    cassert_bool_eq(tkbc_check_collision_point_kite((Vector2){127, 101}, &kite, false), false);
+    // Outside the drawn texture rect: above the top edge and below the
+    // bottom edge.
+    cassert_bool_eq(tkbc_check_collision_point_kite((Vector2){200, 99}, &kite, false), false);
+    cassert_bool_eq(tkbc_check_collision_point_kite((Vector2){200, 161}, &kite, false), false);
+
+    // This point sits on a transparent pixel whose mirrored counterpart is
+    // opaque, so only the reversed (mirrored) draw hits it.
+    cassert_bool_eq(tkbc_check_collision_point_kite((Vector2){234.1f, 126.0f}, &kite, false), false);
+    cassert_bool_eq(tkbc_check_collision_point_kite((Vector2){234.1f, 126.0f}, &kite, true), true);
+
+    // Rotating the kite by 90 degrees rotates the texture with it: the
+    // texture now extends to the right of the center.
+    tkbc_center_rotation(&kite, &position, 90);
+    cassert_bool_eq(tkbc_check_collision_point_kite((Vector2){230, 100}, &kite, false), true);
+    cassert_bool_eq(tkbc_check_collision_point_kite((Vector2){201, 173}, &kite, false), false);
+
+    tkbc_destroy_kite(&kite_state);
+    return test;
+}
+
 /**
  * @brief Run all geometric unit tests.
  *
@@ -439,6 +480,7 @@ void tkbc_test_geometrics(Tests *tests) {
     cassert_dap(tests, center_rotation_dual_line());
     cassert_dap(tests, tip_rotation_dual_line_left());
     cassert_dap(tests, tip_rotation_dual_line_right());
+    cassert_dap(tests, collision_point_dual_line());
     cassert_dap(tests, kite_update_internal());
     cassert_dap(tests, kite_update_position());
     cassert_dap(tests, kite_update_angle());

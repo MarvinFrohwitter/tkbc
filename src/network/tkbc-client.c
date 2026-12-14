@@ -1429,7 +1429,7 @@ void tkbc_admin_remove_client_kite_by_click_force_ui(Env *env) {
     for (size_t i = 0; i < env->kite_array.count; ++i) {
         Kite_State *ks = &env->kite_array.elements[i];
         if (ks->is_script_kite) continue;
-        if (tkbc_check_collision_point_kite(mouse, ks->kite)) {
+        if (tkbc_check_collision_point_kite(mouse, ks->kite, ks->is_kite_reversed)) {
             if (offline_mode) {
                 // In offline mode there is no server to notify, so remove the
                 // clicked client kite locally. Never remove the local kite.
@@ -1445,7 +1445,7 @@ void tkbc_admin_remove_client_kite_by_click_force_ui(Env *env) {
 
     for (size_t i = 0; i < env->ghost_kites.count; ++i) {
         Kite_State *ks = &env->ghost_kites.elements[i];
-        if (tkbc_check_collision_point_kite(mouse, ks->kite)) {
+        if (tkbc_check_collision_point_kite(mouse, ks->kite, ks->is_kite_reversed)) {
             if (offline_mode) {
                 tkbc_remove_unordered_kite_from_list(&env->ghost_kites, ks->kite_id);
             } else {

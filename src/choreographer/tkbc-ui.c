@@ -333,7 +333,7 @@ void tkbc_remove_kite_by_click_ui(Env *env) {
     for (size_t i = 0; i < env->kite_array.count; ++i) {
         Kite_State *ks = &env->kite_array.elements[i];
         if (ks->is_script_kite) continue;
-        if (tkbc_check_collision_point_kite(mouse, ks->kite)) {
+        if (tkbc_check_collision_point_kite(mouse, ks->kite, ks->is_kite_reversed)) {
             tkbc_remove_unordered_kite_from_list(&env->kite_array, ks->kite_id);
             return;
         }
@@ -341,7 +341,7 @@ void tkbc_remove_kite_by_click_ui(Env *env) {
 
     for (size_t i = 0; i < env->ghost_kites.count; ++i) {
         Kite_State *ks = &env->ghost_kites.elements[i];
-        if (tkbc_check_collision_point_kite(mouse, ks->kite)) {
+        if (tkbc_check_collision_point_kite(mouse, ks->kite, ks->is_kite_reversed)) {
             tkbc_remove_unordered_kite_from_list(&env->ghost_kites, ks->kite_id);
             return;
         }
@@ -386,7 +386,7 @@ static bool tkbc_kite_order_popup_find_clicked_kite(Env *env, size_t *kite_index
     Vector2 mouse = tkbc_scene_mouse_position(&env->camera);
     for (ssize_t i = (ssize_t) env->kite_array.count - 1; i >= 0; --i) {
         Kite_State *state = &env->kite_array.elements[i];
-        if (state->kite && tkbc_check_collision_point_kite(mouse, state->kite)) {
+        if (state->kite && tkbc_check_collision_point_kite(mouse, state->kite, state->is_kite_reversed)) {
             *kite_index = (size_t) i;
             return true;
         }

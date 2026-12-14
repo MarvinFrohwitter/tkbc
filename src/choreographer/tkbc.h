@@ -109,7 +109,7 @@ void tkbc_kite_array_start_position(Env *env, Kite_States *kite_states, size_t w
 #ifndef TKBC_SERVER
 void tkbc_file_handler(Env *env);
 #endif
-bool tkbc_check_collision_point_kite(Vector2 point, Kite *kite);
+bool tkbc_check_collision_point_kite(Vector2 point, Kite *kite, bool is_kite_reversed);
 void tkbc_set_kite_defaults(Kite *kite, bool is_generated);
 void tkbc_set_kite_state_defaults(Kite_State *state);
 void tkbc_set_kite_internals(Kite *kite, float fly_speed, float turn_speed, Color body_color, Color top_color,
