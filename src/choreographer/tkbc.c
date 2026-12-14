@@ -271,6 +271,11 @@ Kite_State tkbc_init_kite(void) {
     memset(state.kite, 0, sizeof(*state.kite));
 
     tkbc_set_kite_state_defaults(&state);
+    // Every new kite starts out respected by the ENTER start position; the
+    // user can uncheck it in the kite order popup. This is deliberately not
+    // part of tkbc_set_kite_state_defaults() so a hard reset (ENTER) does
+    // not silently re-check kites the user unchecked.
+    state.is_start_position_selected = true;
     tkbc_set_kite_defaults(state.kite, true);
 
     int viewport_padding = state.kite->width > state.kite->height ? state.kite->width / 2 : state.kite->height;
@@ -461,6 +466,112 @@ bool tkbc_remove_unordered_kite_from_list(Kite_States *kite_array, size_t kite_i
 }
 
 /**
+ * @brief Moves the kite at from_index to to_index, shifting the kites in
+ * between by one slot. The relative order of all other kites stays unchanged.
+ *
+ * @param kite_array The kite array that should be reordered.
+ * @param from_index The current index of the kite that should be moved.
+ * @param to_index The index the kite should end up at.
+ * @return True if the kite was moved (or already sits at to_index), otherwise
+ * false for a NULL array or an out of range index.
+ */
+bool tkbc_kite_array_move(Kite_States *kite_array, size_t from_index, size_t to_index) {
+    if (kite_array == NULL || from_index >= kite_array->count || to_index >= kite_array->count) {
+        return false;
+    }
+    if (from_index == to_index) {
+        return true;
+    }
+
+    Kite_State moved = kite_array->elements[from_index];
+    if (from_index < to_index) {
+        memmove(&kite_array->elements[from_index], &kite_array->elements[from_index + 1],
+                (to_index - from_index) * sizeof(*kite_array->elements));
+    } else {
+        memmove(&kite_array->elements[to_index + 1], &kite_array->elements[to_index],
+                (from_index - to_index) * sizeof(*kite_array->elements));
+    }
+    kite_array->elements[to_index] = moved;
+    return true;
+}
+
+/**
+ * @brief Applies a complete kite order (as sent over the network or built
+ * from the kite order popup) to the given kite array. The kites named in
+ * kite_ids end up in exactly that order and receive the matching
+ * is_start_position_selected flags. Kites that are not named keep their
+ * relative order behind the named ones and keep their current flag, so a
+ * slightly outdated list only loses the named order, never a kite. Unknown
+ * or duplicated ids in the list are ignored.
+ *
+ * @param kite_array The kite array that should be reordered.
+ * @param kite_ids The kite ids in the new order.
+ * @param is_start_position_selected The start-position flag per kite id.
+ * @param count The amount of entries in kite_ids/is_start_position_selected.
+ */
+void tkbc_kite_array_apply_order(Kite_States *kite_array, const size_t *kite_ids,
+                                 const bool *is_start_position_selected, size_t count) {
+    if (kite_array == NULL || kite_array->count == 0 || count == 0 || kite_ids == NULL ||
+        is_start_position_selected == NULL) {
+        return;
+    }
+
+    const size_t total = kite_array->count;
+    Kite_State *reordered = malloc(total * sizeof(*reordered));
+    bool *placed = calloc(total, sizeof(*placed));
+    if (reordered == NULL || placed == NULL) {
+        tkbc_fprintf(stderr, "ERROR", "The allocation has failed in: %s: %d: %s\n", __FILE__, __LINE__,
+                     strerror(errno));
+        free(reordered);
+        free(placed);
+        return;
+    }
+
+    size_t out = 0;
+    for (size_t i = 0; i < count; ++i) {
+        for (size_t k = 0; k < total; ++k) {
+            if (!placed[k] && kite_array->elements[k].kite_id == kite_ids[i]) {
+                placed[k] = true;
+                reordered[out] = kite_array->elements[k];
+                reordered[out].is_start_position_selected = is_start_position_selected[i];
+                out += 1;
+                break;
+            }
+        }
+    }
+    for (size_t k = 0; k < total; ++k) {
+        if (!placed[k]) {
+            reordered[out] = kite_array->elements[k];
+            out += 1;
+        }
+    }
+
+    memcpy(kite_array->elements, reordered, total * sizeof(*reordered));
+    free(reordered);
+    free(placed);
+}
+
+/**
+ * @brief Counts the kites that tkbc_kite_array_start_position() will place:
+ * the active kites whose start-position checkbox is set.
+ *
+ * @param kite_states The kite array to inspect.
+ * @return The amount of kites respected by the start position calculation.
+ */
+size_t tkbc_get_start_position_kite_count(const Kite_States *kite_states) {
+    if (kite_states == NULL) {
+        return 0;
+    }
+    size_t result = 0;
+    for (size_t i = 0; i < kite_states->count; ++i) {
+        if (kite_states->elements[i].is_active && kite_states->elements[i].is_start_position_selected) {
+            result += 1;
+        }
+    }
+    return result;
+}
+
+/**
  * @brief The function removes the ghost at the given index from the ghost array.
  *
  * @param env The global state of the application.
@@ -619,10 +730,12 @@ Vector2 tkbc_calculate_start_position(Env *env, Kite_States *kite_states, size_t
     float kite_height = env->vanilla_kite->height;
     float viewport_padding = kite_width > kite_height ? kite_width / 2.0f : kite_height;
 
-    size_t count = tkbc_get_active_kite_count(kite_states);
+    // Only the kites respected by the start position take part in the row,
+    // so the row is centered for exactly the kites that will be moved.
+    size_t count = tkbc_get_start_position_kite_count(kite_states);
 
     return (Vector2){
-        .x = window_width / 2.0f - count * kite_width + kite_width,
+        .x = window_width / 2.0f + count * kite_width - kite_width,
         .y = window_height - 2 * viewport_padding,
     };
 }
@@ -641,14 +754,16 @@ void tkbc_kite_array_start_position(Env *env, Kite_States *kite_states, size_t w
                                     bool set_defaults) {
     Vector2 start_pos = tkbc_calculate_start_position(env, kite_states, window_width, window_height);
     for (size_t i = 0; i < kite_states->count; ++i) {
-        if (kite_states->elements[i].is_active) {
+        // Kites whose start-position checkbox is unset are left completely
+        // untouched: no reset to defaults and no new position.
+        if (kite_states->elements[i].is_active && kite_states->elements[i].is_start_position_selected) {
             if (set_defaults) {
                 tkbc_set_kite_state_defaults(&kite_states->elements[i]);
                 kite_states->elements[i].is_active = true;
                 tkbc_set_kite_defaults(kite_states->elements[i].kite, false);
             }
             tkbc_center_rotation(kite_states->elements[i].kite, &start_pos, 0);
-            start_pos.x += 2 * env->vanilla_kite->width;
+            start_pos.x -= 2 * env->vanilla_kite->width;
         }
     }
 }

@@ -498,7 +498,7 @@ bool received_message_handler(Message *message) {
             }
         }
 
-        static_assert(MESSAGE_COUNT == 31, "NEW MESSAGE_COUNT WAS INTRODUCED");
+        static_assert(MESSAGE_COUNT == 32, "NEW MESSAGE_COUNT WAS INTRODUCED");
         switch (kind) {
         case MESSAGE_HELLO: {
             if (!tkbc_messages_hello_verification(&reader, "Hello client from server!" PROTOCOL_VERSION)) {
@@ -749,6 +749,17 @@ bool received_message_handler(Message *message) {
 
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "KITE_SELECTION\n");
         } break;
+        case MESSAGE_KITE_ARRAY_ORDER: {
+            // Authoritative order from the server (after another client -
+            // or this client - reordered its array in the kite order popup).
+            // Applying it here never sets kite_array_order_pending, so the
+            // rebroadcast cannot bounce back to the server as a new order.
+            if (!tkbc_message_read_and_apply_kite_array_order(&reader, &env->kite_array)) {
+                goto err;
+            }
+
+            tkbc_fprintf(stderr, "MESSAGEHANDLER", "KITE_ARRAY_ORDER\n");
+        } break;
         case MESSAGE_CLIENT_DISCONNECT: {
             uint64_t kite_id;
             if (!tkbc_message_read_u64(&reader, &kite_id)) {
@@ -986,6 +997,31 @@ void tkbc_client_send_kite_selection(size_t kite_id, bool selected) {
     tkbc_message_write_u64(&client.send_msg_buffer, &client.send_msg_buffer_space, (uint64_t) kite_id);
     tkbc_message_write_bool(&client.send_msg_buffer, &client.send_msg_buffer_space, selected);
     tkbc_message_write_end(&client.send_msg_buffer, offset);
+}
+
+/**
+ * @brief Sends the local kite array order (including the per-kite
+ * start-position selections) to the server after the kite order popup
+ * changed it. The server applies it as the authoritative order and
+ * broadcasts it to all clients, so ENTER start positions agree everywhere.
+ * In offline mode there is no server to inform and the flag is dropped.
+ */
+static void tkbc_client_send_kite_array_order(void) {
+    if (!env->kite_array_order_pending) {
+        return;
+    }
+    if (offline_mode) {
+        // No server to inform; the local array already carries the change.
+        env->kite_array_order_pending = false;
+        return;
+    }
+    if (client.socket_id == -1 || !client.handshake_passed) {
+        // Keep the flag set so the order goes out once the handshake passes.
+        return;
+    }
+    env->kite_array_order_pending = false;
+
+    tkbc_message_write_kite_array_order(&client.send_msg_buffer, &client.send_msg_buffer_space, &env->kite_array);
 }
 
 /**
@@ -1545,6 +1581,11 @@ int main(int argc, char *argv[]) {
         // The queued messages are flushed in the next tkbc_run().
         tkbc_client_send_pending_script_deletes();
         tkbc_client_send_pending_script_updates();
+        // A kite order popup change is applied locally right away; inform
+        // the server (which rebroadcasts the authoritative order) here,
+        // outside of the interaction gate below, so it is sent even while
+        // the popup is still open.
+        tkbc_client_send_kite_array_order();
         // Deleting the running script sets new_script_selected while the menu
         // is still open. Send that selection now instead of waiting for the UI
         // to close, so the displayed kites switch to the non-script view.
@@ -1562,7 +1603,7 @@ int main(int argc, char *argv[]) {
         }
 
         if (env->live_editor.active || env->script_menu_interaction || env->text_input_active ||
-            env->keymaps_interaction) {
+            env->keymaps_interaction || env->kite_order_popup.active) {
             continue;
         }
 

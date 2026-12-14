@@ -316,6 +316,75 @@ check:
 }
 
 /**
+ * @brief Writes one MESSAGE_KITE_ARRAY_ORDER message carrying the given kite
+ * array order and, per kite, its is_start_position_selected flag.
+ *
+ * @param message The message buffer that should receive the message.
+ * @param space The allocator used to grow the message buffer.
+ * @param kite_array The kite array whose order should be sent.
+ */
+void tkbc_message_write_kite_array_order(Message *message, Space *space, const Kite_States *kite_array) {
+    size_t offset = tkbc_message_write_begin(message, space, MESSAGE_KITE_ARRAY_ORDER);
+    tkbc_message_write_u64(message, space, (uint64_t) (kite_array ? kite_array->count : 0));
+    if (kite_array) {
+        for (size_t i = 0; i < kite_array->count; ++i) {
+            tkbc_message_write_u64(message, space, (uint64_t) kite_array->elements[i].kite_id);
+            tkbc_message_write_bool(message, space, kite_array->elements[i].is_start_position_selected);
+        }
+    }
+    tkbc_message_write_end(message, offset);
+}
+
+/**
+ * @brief Reads one MESSAGE_KITE_ARRAY_ORDER payload and applies it to the
+ * given kite array (see tkbc_kite_array_apply_order()). The array stays
+ * unchanged when the payload cannot be parsed completely.
+ *
+ * @param reader The message reader scoped to the order message.
+ * @param kite_array The kite array that should receive the order.
+ * @return True if the order was read and applied, otherwise false.
+ */
+bool tkbc_message_read_and_apply_kite_array_order(Message *reader, Kite_States *kite_array) {
+    // A legit order names every kite of the sender once, so it can never be
+    // anywhere near this many entries. The cap keeps a corrupt count from
+    // turning into a giant allocation before the first read fails.
+    const uint64_t max_count = 1024 * 1024;
+
+    uint64_t count = 0;
+    if (!tkbc_message_read_u64(reader, &count) || count > max_count) {
+        return false;
+    }
+
+    size_t *kite_ids = NULL;
+    bool *is_start_position_selected = NULL;
+    if (count > 0) {
+        kite_ids = malloc((size_t) count * sizeof(*kite_ids));
+        is_start_position_selected = malloc((size_t) count * sizeof(*is_start_position_selected));
+        if (kite_ids == NULL || is_start_position_selected == NULL) {
+            free(kite_ids);
+            free(is_start_position_selected);
+            return false;
+        }
+    }
+
+    for (uint64_t i = 0; i < count; ++i) {
+        uint64_t kite_id = 0;
+        if (!tkbc_message_read_u64(reader, &kite_id) ||
+            !tkbc_message_read_bool(reader, &is_start_position_selected[i])) {
+            free(kite_ids);
+            free(is_start_position_selected);
+            return false;
+        }
+        kite_ids[i] = (size_t) kite_id;
+    }
+
+    tkbc_kite_array_apply_order(kite_array, kite_ids, is_start_position_selected, (size_t) count);
+    free(kite_ids);
+    free(is_start_position_selected);
+    return true;
+}
+
+/**
  * @brief The function can be used to construct the message script out of the
  * currently registered scripts. The result is directly written to the
  * send_message_queue ready to be send to the server.

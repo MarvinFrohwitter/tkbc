@@ -278,6 +278,10 @@ typedef struct {
                            // revive the kite after a script change.
 
     bool is_active;                     // If the kite should be drawn.
+    bool is_start_position_selected;    // If the kite is respected by
+                                        // tkbc_kite_array_start_position() (ENTER).
+                                        // Set via the checkbox in the kite order
+                                        // popup; defaults to true in tkbc_init_kite().
     bool is_kite_input_handler_active;  // Representation of a manual user control
                                         // selection.
 
@@ -640,6 +644,27 @@ typedef struct {
     Space ui_space;              // Arena for per-frame scratch lists; reset on every draw.
 } Live_Editor;
 
+/**
+ * @brief State of the kite order popup (ALT + right click on a kite). The
+ * popup lists every kite of env->kite_array in array order: rows can be
+ * dragged to reorder the array and each row's checkbox decides whether its
+ * kite is respected by tkbc_kite_array_start_position() (ENTER). The list is
+ * scrollable like the other UI lists.
+ */
+typedef struct {
+    bool active;                   // The popup is currently displayed (modal).
+    Rectangle base;                // Popup rectangle, recomputed (window-clamped) every frame.
+    size_t anchor_kite_id;         // Kite that was clicked to open the popup; its row is outlined.
+    size_t top;                    // First visible row of the kite list.
+    Scrollbar scrollbar;           // Scrollbar of the kite list.
+    ssize_t drag_index;            // Row held for reordering, -1 when no drag is in progress.
+    bool drag_active;              // The held row moved far enough to count as a drag.
+    ssize_t drag_target_index;     // Row currently hovered as drop target, -1 when none.
+    bool drag_insert_before;       // Drop is placed before the hovered row.
+    Vector2 drag_start;            // Mouse position where the current drag started.
+    float drag_scroll_time;        // Time spent dragging at a list edge; drives edge auto-scroll.
+} Kite_Order_Popup;
+
 typedef struct Process Process;
 
 typedef struct {
@@ -686,6 +711,11 @@ typedef struct {
     UUIDs pending_script_updates;  // Scripts the user explicitly re-sent from the script menu. The client deletes
                                    // already known versions on the server before sending these as new scripts.
     Live_Editor live_editor;       // State of the live script editing window.
+    Kite_Order_Popup kite_order_popup;  // State of the ALT+right-click kite order popup.
+    bool kite_array_order_pending;      // The kite order popup changed the local kite array order or a
+                                        // start-position checkbox. The client sends the authoritative
+                                        // order to the server (MESSAGE_KITE_ARRAY_ORDER) and clears this;
+                                        // offline the flag is simply ignored.
 
     bool script_setup;              // The indication if the initial setup run is executed.
     bool script_interrupt;          // The indication if a script is currently going to be

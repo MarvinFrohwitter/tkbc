@@ -24,6 +24,8 @@ void tkbc_server_broadcast_kite_selection(size_t kite_id, int64_t source_kite_id
 void tkbc_server_clear_client_kite_selections(int fd, bool broadcast, int except_fd);
 void tkbc_server_clear_all_kite_selections(bool broadcast, int except_fd);
 void tkbc_server_clear_missing_kite_selections(bool broadcast, int except_fd);
+void tkbc_server_broadcast_kite_array_order(void);
+void tkbc_server_send_kite_array_order_to_client(Client *client);
 
 Kite_State *tkbc_check_for_orphan_kite_states(bool *orphan);
 bool tkbc_remove_fd_unorderd(int fd);

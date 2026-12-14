@@ -302,6 +302,35 @@ void tkbc_server_broadcast_kite_selection(size_t kite_id, int64_t source_kite_id
 }
 
 /**
+ * @brief Broadcasts the server's authoritative kite array order (including
+ * the per-kite start-position selections) to every client.
+ *
+ * The message is rebuilt from the server array after an incoming order was
+ * applied, so kites the sending client did not know (joined or got removed
+ * in the meantime) are normalized into the broadcast instead of echoing the
+ * client's payload back verbatim. Receiving clients apply but never
+ * re-send it, so this cannot loop.
+ */
+void tkbc_server_broadcast_kite_array_order(void) {
+    tkbc_message_write_kite_array_order(&t_message, space_get_tspace(), &env->kite_array);
+    tkbc_write_to_all_send_msg_buffers(t_message);
+    tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+}
+
+/**
+ * @brief Sends the server's authoritative kite array order to one client.
+ * Used for a joining client right after the CLIENTKITES snapshot, whose
+ * kite values carry no start-position selection.
+ *
+ * @param client The client that should receive the order.
+ */
+void tkbc_server_send_kite_array_order_to_client(Client *client) {
+    tkbc_message_write_kite_array_order(&t_message, space_get_tspace(), &env->kite_array);
+    tkbc_write_to_send_msg_buffer(client, t_message);
+    tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+}
+
+/**
  * @brief Removes every selection of one client, optionally informing the other
  * clients about each deselection.
  *
@@ -1333,7 +1362,7 @@ bool tkbc_received_message_handler(Client *client) {
             goto err;
         }
 
-        static_assert(MESSAGE_COUNT == 31, "NEW MESSAGE_COUNT WAS INTRODUCED");
+        static_assert(MESSAGE_COUNT == 32, "NEW MESSAGE_COUNT WAS INTRODUCED");
         switch (kind) {
         case MESSAGE_HELLO: {
             if (!tkbc_messages_hello_verification(&reader, "Hello server from client!" PROTOCOL_VERSION)) {
@@ -1402,6 +1431,9 @@ bool tkbc_received_message_handler(Client *client) {
             }
             tkbc_message_kiteadd_write_to_all_send_msg_buffers(client->kite_id);
             tkbc_message_clientkites_write_to_send_msg_buffer(client, true);
+            // The kite values above carry no start-position selection, so
+            // tell the joining client the authoritative order/selection too.
+            tkbc_server_send_kite_array_order_to_client(client);
 
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "HELLO\n");
         } break;
@@ -1572,6 +1604,17 @@ bool tkbc_received_message_handler(Client *client) {
                 }
             }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "ADMIN: KITE_DELETION\n");
+        } break;
+        case MESSAGE_KITE_ARRAY_ORDER: {
+            if (!tkbc_message_read_and_apply_kite_array_order(&reader, &env->kite_array)) {
+                goto err;
+            }
+            // The server array is authoritative from here on: broadcast its
+            // order (not the client's payload) so every client converges on
+            // the same order and the same start-position selections.
+            tkbc_server_broadcast_kite_array_order();
+
+            tkbc_fprintf(stderr, "MESSAGEHANDLER", "KITE_ARRAY_ORDER\n");
         } break;
         case MESSAGE_KITES_POSITIONS_RESET: {
             // All parsing is already done above.

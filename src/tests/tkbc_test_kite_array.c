@@ -598,6 +598,183 @@ Test script_delete_clears_ghosts_of_running_script(void) {
     return test;
 }
 
+Test kite_array_move_up_and_down(void) {
+    Test test = cassert_init_test("tkbc_kite_array_move(moves up and down)");
+
+    Kite_States kite_array = {0};
+    bool is_script_kites[] = {false, false, false, false};
+    kite_array_setup(&kite_array, is_script_kites, 4);
+
+    // New kites start out respected by the ENTER start position.
+    cassert_bool_eq(kite_array.elements[0].is_start_position_selected, true);
+
+    // Move the first kite down two slots; the others shift up untouched.
+    cassert_bool_eq(tkbc_kite_array_move(&kite_array, 0, 2), true);
+    size_t expected_after_down[] = {2, 3, 1, 4};
+    cassert_bool_eq(kite_array_holds_ids(kite_array, expected_after_down, 4), true);
+
+    // Move the last kite to the very front.
+    cassert_bool_eq(tkbc_kite_array_move(&kite_array, 3, 0), true);
+    size_t expected_after_up[] = {4, 2, 3, 1};
+    cassert_bool_eq(kite_array_holds_ids(kite_array, expected_after_up, 4), true);
+
+    tkbc_destroy_kite_array(&kite_array);
+    return test;
+}
+
+Test kite_array_move_rejects_invalid_indices(void) {
+    Test test = cassert_init_test("tkbc_kite_array_move(invalid indices and null)");
+
+    Kite_States kite_array = {0};
+    bool is_script_kites[] = {false, false};
+    kite_array_setup(&kite_array, is_script_kites, 2);
+
+    // Moving onto itself is a successful no-op.
+    cassert_bool_eq(tkbc_kite_array_move(&kite_array, 1, 1), true);
+    // Out of range indices and a NULL array change nothing.
+    cassert_bool_eq(tkbc_kite_array_move(&kite_array, 0, 2), false);
+    cassert_bool_eq(tkbc_kite_array_move(&kite_array, 2, 0), false);
+    cassert_bool_eq(tkbc_kite_array_move(NULL, 0, 0), false);
+
+    size_t expected_ids[] = {1, 2};
+    cassert_bool_eq(kite_array_holds_ids(kite_array, expected_ids, 2), true);
+
+    tkbc_destroy_kite_array(&kite_array);
+    return test;
+}
+
+Test kite_array_apply_order_reorders_and_sets_flags(void) {
+    Test test = cassert_init_test("tkbc_kite_array_apply_order(partial, unknown and duplicate ids)");
+
+    Kite_States kite_array = {0};
+    bool is_script_kites[] = {false, false, false, false};
+    kite_array_setup(&kite_array, is_script_kites, 4);
+    kite_array.elements[1].is_start_position_selected = false;  // kite 2
+    kite_array.elements[3].is_start_position_selected = false;  // kite 4
+
+    // Only kites 3 and 1 are named (99 is unknown, the second 3 a duplicate):
+    // they come first in the given order with the given flags, the unnamed
+    // kites 2 and 4 follow in their old relative order with their old flags.
+    size_t kite_ids[] = {3, 99, 1, 3};
+    bool selected[] = {false, true, true, true};
+    tkbc_kite_array_apply_order(&kite_array, kite_ids, selected, 4);
+
+    size_t expected_ids[] = {3, 1, 2, 4};
+    cassert_bool_eq(kite_array_holds_ids(kite_array, expected_ids, 4), true);
+    cassert_bool_eq(kite_array.elements[0].is_start_position_selected, false);  // kite 3
+    cassert_bool_eq(kite_array.elements[1].is_start_position_selected, true);   // kite 1
+    cassert_bool_eq(kite_array.elements[2].is_start_position_selected, false);  // kite 2, untouched
+    cassert_bool_eq(kite_array.elements[3].is_start_position_selected, false);  // kite 4, untouched
+
+    tkbc_destroy_kite_array(&kite_array);
+    return test;
+}
+
+Test kite_array_apply_order_handles_empty_input(void) {
+    Test test = cassert_init_test("tkbc_kite_array_apply_order(empty and null)");
+
+    Kite_States kite_array = {0};
+    bool is_script_kites[] = {false, false, false};
+    kite_array_setup(&kite_array, is_script_kites, 3);
+    kite_array.elements[0].is_start_position_selected = false;
+
+    size_t kite_ids[] = {3, 2, 1};
+    bool selected[] = {true, true, true};
+    tkbc_kite_array_apply_order(&kite_array, kite_ids, selected, 0);
+    tkbc_kite_array_apply_order(&kite_array, NULL, NULL, 3);
+    tkbc_kite_array_apply_order(NULL, kite_ids, selected, 3);
+
+    size_t expected_ids[] = {1, 2, 3};
+    cassert_bool_eq(kite_array_holds_ids(kite_array, expected_ids, 3), true);
+    cassert_bool_eq(kite_array.elements[0].is_start_position_selected, false);
+
+    tkbc_destroy_kite_array(&kite_array);
+    return test;
+}
+
+Test kite_array_start_position_respects_checkbox(void) {
+    Test test = cassert_init_test("tkbc_kite_array_start_position(only checked kites are placed)");
+
+    Env test_env = {0};
+    test_env.vanilla_kite = malloc(sizeof(*test_env.vanilla_kite));
+    tkbc_set_kite_defaults(test_env.vanilla_kite, true);
+
+    Kite_States kite_array = {0};
+    bool is_script_kites[] = {false, false, false};
+    kite_array_setup(&kite_array, is_script_kites, 3);
+    for (size_t i = 0; i < kite_array.count; ++i) {
+        kite_array.elements[i].is_active = true;
+    }
+    // Kite 2 is unchecked: ENTER must leave it completely untouched and must
+    // not reserve a slot for it in the row.
+    kite_array.elements[1].is_start_position_selected = false;
+    kite_array.elements[0].kite->center.x = 111.0f;
+    kite_array.elements[1].kite->center.x = 999.0f;
+    kite_array.elements[1].kite->center.y = 888.0f;
+    kite_array.elements[1].kite->angle = 77.0f;
+    kite_array.elements[2].kite->center.x = 222.0f;
+
+    cassert_size_t_eq(tkbc_get_start_position_kite_count(&kite_array), (size_t) 2);
+
+    tkbc_kite_array_start_position(&test_env, &kite_array, 1920, 1080, false);
+
+    // The unchecked kite kept its sentinel transform.
+    cassert_float_eq(kite_array.elements[1].kite->center.x, 999.0f);
+    cassert_float_eq(kite_array.elements[1].kite->center.y, 888.0f);
+    cassert_float_eq(kite_array.elements[1].kite->angle, 77.0f);
+
+    // The checked kites were placed into two adjacent slots of the same row:
+    // kite 3 follows kite 1 at the usual two-kite-width step.
+    cassert_float_eq(kite_array.elements[0].kite->center.y, kite_array.elements[2].kite->center.y);
+    cassert_bool_eq(kite_array.elements[2].kite->center.x < kite_array.elements[0].kite->center.x, true);
+    cassert_float_eq(kite_array.elements[0].kite->center.x - kite_array.elements[2].kite->center.x,
+                     2 * test_env.vanilla_kite->width);
+    cassert_bool_eq(kite_array.elements[0].kite->center.x == 111.0f, false);
+    cassert_bool_eq(kite_array.elements[2].kite->center.x == 222.0f, false);
+
+    tkbc_destroy_kite_array(&kite_array);
+    free(test_env.vanilla_kite);
+    return test;
+}
+
+Test kite_array_order_message_roundtrip(void) {
+    Test test = cassert_init_test("kite array order message(write/read roundtrip)");
+
+    bool is_script_kites[] = {false, false, false};
+
+    Kite_States source = {0};
+    kite_array_setup(&source, is_script_kites, 3);
+    size_t source_order[] = {3, 1, 2};
+    bool source_selected[] = {true, false, true};
+    tkbc_kite_array_apply_order(&source, source_order, source_selected, 3);
+
+    Kite_States target = {0};
+    kite_array_setup(&target, is_script_kites, 3);
+
+    Space space = {0};
+    space_init_capacity(&space, 256);
+    Message message = {0};
+    tkbc_message_write_kite_array_order(&message, &space, &source);
+    cassert_bool_eq(tkbc_is_message_complete(&message, 0), true);
+
+    Message reader = tkbc_message_reader(&message, 0);
+    // The dispatch reads the kind byte first; the payload follows it.
+    uint8_t kind = 0;
+    cassert_bool_eq(tkbc_message_read_u8(&reader, &kind), true);
+    cassert_int_eq(kind, MESSAGE_KITE_ARRAY_ORDER);
+    cassert_bool_eq(tkbc_message_read_and_apply_kite_array_order(&reader, &target), true);
+
+    cassert_bool_eq(kite_array_holds_ids(target, source_order, 3), true);
+    cassert_bool_eq(target.elements[0].is_start_position_selected, true);
+    cassert_bool_eq(target.elements[1].is_start_position_selected, false);
+    cassert_bool_eq(target.elements[2].is_start_position_selected, true);
+
+    space_free_space(&space);
+    tkbc_destroy_kite_array(&source);
+    tkbc_destroy_kite_array(&target);
+    return test;
+}
+
 /**
  * @brief Run all kite array unit tests.
  *
@@ -624,4 +801,10 @@ void tkbc_test_kite_array(Tests *tests) {
     cassert_dap(tests, ghost_remote_edit_ignored_after_script_change());
     cassert_dap(tests, ghost_remote_edit_ignored_after_server_script_change());
     cassert_dap(tests, script_delete_clears_ghosts_of_running_script());
+    cassert_dap(tests, kite_array_move_up_and_down());
+    cassert_dap(tests, kite_array_move_rejects_invalid_indices());
+    cassert_dap(tests, kite_array_apply_order_reorders_and_sets_flags());
+    cassert_dap(tests, kite_array_apply_order_handles_empty_input());
+    cassert_dap(tests, kite_array_start_position_respects_checkbox());
+    cassert_dap(tests, kite_array_order_message_roundtrip());
 }

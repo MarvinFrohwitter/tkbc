@@ -55,6 +55,10 @@ typedef enum {
     MESSAGE_MUSIC_SYNC_STATE,   // Server -> client: authoritative reply to a sync request.
     MESSAGE_MUSIC_DELETE,       // Client -> server: remove the addressed track. Server -> clients: remove it.
 
+    MESSAGE_KITE_ARRAY_ORDER,  // Client -> server: the client's kite array order together with the
+                               // per-kite start-position selection. Server -> all: the authoritative
+                               // order after applying it (also sent to a joining client).
+
     MESSAGE_COUNT,
 } Message_Kind;  // Messages that are supported in the current PROTOCOL_VERSION.
 
@@ -460,6 +464,24 @@ typedef enum {
  *
  *****
  * MESSAGE_MUSIC_DELETE -> uuid track_id
+ *****
+ */
+
+/**
+ *
+ * MESSAGE_KITE_ARRAY_ORDER: The order of the kites in the internal kite
+ * array plus, per kite, whether tkbc_kite_array_start_position() (ENTER)
+ * respects it. A client sends its full local order after the user reordered
+ * the array or toggled a start-position checkbox in the kite order popup.
+ * The server applies the order to its own array and broadcasts its
+ * authoritative order to every client, so all sides space their start
+ * positions over exactly the same kites in exactly the same order. The
+ * server also sends it to a joining client right after MESSAGE_CLIENTKITES
+ * so the newcomer learns the current selections.
+ *
+ *****
+ * MESSAGE_KITE_ARRAY_ORDER -> uint64 count
+ *                          -> [ uint64 kite_id -> bool is_start_position_selected ] ^ * count
  *****
  */
 #endif  // TKBC_INTERFACE_H

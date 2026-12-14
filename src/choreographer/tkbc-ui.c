@@ -255,6 +255,13 @@ void tkbc_draw_ui(Env *env) {
         return;
     }
 
+    if (env->kite_order_popup.active) {
+        // The kite order popup is modal too: it is the only UI drawn (and
+        // the only one receiving input) until it closes.
+        tkbc_ui_kite_order_popup(env);
+        return;
+    }
+
     // Refresh the hover timeout once per frame, before any bottom bar is drawn,
     // so the timeline, music bar, transport buttons and bracket all share the
     // same visibility state.
@@ -315,6 +322,10 @@ void tkbc_draw_ui(Env *env) {
     if (!env->keymaps_interaction && !env->script_menu_interaction) {
         tkbc_display_kite_information(env);
     }
+
+    // ALT + right click on a kite opens the kite order popup; drawn last so
+    // it is on top of every other UI element in the frame it opens.
+    tkbc_ui_kite_order_popup(env);
 }
 
 void tkbc_remove_kite_by_click_ui(Env *env) {
@@ -335,6 +346,355 @@ void tkbc_remove_kite_by_click_ui(Env *env) {
             return;
         }
     }
+}
+
+/**
+ * @brief Closes the kite order popup and drops every in-progress drag state.
+ *
+ * @param popup The kite order popup to close.
+ */
+static void tkbc_kite_order_popup_close(Kite_Order_Popup *popup) {
+    popup->active = false;
+    popup->drag_index = -1;
+    popup->drag_active = false;
+    popup->drag_target_index = -1;
+    popup->drag_insert_before = false;
+    popup->drag_scroll_time = 0.0f;
+    popup->scrollbar.interaction = false;
+}
+
+/**
+ * @brief Checks whether ALT + right click just hit a kite. Alt is otherwise
+ * reserved for camera control, so this never fights the mouse/flight input,
+ * and no other modal UI may be open at the same time.
+ *
+ * @param env The global state of the application.
+ * @param kite_index Receives the index of the clicked kite in env->kite_array.
+ * @return True if a kite was clicked, otherwise false.
+ */
+static bool tkbc_kite_order_popup_find_clicked_kite(Env *env, size_t *kite_index) {
+    if (!tkbc_alt_is_down() || !IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+        return false;
+    }
+    if (env->live_editor.active || env->script_menu_interaction || env->keymaps_interaction ||
+        tkbc_any_colorizer_active(env)) {
+        return false;
+    }
+
+    // Kites are drawn in array order, so the last hit in the array is the
+    // topmost (visible) kite under the mouse.
+    Vector2 mouse = tkbc_scene_mouse_position(&env->camera);
+    for (ssize_t i = (ssize_t) env->kite_array.count - 1; i >= 0; --i) {
+        Kite_State *state = &env->kite_array.elements[i];
+        if (state->kite && tkbc_check_collision_point_kite(mouse, state->kite)) {
+            *kite_index = (size_t) i;
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * @brief Returns the kite row under the mouse, or -1 when the pointer is
+ * outside the visible part of the kite list.
+ */
+static ssize_t tkbc_kite_order_popup_hovered_row(Rectangle list, float row_height, size_t top, size_t count,
+                                                 size_t screen_items, Vector2 mouse) {
+    if (!CheckCollisionPointRec(mouse, list) || row_height <= 0.0f) {
+        return -1;
+    }
+    size_t visible_row = (size_t) ((mouse.y - list.y) / row_height);
+    if (visible_row >= screen_items) {
+        return -1;
+    }
+    size_t index = top + visible_row;
+    return index < count ? (ssize_t) index : -1;
+}
+
+/**
+ * @brief Advances an in-progress kite row drag (left mouse button, like the
+ * row handling around it), applying the reorder of the real kite array when
+ * the button is released over a valid target row.
+ */
+static void tkbc_kite_order_popup_update_drag(Env *env, Rectangle list, float row_height, size_t screen_items,
+                                              Vector2 mouse) {
+    Kite_Order_Popup *popup = &env->kite_order_popup;
+    if (popup->drag_index < 0) {
+        return;
+    }
+    if (popup->drag_index >= (ssize_t) env->kite_array.count) {
+        popup->drag_index = -1;
+        popup->drag_active = false;
+        popup->drag_target_index = -1;
+        return;
+    }
+
+    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+        if (!popup->drag_active) {
+            Vector2 delta = {mouse.x - popup->drag_start.x, mouse.y - popup->drag_start.y};
+            const float drag_threshold = row_height * 0.2f;
+            if (sqrtf(delta.x * delta.x + delta.y * delta.y) < drag_threshold) {
+                return;
+            }
+            popup->drag_active = true;
+        }
+
+        const size_t count = env->kite_array.count;
+        // Dragging against a list edge keeps scrolling so rows outside the
+        // visible part stay reachable as drop targets.
+        if (CheckCollisionPointRec(mouse, list) && count > screen_items) {
+            popup->drag_scroll_time += tkbc_get_frame_time();
+            if (popup->drag_scroll_time >= 0.08f) {
+                popup->drag_scroll_time = 0.0f;
+                if (mouse.y < list.y + row_height && popup->top > 0) {
+                    popup->top -= 1;
+                } else if (mouse.y > list.y + list.height - row_height && popup->top + screen_items < count) {
+                    popup->top += 1;
+                }
+            }
+        } else {
+            popup->drag_scroll_time = 0.0f;
+        }
+
+        ssize_t hovered = tkbc_kite_order_popup_hovered_row(list, row_height, popup->top, count, screen_items, mouse);
+        if (hovered < 0) {
+            popup->drag_target_index = -1;
+            return;
+        }
+        size_t visible_row = (size_t) hovered - popup->top;
+        float row_top = list.y + visible_row * row_height;
+        popup->drag_target_index = hovered;
+        popup->drag_insert_before = (mouse.y - row_top) < (row_height - 4.0f) * 0.5f;
+        return;
+    }
+
+    if (IsMouseButtonUp(MOUSE_BUTTON_LEFT)) {
+        if (popup->drag_active && popup->drag_target_index >= 0 && popup->drag_target_index != popup->drag_index) {
+            size_t from = (size_t) popup->drag_index;
+            size_t insert = (size_t) popup->drag_target_index + (popup->drag_insert_before ? 0 : 1);
+            // The insert index counts in the array before the move; dropping
+            // right after itself collapses back to the dragged kite's index.
+            size_t to = insert > from ? insert - 1 : insert;
+            if (to != from && tkbc_kite_array_move(&env->kite_array, from, to)) {
+                env->kite_array_order_pending = true;
+            }
+        }
+        popup->drag_index = -1;
+        popup->drag_active = false;
+        popup->drag_target_index = -1;
+        popup->drag_insert_before = false;
+        popup->drag_scroll_time = 0.0f;
+    }
+}
+
+/**
+ * @brief Draws and handles the kite order popup. ALT + right click on a kite
+ * opens it at the mouse; it lists every kite of the internal kite array in
+ * array order. Rows can be dragged (left mouse button) to reorder the
+ * array, each row's checkbox toggles whether the kite is respected by
+ * tkbc_kite_array_start_position() when ENTER is pressed, and the list
+ * scrolls with the mouse wheel and its scrollbar. ESC, the close button or
+ * a click outside closes it. Every change is applied to the local array
+ * immediately (see env->kite_array_order_pending for the online sync).
+ *
+ * @param env The global state of the application.
+ * @return True while the popup is active (modal), otherwise false.
+ */
+bool tkbc_ui_kite_order_popup(Env *env) {
+    bool ok = true;
+    Kite_Order_Popup *popup = &env->kite_order_popup;
+    const float padding = 12.0f;
+    const float row_height = 36.0f;
+    const float header_height = 36.0f;
+    const float footer_height = 38.0f;
+    const float panel_roundness = 0.5f;
+    const float panel_corner_segments = 10.0f;
+    Vector2 mouse = GetMousePosition();
+
+    size_t clicked_index = 0;
+    bool just_opened = false;
+    if (!popup->active) {
+        if (!tkbc_kite_order_popup_find_clicked_kite(env, &clicked_index)) {
+            return false;
+        }
+        popup->active = true;
+        just_opened = true;
+        popup->anchor_kite_id = env->kite_array.elements[clicked_index].kite_id;
+        popup->base.x = mouse.x;
+        popup->base.y = mouse.y;
+        popup->top = 0;
+        popup->drag_index = -1;
+        popup->drag_active = false;
+        popup->drag_target_index = -1;
+        popup->drag_insert_before = false;
+        popup->drag_scroll_time = 0.0f;
+        popup->scrollbar.interaction = false;
+    }
+
+    const size_t count = env->kite_array.count;
+    const float width = fminf(400.0f, fmaxf((float) env->window_width - 2 * padding, 0.0f));
+    const float max_height =
+        fmaxf((float) env->window_height - 2 * padding, header_height + footer_height + row_height);
+    size_t max_rows = (size_t) ((max_height - header_height - footer_height) / row_height);
+    if (max_rows == 0) {
+        max_rows = 1;
+    }
+    size_t screen_items = count < max_rows ? count : max_rows;
+    if (screen_items == 0) {
+        screen_items = 1;  // All kites vanished while open; keep a visible empty list.
+    }
+    if (just_opened && clicked_index >= screen_items) {
+        popup->top = clicked_index - screen_items + 1;
+    }
+
+    popup->base.width = width;
+    popup->base.height = header_height + screen_items * row_height + footer_height;
+    float max_x = (float) env->window_width - width - padding;
+    if (max_x < padding) {
+        max_x = padding;
+    }
+    float max_y = (float) env->window_height - popup->base.height - padding;
+    if (max_y < padding) {
+        max_y = padding;
+    }
+    popup->base.x = tkbc_clamp(popup->base.x, padding, max_x);
+    popup->base.y = tkbc_clamp(popup->base.y, padding, max_y);
+    Rectangle base = popup->base;
+    tkbc_BeginScissorMode(base);
+
+    const float close_radius = header_height * 0.3f;
+    Vector2 close_center = {base.x + base.width - padding - close_radius, base.y + header_height / 2};
+    bool close_hovered = CheckCollisionPointCircle(mouse, close_center, close_radius);
+
+    if (IsKeyPressed(KEY_ESCAPE)) {
+        tkbc_kite_order_popup_close(popup);
+        check_return(false);
+    }
+    if (close_hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        tkbc_kite_order_popup_close(popup);
+        check_return(false);
+    }
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !CheckCollisionPointRec(mouse, base)) {
+        tkbc_kite_order_popup_close(popup);
+        check_return(false);
+    }
+
+    DrawRectangle(0, 0, (float) env->window_width, (float) env->window_height, Fade(BLACK, 0.35f));
+    DrawRectangleRounded(base, 0.05f, panel_corner_segments, TKBC_UI_BLACK_ALPHA);
+    DrawRectangleRoundedLinesEx(base, 0.05f, panel_corner_segments, 2, TKBC_UI_WHITE);
+
+    DrawTextEx(env->font, "KITE ORDER", (Vector2){base.x + padding, base.y + (header_height - 22.0f) / 2}, 22, 2,
+               TKBC_UI_WHITE);
+    tkbc_draw_circle_with_x(close_center, close_radius, close_hovered ? TKBC_UI_PURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
+
+    Rectangle list_base = {
+        base.x + padding,
+        base.y + header_height,
+        fmaxf(base.width - 2 * padding, 0.0f),
+        screen_items * row_height,
+    };
+    tkbc_scrollbar(&popup->scrollbar, list_base, row_height, count, screen_items, &popup->top);
+    Rectangle list_content = {
+        list_base.x,
+        list_base.y,
+        fmaxf(list_base.width - popup->scrollbar.base.width - padding, 0.0f),
+        list_base.height,
+    };
+    tkbc_kite_order_popup_update_drag(env, list_content, row_height, screen_items, mouse);
+
+    tkbc_BeginScissorMode(list_content);
+    if (count == 0) {
+        DrawTextEx(env->font, "No kites", (Vector2){list_content.x + padding, list_content.y + padding}, 18, 2,
+                   TKBC_UI_WHITE);
+    }
+    for (size_t i = popup->top; i < count && i < popup->top + screen_items; ++i) {
+        Kite_State *state = &env->kite_array.elements[i];
+        Rectangle row = {
+            list_content.x,
+            list_content.y + (i - popup->top) * row_height,
+            list_content.width,
+            row_height - 4.0f,
+        };
+        bool drag_source = popup->drag_active && popup->drag_index == (ssize_t) i;
+        bool drop_target = popup->drag_active && popup->drag_target_index == (ssize_t) i;
+        bool row_hovered = CheckCollisionPointRec(mouse, row);
+        bool anchored = state->kite_id == popup->anchor_kite_id;
+
+        if (drop_target && !popup->drag_insert_before) {
+            DrawRectangleRounded(row, panel_roundness, panel_corner_segments, TKBC_UI_TEAL_ALPHA);
+        } else if (drag_source || row_hovered) {
+            DrawRectangleRounded(row, panel_roundness, panel_corner_segments, TKBC_UI_DARKPURPLE_ALPHA);
+        } else {
+            DrawRectangleRounded(row, panel_roundness, panel_corner_segments, TKBC_UI_GRAY_ALPHA);
+        }
+        if (anchored && !drag_source) {
+            DrawRectangleRoundedLinesEx(row, panel_roundness, panel_corner_segments, 2, TKBC_UI_TEAL);
+        }
+        if (drop_target) {
+            float line_y = popup->drag_insert_before ? row.y : row.y + row.height;
+            DrawLineEx((Vector2){row.x, line_y}, (Vector2){row.x + row.width, line_y}, 3, TKBC_UI_PURPLE);
+        }
+        if (drag_source) {
+            DrawRectangleRoundedLinesEx(row, panel_roundness, panel_corner_segments, 2, TKBC_UI_WHITE);
+        }
+
+        float check_radius = row.height * 0.35f;
+        Vector2 check_center = {row.x + padding + check_radius, row.y + row.height / 2};
+        bool check_hovered = CheckCollisionPointCircle(mouse, check_center, check_radius);
+        tkbc_draw_circle_with_check_box(check_center, check_radius, state->is_start_position_selected, TKBC_UI_WHITE);
+        // The checkbox takes precedence over starting a drag on this row.
+        if (check_hovered && !popup->drag_active && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            state->is_start_position_selected = !state->is_start_position_selected;
+            env->kite_array_order_pending = true;
+        }
+        if (!popup->drag_active && row_hovered && !check_hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            popup->drag_index = (ssize_t) i;
+            popup->drag_active = false;
+            popup->drag_target_index = -1;
+            popup->drag_insert_before = false;
+            popup->drag_start = mouse;
+            popup->drag_scroll_time = 0.0f;
+        }
+
+        char label[96];
+        snprintf(label, sizeof(label), "%zu. Kite %zu%s%s", i + 1, state->kite_id,
+                 state->is_script_kite ? " (script)" : "", state->is_active ? "" : " (inactive)");
+
+        Vector2 swatch_center = {row.x + row.width - padding - 8.0f, row.y + row.height / 2};
+        Rectangle label_box = {
+            check_center.x + check_radius + padding,
+            row.y,
+            fmaxf(swatch_center.x - 8.0f - (check_center.x + check_radius + padding), 0.0f),
+            row.height,
+        };
+        int label_font_size = 18;
+        Vector2 label_size = tkbc_reduce_str_to_fit_box(env->font, label, &label_font_size, 2, label_box);
+        tkbc_BeginScissorMode(label_box);
+        DrawTextEx(env->font, label, (Vector2){label_box.x, row.y + row.height / 2 - label_size.y / 2}, label_font_size,
+                   2, state->is_active ? TKBC_UI_BLACK : TKBC_UI_LIGHTGRAY);
+        EndScissorMode();
+
+        Color swatch = (state->kite && state->kite->body_color.a > 0) ? state->kite->body_color : BLANK;
+        DrawCircleV(swatch_center, 8.0f, swatch);
+        DrawCircleLines((int) swatch_center.x, (int) swatch_center.y, 8.0f, TKBC_UI_BLACK);
+    }
+    EndScissorMode();
+
+    const char *hint = "Drag to reorder - checkbox: ENTER start position";
+    Rectangle hint_box = {
+        base.x + padding,
+        base.y + base.height - footer_height + 2.0f,
+        fmaxf(base.width - 2 * padding, 0.0f),
+        footer_height - 4.0f,
+    };
+    int hint_font_size = 16;
+    Vector2 hint_size = tkbc_reduce_str_to_fit_box(env->font, hint, &hint_font_size, 1, hint_box);
+    DrawTextEx(env->font, hint, (Vector2){hint_box.x, hint_box.y + hint_box.height / 2 - hint_size.y / 2},
+               hint_font_size, 1, TKBC_UI_LIGHTGRAY);
+
+check:
+    EndScissorMode();
+    return ok;
 }
 
 /**
@@ -3716,8 +4076,7 @@ static float tkbc_ui_music_volume_from_mouse(Rectangle slider) {
 static void tkbc_ui_draw_volume_icon(Vector2 center, float size, Color color) {
     Rectangle body = {center.x - size * 0.5f, center.y - size * 0.22f, size * 0.24f, size * 0.44f};
     DrawRectangleRec(body, color);
-    DrawTriangle((Vector2){body.x + body.width, center.y - size * 0.42f},
-                 (Vector2){center.x + size * 0.12f, center.y},
+    DrawTriangle((Vector2){body.x + body.width, center.y - size * 0.42f}, (Vector2){center.x + size * 0.12f, center.y},
                  (Vector2){body.x + body.width, center.y + size * 0.42f}, color);
     float wave = fmaxf(1.0f, size * 0.08f);
     DrawLineEx((Vector2){center.x + size * 0.24f, center.y - size * 0.14f},
@@ -3744,8 +4103,7 @@ static void tkbc_ui_draw_music_volume(Music_Track *track, Rectangle bar) {
     DrawRectangleRec(filled, color);
 
     float knob_radius = fmaxf(3.0f, slider.height * 0.9f);
-    Vector2 knob = {slider.x + tkbc_clamp(track->volume, 0.0f, 1.0f) * slider.width,
-                    slider.y + slider.height * 0.5f};
+    Vector2 knob = {slider.x + tkbc_clamp(track->volume, 0.0f, 1.0f) * slider.width, slider.y + slider.height * 0.5f};
     DrawCircleV(knob, knob_radius, active ? TKBC_UI_PURPLE : TKBC_UI_TEAL);
 }
 
@@ -4099,14 +4457,13 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
         any_hover = any_hover || tkbc_ui_transport_bracket_hit(bracket, mouse_pos);
     }
     if (music_visible) {
-        Rectangle audio_bracket =
-            tkbc_ui_transport_bracket_rect_columns(top_music_center, bottom_music_center, any_music_radius,
-                                                   TKBC_UI_BRACKET_INNER_COLUMN);
+        Rectangle audio_bracket = tkbc_ui_transport_bracket_rect_columns(
+            top_music_center, bottom_music_center, any_music_radius, TKBC_UI_BRACKET_INNER_COLUMN);
         any_hover = any_hover || tkbc_ui_transport_bracket_hit(audio_bracket, mouse_pos);
     }
     if (script_visible) {
         Rectangle script_bracket = tkbc_ui_transport_bracket_rect_columns(script_center, script_center, script_radius,
-                                                                           TKBC_UI_BRACKET_INNER_COLUMN);
+                                                                          TKBC_UI_BRACKET_INNER_COLUMN);
         any_hover = any_hover || tkbc_ui_transport_bracket_hit(script_bracket, mouse_pos);
     }
 
