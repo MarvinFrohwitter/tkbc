@@ -997,7 +997,7 @@ void tkbc_set_kite_defaults(Kite *kite, bool is_generated) {
 
     float width = 20.0f;
     float height = 0.0f;
-    float scale = 3.7f;
+    float scale = 3.0f;
     float angle = 0;
 
     Vector2 center;
