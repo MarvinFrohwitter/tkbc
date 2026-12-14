@@ -1096,10 +1096,74 @@ void tkbc_kite_update_angle(Kite *kite, float center_deg_rotation) {
 }
 
 /**
+ * @brief Returns the distance from the kite's center (the top-center of its
+ * texture) down to the bottom-center of the texture for a dual line kite.
+ * This is the drawn texture height, i.e. the same height the texture drawing
+ * used to be offset by. Falls back to kite->height when the texture asset
+ * cannot be resolved. Returns 0 for non dual line kites.
+ *
+ * @param kite The kite to get the pivot height for.
+ * @return The pivot height in world units, 0 for non dual line kites.
+ */
+float tkbc_dual_line_pivot_height(const Kite *kite) {
+    if (!kite->is_dual_line) {
+        return 0.0f;
+    }
+
+    if (!tkbc_uuid_is_nil(kite->texture_id)) {
+        Asset *asset = tkbc_find_asset_from_id(kite->texture_id);
+        if (asset != NULL && asset->type == ASSETS_KITE_DESIGN && asset->as.kite_image.normal.width > 0) {
+            return kite->width * (float) asset->as.kite_image.normal.height /
+                   (float) asset->as.kite_image.normal.width;
+        }
+    }
+
+    return kite->height;
+}
+
+/**
+ * @brief Returns the offset from the top-center of a kite to a point height
+ * units below it, following the kite's downward direction at the given angle.
+ *
+ * @param angle_deg The kite angle in degrees.
+ * @param height The distance from the top-center in world units.
+ * @return The offset vector from the top-center to the point below it.
+ */
+static Vector2 tkbc_dual_line_down_offset(float angle_deg, float height) {
+    const float phi = (PI * angle_deg / 180);
+    return (Vector2){height * sinf(phi), height * cosf(phi)};
+}
+
+/**
+ * @brief Returns the bottom-center of a dual line kite's texture, i.e. the
+ * point its tip and center rotations pivot around. For non dual line kites
+ * this is the kite's center itself.
+ *
+ * @param kite The kite to get the bottom-center for.
+ * @return The bottom-center of the kite in world coordinates.
+ */
+Vector2 tkbc_dual_line_bottom_center(const Kite *kite) {
+    float height = tkbc_dual_line_pivot_height(kite);
+    if (height == 0.0f) {
+        return kite->center;
+    }
+
+    Vector2 down = tkbc_dual_line_down_offset(kite->angle, height);
+    return (Vector2){kite->center.x + down.x, kite->center.y + down.y};
+}
+
+/**
  * @brief The function computes all the internal points for the kite and its
  * new position as well as the angle. This can be used in terms of positioning
  * the kite and rotating it or just for updating the (internal) geometric
  * values that are responsible for the kite shape.
+ *
+ * With an explicit position the kite is placed so that its center (the
+ * top-center of the texture) is exactly at that position. With a NULL
+ * position the kite only rotates: a non dual line kite rotates around its
+ * center, while a dual line kite rotates around the bottom-center of its
+ * texture, keeping that bottom point fixed and moving kite->center itself
+ * accordingly. kite->center always stays the top-center either way.
  *
  * @param kite The kite that is going to be modified.
  * @param position The new position for the kite at the center of the leading
@@ -1113,8 +1177,19 @@ void tkbc_center_rotation(Kite *kite, const Vector2 *position, float center_deg_
         pos.x = position->x;
         pos.y = position->y;
     } else {
-        pos.x = kite->center.x;
-        pos.y = kite->center.y;
+        float dual_height = tkbc_dual_line_pivot_height(kite);
+        if (dual_height != 0.0f) {
+            // Rotate around the bottom-center: keep the old bottom point
+            // fixed and shift the top-center by the change of the downward
+            // offset between the old and the new angle.
+            Vector2 old_down = tkbc_dual_line_down_offset(kite->angle, dual_height);
+            Vector2 new_down = tkbc_dual_line_down_offset(center_deg_rotation, dual_height);
+            pos.x = kite->center.x + old_down.x - new_down.x;
+            pos.y = kite->center.y + old_down.y - new_down.y;
+        } else {
+            pos.x = kite->center.x;
+            pos.y = kite->center.y;
+        }
     }
 
     kite->center.x = pos.x;
@@ -1165,6 +1240,11 @@ void tkbc_center_rotation(Kite *kite, const Vector2 *position, float center_deg_
  * @brief The function computes the new position of the kite and its
  * corresponding structure values with a tip rotation.
  *
+ * A non dual line kite turns around its top tip. A dual line kite turns
+ * around the bottom tip of its texture instead (the top tip shifted down by
+ * the pivot height), keeping that bottom tip fixed in the world while
+ * kite->center stays the top-center of the texture.
+ *
  * @param kite The kite that is going to be modified.
  * @param position The new position for the kite at the center of the leading
  * edge or NULL for internal center position of the kite structure.
@@ -1182,26 +1262,37 @@ void tkbc_tip_rotation(Kite *kite, const Vector2 *position, float tip_deg_rotati
     length = floorf(length);
     const float phi = (PI * (tip_deg_rotation) / 180);
 
+    // For a dual line kite the pivot is the bottom tip, so shift the fixed
+    // tip down by the old downward offset and the new center back up by the
+    // new downward offset. Both offsets are zero for non dual line kites.
+    const float dual_height = tkbc_dual_line_pivot_height(kite);
+    const Vector2 old_down = tkbc_dual_line_down_offset(kite->angle, dual_height);
+    const Vector2 new_down = tkbc_dual_line_down_offset(tip_deg_rotation, dual_height);
+
     Vector2 pos = {0};
     switch (tip) {
     case LEFT_TIP: {
 
         // Move the rotation position to the left tip.
-        pos.x = kite->left.v1.x;
-        pos.y = kite->left.v1.y;
+        pos.x = kite->left.v1.x + old_down.x;
+        pos.y = kite->left.v1.y + old_down.y;
         // Then rotate.
         pos.x += length * cosf(phi);
         pos.y -= length * sinf(phi);
+        pos.x -= new_down.x;
+        pos.y -= new_down.y;
 
     } break;
     case RIGHT_TIP: {
 
         // Move the rotation position to the right tip.
-        pos.x = kite->right.v3.x;
-        pos.y = kite->right.v3.y;
+        pos.x = kite->right.v3.x + old_down.x;
+        pos.y = kite->right.v3.y + old_down.y;
         // Then rotate.
         pos.x -= length * cosf(phi);
         pos.y += length * sinf(phi);
+        pos.x -= new_down.x;
+        pos.y -= new_down.y;
 
     } break;
     default: assert(0 && "The chosen TIP is not valid!"); break;
@@ -1287,17 +1378,10 @@ static void tkbc_draw_kite_with_factor(Kite_State *state, float factor, const Ca
         position.x -= len_to_center * cosf(phi);
         position.y += len_to_center * sinf(phi);
 
-        if (a->as.is_dual_line) {
-            // Dual line kites are anchored at the bottom center of their texture
-            // instead of the top center. Shift the draw origin by the rotated
-            // distance from the top center to the bottom center so that the
-            // bottom center ends up at the kite's center. This only affects
-            // drawing; the kite's logical center stays unchanged.
-            float drawn_height = texture.height * scale;
-            position.x -= drawn_height * sinf(phi);
-            position.y -= drawn_height * cosf(phi);
-        }
-
+        // Dual line kites are drawn exactly like non dual line kites, with
+        // the top-center of the texture at the kite's center. Their tip and
+        // center rotations instead pivot around the bottom of the texture,
+        // see tkbc_center_rotation() and tkbc_tip_rotation().
         if (state->is_kite_reversed) {
 
             Rectangle source = {0, 0, -texture.width, texture.height};

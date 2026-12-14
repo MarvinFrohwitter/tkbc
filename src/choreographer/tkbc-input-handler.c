@@ -944,10 +944,20 @@ void tkbc_calculate_and_update_face_mouse_angle(Kite_State *state, const Camera2
         .y = kite->right.v3.y - kite->left.v1.y,
     };
     Vector2 mouse_pos = tkbc_scene_mouse_position(camera);
+    // A dual line kite rotates around the bottom of its texture, so the
+    // direction to the mouse has to be measured from that pivot point.
+    // Measuring it from kite->center (which moves around the pivot while
+    // rotating) makes the facing angle flip back and forth every frame
+    // whenever the mouse is over the texture.
+    Vector2 pivot = tkbc_dual_line_bottom_center(kite);
     Vector2 distance_to_mouse = {
-        .x = mouse_pos.x - kite->center.x,
-        .y = mouse_pos.y - kite->center.y,
+        .x = mouse_pos.x - pivot.x,
+        .y = mouse_pos.y - pivot.y,
     };
+    if (distance_to_mouse.x * distance_to_mouse.x + distance_to_mouse.y * distance_to_mouse.y <=
+        EPSILON * EPSILON) {
+        return;
+    }
     distance_to_mouse = Vector2Normalize(distance_to_mouse);
     face = Vector2Normalize(face);
 

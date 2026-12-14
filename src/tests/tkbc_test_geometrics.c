@@ -303,6 +303,130 @@ Test tip_rotation_right(void) {
     return test;
 }
 
+Test center_rotation_dual_line(void) {
+    Test test = cassert_init_test("tkbc_center_rotation() dual line pivots at the bottom");
+
+    Kite_State kite_state = tkbc_init_kite();
+    Kite kite = *kite_state.kite;
+
+    // No resolvable texture asset, so the pivot height falls back to
+    // kite->height.
+    kite.is_dual_line = true;
+    kite.texture_id = tkbc_uuid_nil();
+    kite.height = 100;
+
+    // The pivot height is the texture height; the mouse dead zone for a
+    // dual line kite is raised to at least this value.
+    cassert_float_eq(tkbc_dual_line_pivot_height(&kite), 100);
+    kite.is_dual_line = false;
+    cassert_float_eq(tkbc_dual_line_pivot_height(&kite), 0);
+    kite.is_dual_line = true;
+
+    // The bottom-center is one pivot height below the center at angle 0 and
+    // stays fixed while the kite rotates around it.
+    tkbc_center_rotation(&kite, &(Vector2){200, 100}, 0);
+    Vector2 bottom = tkbc_dual_line_bottom_center(&kite);
+    cassert_float_eq(bottom.x, 200);
+    cassert_float_eq(bottom.y, 200);
+
+    tkbc_kite_update_angle(&kite, 90);
+    bottom = tkbc_dual_line_bottom_center(&kite);
+    cassert_float_eq_epsilon(bottom.x, 200, 0.01);
+    cassert_float_eq_epsilon(bottom.y, 200, 0.01);
+
+    // A non dual line kite's bottom-center is its center itself.
+    kite.is_dual_line = false;
+    bottom = tkbc_dual_line_bottom_center(&kite);
+    cassert_float_eq(bottom.x, kite.center.x);
+    cassert_float_eq(bottom.y, kite.center.y);
+    kite.is_dual_line = true;
+
+    // An explicit position still places the top-center exactly there.
+    Vector2 position = {200, 100};
+    tkbc_center_rotation(&kite, &position, 0);
+    cassert_float_eq(kite.center.x, position.x);
+    cassert_float_eq(kite.center.y, position.y);
+    cassert_float_eq(kite.angle, 0);
+
+    // Rotating by 90 degrees around the bottom-center (200, 200) moves the
+    // top-center to (100, 200) instead of keeping it at (200, 100).
+    tkbc_kite_update_angle(&kite, 90);
+    cassert_float_eq_epsilon(kite.center.x, 100, 0.01);
+    cassert_float_eq_epsilon(kite.center.y, 200, 0.01);
+    cassert_float_eq(kite.angle, 90);
+
+    // Explicit placements stay exact even after a bottom-pivot rotation.
+    Vector2 target = {300, 50};
+    tkbc_center_rotation(&kite, &target, 90);
+    cassert_float_eq(kite.center.x, target.x);
+    cassert_float_eq(kite.center.y, target.y);
+
+    tkbc_destroy_kite(&kite_state);
+    return test;
+}
+
+Test tip_rotation_dual_line_left(void) {
+    Test test = cassert_init_test("tkbc_tip_rotation(LEFT) dual line pivots at the bottom tip");
+
+    Kite_State kite_state = tkbc_init_kite();
+    Kite kite = *kite_state.kite;
+
+    kite.is_dual_line = true;
+    kite.texture_id = tkbc_uuid_nil();
+    kite.height = 100;
+
+    Vector2 position = {200, 100};
+    tkbc_center_rotation(&kite, &position, 0);
+
+    // Bottom-left tip before the turn: left tip shifted down by the height.
+    Vector2 bottom_left = {position.x - kite.width / 2, position.y + kite.height};
+
+    tkbc_tip_rotation(&kite, NULL, 90, LEFT_TIP);
+
+    cassert_float_eq(kite.angle, 90);
+    cassert_float_eq_epsilon(kite.center.x, bottom_left.x - kite.height, 0.01);
+    cassert_float_eq_epsilon(kite.center.y, bottom_left.y - kite.width / 2, 0.01);
+
+    // The pivot itself stayed fixed: the new left tip shifted down by the
+    // height at the new angle is still the old bottom-left tip.
+    cassert_float_eq_epsilon(kite.left.v1.x + kite.height, bottom_left.x, 0.01);
+    cassert_float_eq_epsilon(kite.left.v1.y, bottom_left.y, 0.01);
+
+    tkbc_destroy_kite(&kite_state);
+    return test;
+}
+
+Test tip_rotation_dual_line_right(void) {
+    Test test = cassert_init_test("tkbc_tip_rotation(RIGHT) dual line pivots at the bottom tip");
+
+    Kite_State kite_state = tkbc_init_kite();
+    Kite kite = *kite_state.kite;
+
+    kite.is_dual_line = true;
+    kite.texture_id = tkbc_uuid_nil();
+    kite.height = 100;
+
+    Vector2 position = {200, 100};
+    tkbc_center_rotation(&kite, &position, 0);
+
+    // Bottom-right tip before the turn: right tip shifted down by the height.
+    Vector2 bottom_right = {position.x + kite.width / 2, position.y + kite.height};
+
+    tkbc_tip_rotation(&kite, NULL, 90, RIGHT_TIP);
+
+    cassert_float_eq(kite.angle, 90);
+    cassert_float_eq_epsilon(kite.center.x, bottom_right.x - kite.height, 0.01);
+    cassert_float_eq_epsilon(kite.center.y, bottom_right.y + kite.width / 2, 0.01);
+
+    // The pivot itself stayed fixed: the new right tip shifted down by the
+    // height at the new angle is still the old bottom-right tip.
+    cassert_float_eq_epsilon(kite.right.v3.x + kite.height, bottom_right.x, 0.01);
+    cassert_float_eq_epsilon(kite.right.v3.y, bottom_right.y, 0.01);
+
+    tkbc_destroy_kite(&kite_state);
+    return test;
+}
+
 /**
  * @brief Run all geometric unit tests.
  *
@@ -312,6 +436,9 @@ void tkbc_test_geometrics(Tests *tests) {
     cassert_dap(tests, center_rotation());
     cassert_dap(tests, tip_rotation_left());
     cassert_dap(tests, tip_rotation_right());
+    cassert_dap(tests, center_rotation_dual_line());
+    cassert_dap(tests, tip_rotation_dual_line_left());
+    cassert_dap(tests, tip_rotation_dual_line_right());
     cassert_dap(tests, kite_update_internal());
     cassert_dap(tests, kite_update_position());
     cassert_dap(tests, kite_update_angle());

@@ -118,6 +118,8 @@ void tkbc_set_kite_internals(Kite *kite, float fly_speed, float turn_speed, Colo
 
 // ========================== KITE POSITION ==================================
 
+float tkbc_dual_line_pivot_height(const Kite *kite);
+Vector2 tkbc_dual_line_bottom_center(const Kite *kite);
 void tkbc_kite_update_internal(Kite *kite);
 void tkbc_kite_update_scale(Kite *kite, float scale);
 void tkbc_kite_update_position(Kite *kite, const Vector2 *position);

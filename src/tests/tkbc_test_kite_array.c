@@ -8,6 +8,7 @@
 #include "../../external/space/space.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 extern Env *env;
 
@@ -697,6 +698,7 @@ Test kite_array_start_position_respects_checkbox(void) {
 
     Env test_env = {0};
     test_env.vanilla_kite = malloc(sizeof(*test_env.vanilla_kite));
+    memset(test_env.vanilla_kite, 0, sizeof(*test_env.vanilla_kite));
     tkbc_set_kite_defaults(test_env.vanilla_kite, true);
 
     Kite_States kite_array = {0};
