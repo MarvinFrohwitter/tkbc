@@ -38,6 +38,55 @@ Test read_entire_file_terminates_content(void) {
 }
 
 /**
+ * @brief A whole-file read into a Space must retain one exact-size planet.
+ *
+ * Rounding up to a power of two (or growing chunk by chunk, which strands a
+ * copy per doubling step in the arena) would keep up to ~2-4x the file size
+ * allocated for as long as the owning Space lives, e.g. a music track.
+ */
+Test read_entire_file_allocator_allocates_exactly(void) {
+    Test test = cassert_init_test("tkbc_read_entire_file_allocator() allocates exactly the file size");
+
+    const char *path = "build/tkbc_read_entire_file_exact_test.tmp";
+    const size_t file_size = 1000003;
+
+    FILE *file = fopen(path, "wb");
+    cassert_ptr_neq(file, NULL);
+    unsigned char chunk[4096];
+    for (size_t done = 0; done < file_size;) {
+        size_t n = file_size - done < sizeof(chunk) ? file_size - done : sizeof(chunk);
+        for (size_t i = 0; i < n; ++i) {
+            chunk[i] = (unsigned char) (((done + i) * 31u + 7u) & 0xffu);
+        }
+        cassert_size_t_eq(fwrite(chunk, 1, n, file), n);
+        done += n;
+    }
+    cassert_int_eq(fclose(file), 0);
+
+    Space space = {0};
+    Content content = {0};
+    long read_count = tkbc_read_entire_file_allocator(path, &content, &space);
+
+    cassert_long_eq(read_count, (long) file_size);
+    cassert_size_t_eq(content.count, file_size);
+    cassert_size_t_eq(content.capacity, file_size + 1);
+    cassert_char_eq(content.elements[content.count], '\0');
+    cassert_int_eq((unsigned char) content.elements[0], 7);
+    cassert_int_eq((unsigned char) content.elements[file_size - 1],
+                   (int) (((file_size - 1) * 31u + 7u) & 0xffu));
+
+    Space_Report report = {0};
+    cassert_bool_eq(space_report_allocations(&space, &report), true);
+    cassert_size_t_eq(report.planet_count, 1);
+    cassert_size_t_eq(report.allocated_capacity, file_size + 1);
+
+    space_free_space(&space);
+    cassert_bool_eq(tkbc_remove(path), true);
+
+    return test;
+}
+
+/**
  * @brief The fast PNG writer must produce a file that reloads losslessly.
  */
 Test fast_png_export_roundtrip(void) {
@@ -125,6 +174,7 @@ Test fast_png_export_roundtrip_matches(void) {
  */
 void tkbc_test_utils(Tests *tests) {
     cassert_dap(tests, read_entire_file_terminates_content());
+    cassert_dap(tests, read_entire_file_allocator_allocates_exactly());
     cassert_dap(tests, fast_png_export_roundtrip());
     cassert_dap(tests, fast_png_export_roundtrip_matches());
 }

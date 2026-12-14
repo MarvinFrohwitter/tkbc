@@ -187,6 +187,7 @@ int tkbc_fprintf(FILE *stream, const char *level, const char *fmt, ...);
 char *tkbc_ptoa(char *buffer, size_t buffer_size, void *number, Types type);
 char *tkbc_shift_args(int *argc, char ***argv);
 
+inline uint64_t tkbc_next_pow2(uint64_t number);
 int tkbc_read_file(const char *filename, Content *content);
 int tkbc_read_file_allocator(const char *filename, Content *content, Space *space);
 long tkbc_read_entire_file(const char *filename, Content *content);
@@ -442,7 +443,7 @@ int tkbc_read_file(const char *filename, Content *content) {
  * @param number The number that should be expanded to the next power of 2.
  * @return The next nearest power of 2 relative to the number.
  */
-static inline uint64_t tkbc_next_pow2(uint64_t number) {
+inline uint64_t tkbc_next_pow2(uint64_t number) {
     if (number == 0) {
         return number;
     }
@@ -499,23 +500,18 @@ long tkbc_read_entire_file_allocator(const char *filename, Content *content, Spa
         goto error;
     }
 
+    // The file size is known up front, so allocate exactly what is needed
+    // instead of rounding up to the next power of two, which can retain
+    // almost twice the file size (e.g. in a long-lived music track space).
     size_t required = content->count + size + 1;
 
     if (required > content->capacity) {
-        size_t required_pow2 = tkbc_next_pow2(required);
-
-        if (required_pow2 < required) {
-            tkbc_fprintf(stderr, "ERROR", "%s:%d:allocation size overflow for file %s\n", __FILE__, __LINE__, filename);
-            ok = -1;
-            goto error;
-        }
-
         char *new_elements = NULL;
         if (space) {
             new_elements = space_realloc(space, content->elements, sizeof(*content->elements) * content->capacity,
-                                         sizeof(*content->elements) * required_pow2);
+                                         sizeof(*content->elements) * required);
         } else {
-            new_elements = realloc(content->elements, sizeof(*content->elements) * required_pow2);
+            new_elements = realloc(content->elements, sizeof(*content->elements) * required);
         }
         if (new_elements == NULL) {
             tkbc_fprintf(stderr, "ERROR", "%s:%d:allocation has failed for file %s\n", __FILE__, __LINE__, filename);
@@ -524,7 +520,7 @@ long tkbc_read_entire_file_allocator(const char *filename, Content *content, Spa
         }
 
         content->elements = new_elements;
-        content->capacity = required_pow2;
+        content->capacity = required;
     }
 
     size_t read_count = fread(content->elements + content->count, sizeof(*content->elements), size, file);
