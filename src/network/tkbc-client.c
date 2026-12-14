@@ -447,10 +447,14 @@ bool send_message_send_handler() {
     }
 
     if (client.send_msg_buffer.count == 0 && client.send_msg_buffer.capacity > MAX_BUFFER_CAPACITY) {
-        tkbc_fprintf(stderr, "INFO", "realloced send_msg_buffer: old capacity: %zu\n", client.send_msg_buffer.capacity);
+        tkbc_fprintf(stderr, "INFO", "freed send_msg_buffer space: old capacity: %zu\n", client.send_msg_buffer.capacity);
 
-        Planet planet = space_find_planet_from_ptr(&client.send_msg_buffer_space, client.send_msg_buffer.elements);
-        space_free_planet(&client.send_msg_buffer_space, planet);
+        // Free the whole buffer space, not just the planet holding the current
+        // elements: space_realloc() strands a copy of the buffer in the arena
+        // at every growth step (e.g. while a track is queued for upload), and
+        // freeing only the current planet would keep all of those copies
+        // allocated until the connection ends.
+        space_free_space(&client.send_msg_buffer_space);
 
         client.send_msg_buffer.elements = NULL;
         client.send_msg_buffer.capacity = 0;
@@ -912,10 +916,13 @@ bool received_message_handler(Message *message) {
 bool message_queue_handler(bool *eof) {
     *eof = false;
     if (client.recv_msg_buffer.count == 0 && client.recv_msg_buffer.capacity > MAX_BUFFER_CAPACITY) {
-        tkbc_fprintf(stderr, "INFO", "realloced message: old capacity: %zu\n", client.recv_msg_buffer.capacity);
+        tkbc_fprintf(stderr, "INFO", "freed message space: old capacity: %zu\n", client.recv_msg_buffer.capacity);
 
-        Planet planet = space_find_planet_from_ptr(&client.recv_msg_buffer_space, client.recv_msg_buffer.elements);
-        space_free_planet(&client.recv_msg_buffer_space, planet);
+        // Free the whole buffer space, not just the planet holding the current
+        // elements: space_realloc() strands a copy of the buffer in the arena
+        // at every growth step, and freeing only the current planet would
+        // keep all of those copies allocated until the connection ends.
+        space_free_space(&client.recv_msg_buffer_space);
 
         client.recv_msg_buffer.elements = NULL;
         client.recv_msg_buffer.capacity = 0;
@@ -928,8 +935,12 @@ bool message_queue_handler(bool *eof) {
             client.recv_msg_buffer.capacity = length;
         }
 
+        // Grow by doubling instead of one BUFFER_CAPACITY step at a time: each
+        // step strands the previous buffer copy in the arena, so linear
+        // growth retains 1+2+...+N MB for an N MB message while doubling
+        // retains only ~N MB in total.
         while (client.recv_msg_buffer.capacity < client.recv_msg_buffer.count + length) {
-            client.recv_msg_buffer.capacity += length;
+            client.recv_msg_buffer.capacity *= 2;
         }
 
         client.recv_msg_buffer.elements =
@@ -978,6 +989,17 @@ bool message_queue_handler(bool *eof) {
             tkbc_fprintf(stderr, "WARNING", "Parsing error, unparsed bytes: %zu\n", client.recv_msg_buffer.count);
         }
         return false;
+    }
+
+    // Release a drained oversized receive buffer right away instead of
+    // waiting for the next read: a large track received from the server
+    // would otherwise keep the buffer (plus every copy stranded in its space
+    // while it grew) allocated for as long as the connection lasts.
+    if (client.recv_msg_buffer.count == 0 && client.recv_msg_buffer.capacity > MAX_BUFFER_CAPACITY) {
+        tkbc_fprintf(stderr, "INFO", "freed message space: old capacity: %zu\n", client.recv_msg_buffer.capacity);
+        space_free_space(&client.recv_msg_buffer_space);
+        client.recv_msg_buffer.elements = NULL;
+        client.recv_msg_buffer.capacity = 0;
     }
     return true;
 }

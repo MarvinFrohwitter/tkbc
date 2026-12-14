@@ -982,10 +982,14 @@ bool tkbc_sockets_read(Client *client) {
     size_t length = BUFFER_CAPACITY;
 
     if (recv_buffer->count == 0 && recv_buffer->capacity > MAX_BUFFER_CAPACITY) {
-        tkbc_fprintf(stderr, "INFO", "realloced recv_buffer: old capacity: %zu\n", recv_buffer->capacity);
+        tkbc_fprintf(stderr, "INFO", "freed recv_buffer space: old capacity: %zu\n", recv_buffer->capacity);
 
-        Planet planet = space_find_planet_from_ptr(&client->recv_msg_buffer_space, recv_buffer->elements);
-        space_free_planet(&client->recv_msg_buffer_space, planet);
+        // Free the whole buffer space, not just the planet holding the current
+        // elements: space_realloc() strands a copy of the buffer in the arena
+        // at every growth step, and for a large upload (e.g. an audio track)
+        // those copies add up to hundreds of MB that only a disconnect would
+        // otherwise release.
+        space_free_space(&client->recv_msg_buffer_space);
 
         recv_buffer->elements = NULL;
         recv_buffer->capacity = 0;
@@ -997,8 +1001,12 @@ bool tkbc_sockets_read(Client *client) {
             recv_buffer->capacity = length;
         }
 
+        // Grow by doubling instead of one BUFFER_CAPACITY step at a time: each
+        // step strands the previous buffer copy in the arena, so linear
+        // growth retains 1+2+...+N MB for an N MB message while doubling
+        // retains only ~N MB in total.
         while (recv_buffer->capacity < recv_buffer->count + length) {
-            recv_buffer->capacity += length;
+            recv_buffer->capacity *= 2;
         }
 
         recv_buffer->elements = space_realloc(&client->recv_msg_buffer_space, recv_buffer->elements,
@@ -1148,11 +1156,14 @@ int tkbc_socket_write(Client *client) {
     }
 
     if (client->send_msg_buffer.count == 0 && client->send_msg_buffer.capacity > MAX_BUFFER_CAPACITY) {
-        tkbc_fprintf(stderr, "INFO", "realloced send_msg_buffer: old capacity: %zu\n",
+        tkbc_fprintf(stderr, "INFO", "freed send_msg_buffer space: old capacity: %zu\n",
                      client->send_msg_buffer.capacity);
 
-        Planet planet = space_find_planet_from_ptr(&client->send_msg_buffer_space, client->send_msg_buffer.elements);
-        space_free_planet(&client->send_msg_buffer_space, planet);
+        // Free the whole buffer space, not just the planet holding the current
+        // elements: space_realloc() strands a copy of the buffer in the arena
+        // at every growth step (e.g. while a track is queued for a joining
+        // client), and those copies are only released by freeing the space.
+        space_free_space(&client->send_msg_buffer_space);
 
         client->send_msg_buffer.elements = NULL;
         client->send_msg_buffer.capacity = 0;
@@ -1760,7 +1771,11 @@ bool tkbc_received_message_handler(Client *client) {
             tkbc_message_write_end(&t_message, off);
             tkbc_write_to_all_send_msg_buffers(t_message);
             tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
-            space_reset_tspace();
+            // Free the tspace instead of just resetting it: the broadcast
+            // staging buffer copied the whole track (and stranded growth
+            // copies in the arena), which a reset would keep allocated for
+            // the lifetime of the server process.
+            space_free_tspace();
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_LOAD\n");
         } break;
         case MESSAGE_MUSIC_PLAY: {
@@ -1888,6 +1903,17 @@ bool tkbc_received_message_handler(Client *client) {
     // Drop everything that has been handled and keep an incomplete frame that
     // might get completed with the next recv().
     tkbc_compact_message(message, pos);
+
+    // Release a drained oversized receive buffer right away instead of
+    // waiting for the next read: an idle client that uploaded a large track
+    // would otherwise keep the buffer (plus every copy stranded in its space
+    // while it grew) allocated for as long as it stays connected.
+    if (ok && message->count == 0 && message->capacity > MAX_BUFFER_CAPACITY) {
+        tkbc_fprintf(stderr, "INFO", "freed recv_buffer space: old capacity: %zu\n", message->capacity);
+        space_free_space(&client->recv_msg_buffer_space);
+        message->elements = NULL;
+        message->capacity = 0;
+    }
 
     return ok;
 }
