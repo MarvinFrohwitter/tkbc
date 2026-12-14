@@ -93,15 +93,16 @@ static Music_Track *tkbc_server_music_track_find(Env *env, UUID track_id) {
 
 /**
  * @brief Removes one track and frees the memory owned by the server copy.
+ *
+ * The encoded bytes, name and path live in the track's per-track space, so
+ * freeing that space releases everything the server copy owns.
  */
 static void tkbc_server_music_track_remove(Env *env, UUID track_id) {
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
         Music_Track *track = &env->music_tracks.elements[i];
         if (!tkbc_uuid_equals(track->id, track_id)) continue;
 
-        free(track->data);
-        free(track->file_name);
-        free(track->file_path);
+        space_free_space(&track->space);
         size_t remaining = env->music_tracks.count - i - 1;
         if (remaining > 0) {
             memmove(track, track + 1, remaining * sizeof(*track));
@@ -118,9 +119,9 @@ static void tkbc_server_music_track_remove(Env *env, UUID track_id) {
 static Music_Track *tkbc_server_music_track_upsert(Env *env, UUID track_id) {
     Music_Track *track = tkbc_server_music_track_find(env, track_id);
     if (track) {
-        free(track->data);
-        free(track->file_name);
-        free(track->file_path);
+        // Frees the encoded bytes, name and path of the previous copy. The
+        // caller installs the replacement space into the zeroed track.
+        space_free_space(&track->space);
         *track = (Music_Track){0};
         track->id = track_id;
         track->volume = 1.0f;
@@ -130,7 +131,7 @@ static Music_Track *tkbc_server_music_track_upsert(Env *env, UUID track_id) {
     Music_Track new_track = {0};
     new_track.id = track_id;
     new_track.volume = 1.0f;
-    tkbc_dap(&env->music_tracks, new_track);
+    space_dap(&env->music_tracks.space, &env->music_tracks, new_track);
     return &env->music_tracks.elements[env->music_tracks.count - 1];
 }
 
@@ -1707,23 +1708,33 @@ bool tkbc_received_message_handler(Client *client) {
                 space_reset_tspace();
                 goto err;
             }
-            unsigned char *data = (unsigned char *) malloc((size_t) data_size);
-            if (!data) {
+            // Receive the bytes straight into the replacement track's own
+            // space: one exact-size planet holds the audio and (after the
+            // upsert below) the name. The previous server copy stays intact
+            // until the new bytes have been read completely.
+            Space fresh_space = {0};
+            size_t stored_name_len = name ? name_len + 1 : strlen("music.mp3") + 1;
+            size_t planet_size = space_align(8, (size_t) data_size) + space_align(8, stored_name_len);
+            if (!space_init_capacity(&fresh_space, planet_size)) {
                 space_reset_tspace();
                 goto err;
             }
-            if (!tkbc_message_read_bytes(&reader, data, (size_t) data_size)) {
-                free(data);
+            unsigned char *data = (unsigned char *) space_malloc(&fresh_space, (size_t) data_size);
+            if (!data || !tkbc_message_read_bytes(&reader, data, (size_t) data_size)) {
+                space_free_space(&fresh_space);
                 space_reset_tspace();
                 goto err;
             }
 
             // Store the authoritative copy on the server. A second load with
-            // the same id replaces the previous bytes and resets its state.
+            // the same id replaces the previous bytes and resets its state;
+            // the upsert frees the old per-track space and the fresh space
+            // installed here releases everything in one call on removal.
             Music_Track *track = tkbc_server_music_track_upsert(env, track_id);
+            track->space = fresh_space;
             track->data = data;
             track->data_size = (size_t) data_size;
-            track->file_name = name ? strdup(name) : strdup("music.mp3");
+            track->file_name = space_strdup(&track->space, name ? name : "music.mp3");
             track->position = 0;
             track->is_playing = false;
             // No authoritative position until a real play/pause/seek arrives.

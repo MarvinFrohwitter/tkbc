@@ -288,6 +288,7 @@ void win_resource(Cmd *cmd, const char *out_path) {
 }
 
 void files_for_test(Cmd *cmd) {
+    cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-sound-handler.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-libtcc-runtime.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-script-api.c");

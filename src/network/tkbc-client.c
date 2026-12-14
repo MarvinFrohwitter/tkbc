@@ -785,6 +785,10 @@ bool received_message_handler(Message *message) {
                 space_reset_tspace();
                 goto err;
             }
+            // Staging buffer only: load_from_memory copies the bytes into the
+            // track's own space. A plain malloc/free (not the tspace, which
+            // would retain the planet for reuse) so a large track's staging
+            // buffer is returned to the OS right after the copy.
             unsigned char *data = (unsigned char *) malloc((size_t) data_size);
             if (!data) {
                 space_reset_tspace();

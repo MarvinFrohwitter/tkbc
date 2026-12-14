@@ -517,6 +517,10 @@ typedef struct {
     char *file_path;     // Original local path (NULL for tracks received over the network).
     unsigned char *data; // Raw encoded audio bytes.
     size_t data_size;    // Size of data in bytes.
+    Space space;         // Per-track arena that owns data, file_name and file_path. The three
+                         // buffers are packed into a single exact-size planet when the track
+                         // is loaded, so removing a track releases everything it owns with
+                         // one space_free_space() call and no per-buffer free.
 
     bool is_playing;  // Shared playback state (authoritative on the server for sync).
     float position;   // Last known playback position in seconds.
@@ -552,6 +556,9 @@ typedef struct {
     size_t count;           // The amount of elements in the array.
     size_t capacity;        // The complete allocated space for the array represented as
                             // the number of collection elements of the array type.
+    Space space;            // Arena that owns the elements array (grown with space_dap(), which
+                            // starts at its default capacity of 64 tracks). Each track's own
+                            // buffers live in that track's Music_Track.space instead.
 } Music_Tracks;             // A dynamic array collection that holds music tracks.
 
 typedef struct {

@@ -108,19 +108,66 @@ static void tkbc_music_unload(Music_Track *track) {
 static void tkbc_music_release_track(Music_Track *track) {
     if (!track) return;
     tkbc_music_unload(track);
-    if (track->data) {
-        free(track->data);
-        track->data = NULL;
-    }
+    // data, file_name and file_path all live in the track's own space, so
+    // this single call releases the complete memory owned by the track.
+    space_free_space(&track->space);
+    track->data = NULL;
     track->data_size = 0;
-    if (track->file_name) {
-        free(track->file_name);
-        track->file_name = NULL;
+    track->file_name = NULL;
+    track->file_path = NULL;
+}
+
+/**
+ * @brief Allocates the owned buffers of a track in its per-track space.
+ *
+ * One planet sized for exactly the encoded audio bytes plus the aligned name
+ * string is created up front, so data and file_name pack into a single
+ * allocation and freeing the track is one space_free_space() call. On failure
+ * the space is released again and false is returned. Used for tracks whose
+ * bytes already exist in memory; local file tracks read the file into the
+ * space instead, see tkbc_music_load_from_file().
+ */
+static bool tkbc_music_track_allocate(Music_Track *track, UUID track_id, const char *file_name, size_t data_size,
+                                      float volume) {
+    const char *name = file_name ? file_name : "music.mp3";
+    size_t name_len = strlen(name) + 1;
+
+    // The arena aligns every allocation to 8 bytes, so size the single
+    // planet with the aligned lengths to keep everything in that planet.
+    size_t total = space_align(8, data_size) + space_align(8, name_len);
+    if (total < data_size || !space_init_capacity(&track->space, total)) {
+        space_free_space(&track->space);
+        return false;
     }
-    if (track->file_path) {
-        free(track->file_path);
-        track->file_path = NULL;
+
+    track->id = track_id;
+    track->volume = tkbc_music_clamp_volume(volume);
+    track->data = (unsigned char *) space_malloc(&track->space, data_size);
+    track->data_size = data_size;
+    track->file_name = space_strdup(&track->space, name);
+
+    if (!track->data || !track->file_name) {
+        tkbc_music_release_track(track);
+        return false;
     }
+    return true;
+}
+
+/**
+ * @brief Decodes the track's audio bytes into a playable stream.
+ *
+ * On failure the track (including its space) is released and false returned.
+ */
+static bool tkbc_music_track_start_stream(Music_Track *track) {
+    track->music = LoadMusicStreamFromMemory(tkbc_music_file_ext(track->file_name), track->data,
+                                             (int) track->data_size);
+    track->music.looping = false;
+    if (!IsMusicValid(track->music)) {
+        tkbc_music_release_track(track);
+        return false;
+    }
+    SetMusicVolume(track->music, track->volume);
+    return true;
 }
 
 /**
@@ -200,52 +247,55 @@ bool tkbc_music_load_from_memory(Env *env, UUID track_id, const char *file_name,
     }
     tkbc_music_remove(env, track_id, false);
 
-    unsigned char *copy = (unsigned char *) malloc(data_size);
-    if (!copy) return false;
-    memcpy(copy, data, data_size);
-
+    // The encoded bytes are copied into the new track's own space; the
+    // caller keeps ownership of (and may free) the passed data.
     Music_Track track = {0};
-    track.id = track_id;
-    track.volume = tkbc_music_clamp_volume(previous_volume);
-    track.data = copy;
-    track.data_size = data_size;
-    track.file_name = strdup(file_name ? file_name : "music.mp3");
-    track.music = LoadMusicStreamFromMemory(tkbc_music_file_ext(file_name), track.data, (int) track.data_size);
-    track.music.looping = false;
+    if (!tkbc_music_track_allocate(&track, track_id, file_name, data_size, previous_volume)) {
+        return false;
+    }
+    memcpy(track.data, data, data_size);
 
-    if (!IsMusicValid(track.music)) {
-        tkbc_music_release_track(&track);
+    if (!tkbc_music_track_start_stream(&track)) {
         return false;
     }
 
-    SetMusicVolume(track.music, track.volume);
-    tkbc_dap(&env->music_tracks, track);
+    space_dap(&env->music_tracks.space, &env->music_tracks, track);
     return true;
 }
 
 bool tkbc_music_load_from_file(Env *env, const char *file_path) {
     if (!env || !file_path) return false;
 
-    Content data = {0};
-    if (tkbc_read_entire_file(file_path, &data) < 0) {
+    // Read the file straight into the new track's own space (the reader grows
+    // its buffer there via space_dapc from the 64 default capacity), so the
+    // encoded bytes never need a temporary copy. The local path is remembered
+    // in the same arena so the video encoder can mux it; network tracks have
+    // no local path.
+    Music_Track track = {0};
+    track.id = tkbc_uuid_generate();
+    track.volume = 1.0f;
+
+    Content content = {0};
+    if (tkbc_read_file_allocator(file_path, &content, &track.space) < 0 || content.count == 0) {
+        tkbc_music_release_track(&track);
+        return false;
+    }
+    track.data = (unsigned char *) content.elements;
+    track.data_size = content.count;
+    track.file_name = space_strdup(&track.space, GetFileName(file_path));
+    track.file_path = space_strdup(&track.space, file_path);
+    if (!track.file_name || !track.file_path) {
+        tkbc_music_release_track(&track);
         return false;
     }
 
-    UUID track_id = tkbc_uuid_generate();
-    bool ok = tkbc_music_load_from_memory(env, track_id, GetFileName(file_path), (const unsigned char *) data.elements,
-                                          data.count);
-    if (data.elements) free(data.elements);
-
-    if (ok) {
-        Music_Track *track = tkbc_music_track_find(env, track_id);
-        if (track) {
-            // Remember where the file came from so the video encoder can mux
-            // it. Network tracks have no local path.
-            track->file_path = strdup(file_path);
-            track->pending_upload = true;
-        }
+    if (!tkbc_music_track_start_stream(&track)) {
+        return false;
     }
-    return ok;
+
+    track.pending_upload = true;
+    space_dap(&env->music_tracks.space, &env->music_tracks, track);
+    return true;
 }
 
 static float tkbc_music_clamp_position(Music_Track *track, float position) {

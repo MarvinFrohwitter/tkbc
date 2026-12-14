@@ -60,6 +60,8 @@ typedef struct {
     unsigned char *data;  // Owned snapshot of the encoded bytes.
     size_t data_size;
     char *file_path;      // Fallback source when no in-memory bytes exist.
+    Space space;          // Per-source arena owning name, data and file_path (packed into one
+                          // exact-size planet), freed in one call when the source is closed.
     bool valid;           // False when the encoded audio could not be opened.
 
     // State as sampled from the live music track.
@@ -271,10 +273,10 @@ static void tkbc_ffmpeg_audio_source_release_decoder(Audio_Source *src) {
 
 static void tkbc_ffmpeg_audio_source_close(Audio_Source *src) {
     if (!src) return;
+    // The decoder (and its memory reader over src->data) must be gone before
+    // the snapshot bytes in the source space are released.
     tkbc_ffmpeg_audio_source_release_decoder(src);
-    free(src->name);
-    free(src->data);
-    free(src->file_path);
+    space_free_space(&src->space);
     *src = (Audio_Source){0};
 }
 
@@ -573,16 +575,27 @@ static Audio_Source *tkbc_ffmpeg_audio_source_add(Process *p, Music_Track *track
     src->sampled_volume = volume;
     src->initial_volume = volume;
     src->volume = volume;
-    if (track->file_name) src->name = strdup(track->file_name);
-    if (track->data && track->data_size > 0) {
-        src->data = malloc(track->data_size);
+    // Snapshot name and bytes into the source's own space: one exact-size
+    // planet holds everything, so closing the source releases the whole
+    // snapshot with a single space_free_space(). The bytes are still copied
+    // because the source must survive the track being removed mid-recording.
+    bool have_data = track->data && track->data_size > 0;
+    size_t name_len = track->file_name ? strlen(track->file_name) + 1 : 0;
+    size_t path_len = (!have_data && track->file_path) ? strlen(track->file_path) + 1 : 0;
+    size_t planet_size = space_align(8, have_data ? track->data_size : 0) + space_align(8, name_len) + path_len;
+    if (planet_size > 0) {
+        space_init_capacity(&src->space, planet_size);
+    }
+    if (track->file_name) src->name = space_strdup(&src->space, track->file_name);
+    if (have_data) {
+        src->data = (unsigned char *) space_malloc(&src->space, track->data_size);
         if (src->data) {
             memcpy(src->data, track->data, track->data_size);
             src->data_size = track->data_size;
         }
     }
     if (!src->data && track->file_path) {
-        src->file_path = strdup(track->file_path);
+        src->file_path = space_strdup(&src->space, track->file_path);
     }
 
     src->valid = (src->data || src->file_path) && tkbc_ffmpeg_audio_source_open(src);

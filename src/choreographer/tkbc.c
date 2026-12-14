@@ -314,15 +314,13 @@ void tkbc_destroy_env(Env *env) {
     space_free_space(&env->live_editor.actions_space);
     space_free_space(&env->live_editor.ui_space);
     space_free_space(&env->live_editor.input_space);
+    // Every track owns its buffers in its per-track space; freeing the space
+    // releases the encoded audio, the name and the path in one call.
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
-        free(env->music_tracks.elements[i].data);
-        env->music_tracks.elements[i].data = NULL;
-        free(env->music_tracks.elements[i].file_name);
-        env->music_tracks.elements[i].file_name = NULL;
-        free(env->music_tracks.elements[i].file_path);
-        env->music_tracks.elements[i].file_path = NULL;
+        space_free_space(&env->music_tracks.elements[i].space);
     }
-    free(env->music_tracks.elements);
+    // The elements array itself is owned by the collection space.
+    space_free_space(&env->music_tracks.space);
     env->music_tracks.elements = NULL;
     env->music_tracks.count = 0;
     env->music_tracks.capacity = 0;

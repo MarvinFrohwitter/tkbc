@@ -26,6 +26,8 @@
 #include "../choreographer/tkbc.h"
 #endif
 
+#include "../../external/space/space.h"
+
 // ===========================================================================
 // ========================== KITE UTILS =====================================
 // ===========================================================================
@@ -186,7 +188,9 @@ char *tkbc_ptoa(char *buffer, size_t buffer_size, void *number, Types type);
 char *tkbc_shift_args(int *argc, char ***argv);
 
 int tkbc_read_file(const char *filename, Content *content);
+int tkbc_read_file_allocator(const char *filename, Content *content, Space *space);
 long tkbc_read_entire_file(const char *filename, Content *content);
+long tkbc_read_entire_file_allocator(const char *filename, Content *content, Space *space);
 
 int tkbc_write_file(const char *filename, const void *buffer, size_t size);
 int tkbc_append_file(const char *filename, const void *buffer, size_t size);
@@ -374,9 +378,10 @@ char *tkbc_shift_args(int *argc, char ***argv) {
  * @param filename The file path that should be read into memory.
  * @param content The resulting memory pointer that contains the file content
  * after reading.
+ * @param space The arena where to allocate in.
  * @return 0 if no errors occurred, otherwise -1.
  */
-int tkbc_read_file(const char *filename, Content *content) {
+int tkbc_read_file_allocator(const char *filename, Content *content, Space *space) {
     int ok = 0;
     FILE *file = fopen(filename, "rb");
     if (file == NULL) {
@@ -395,10 +400,18 @@ int tkbc_read_file(const char *filename, Content *content) {
                 break;
             }
         }
-        tkbc_dapc(content, chunk, n);
+        if (space) {
+            space_dapc(space, content, chunk, n);
+        } else {
+            tkbc_dapc(content, chunk, n);
+        }
     }
     if (content->count > 0) {
-        tkbc_dap(content, '\0');
+        if (space) {
+            space_dap(space, content, '\0');
+        } else {
+            tkbc_dap(content, '\0');
+        }
         content->count--;
     }
 
@@ -407,6 +420,20 @@ int tkbc_read_file(const char *filename, Content *content) {
         ok = -1;
     }
     return ok;
+}
+
+/**
+ * @brief The function reads a file in 4KB steps into memory given by the
+ * content structure. For errors the specific error is already logged into
+ * stderr.
+ *
+ * @param filename The file path that should be read into memory.
+ * @param content The resulting memory pointer that contains the file content
+ * after reading.
+ * @return 0 if no errors occurred, otherwise -1.
+ */
+int tkbc_read_file(const char *filename, Content *content) {
+    return tkbc_read_file_allocator(filename, content, NULL);
 }
 
 /**
@@ -437,10 +464,11 @@ static inline uint64_t tkbc_next_pow2(uint64_t number) {
  * @param filename The file path that should be read into memory.
  * @param content The resulting memory pointer that contains the file content
  * after reading.
+ * @param space The arena where to allocate in.
  * @return -1 if an error occurred,-2 if reading has failed, -4 if reading and
  * closing the file has failed, or the amount of bytes read.
  */
-long tkbc_read_entire_file(const char *filename, Content *content) {
+long tkbc_read_entire_file_allocator(const char *filename, Content *content, Space *space) {
     long ok = 0;
     FILE *file = fopen(filename, "rb");
     if (file == NULL) {
@@ -482,7 +510,13 @@ long tkbc_read_entire_file(const char *filename, Content *content) {
             goto error;
         }
 
-        char *new_elements = realloc(content->elements, sizeof(*content->elements) * required_pow2);
+        char *new_elements = NULL;
+        if (space) {
+            new_elements = space_realloc(space, content->elements, sizeof(*content->elements) * content->capacity,
+                                         sizeof(*content->elements) * required_pow2);
+        } else {
+            new_elements = realloc(content->elements, sizeof(*content->elements) * required_pow2);
+        }
         if (new_elements == NULL) {
             tkbc_fprintf(stderr, "ERROR", "%s:%d:allocation has failed for file %s\n", __FILE__, __LINE__, filename);
             ok = -1;
@@ -523,6 +557,21 @@ error:
         }
     }
     return ok;
+}
+
+/**
+ * @brief The function reads the entire file in one attempt into memory
+ * resulting in the content structure. For errors the specific error is already
+ * logged into stderr.
+ *
+ * @param filename The file path that should be read into memory.
+ * @param content The resulting memory pointer that contains the file content
+ * after reading.
+ * @return -1 if an error occurred,-2 if reading has failed, -4 if reading and
+ * closing the file has failed, or the amount of bytes read.
+ */
+long tkbc_read_entire_file(const char *filename, Content *content) {
+    return tkbc_read_entire_file_allocator(filename, content, NULL);
 }
 
 /**

@@ -3,6 +3,9 @@
 #define TKBC_UTILS_IMPLEMENTATION
 #include "../src/global/tkbc-utils.h"
 
+#define SPACE_IMPLEMENTATION
+#include "../external/space/space.h"
+
 #define CB_IMPLEMENTATION
 #include "../cb.h"
 
