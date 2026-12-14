@@ -624,7 +624,6 @@ bool tkbc_ui_kite_order_popup(Env *env) {
         check_return(false);
     }
 
-    DrawRectangle(0, 0, (float) env->window_width, (float) env->window_height, Fade(BLACK, 0.35f));
     DrawRectangleRounded(base, 0.05f, panel_corner_segments, TKBC_UI_BLACK_ALPHA);
     DrawRectangleRoundedLinesEx(base, 0.05f, panel_corner_segments, 2, TKBC_UI_WHITE);
 
