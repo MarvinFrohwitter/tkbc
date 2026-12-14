@@ -266,17 +266,19 @@ bool tkbc_music_load_from_memory(Env *env, UUID track_id, const char *file_name,
 bool tkbc_music_load_from_file(Env *env, const char *file_path) {
     if (!env || !file_path) return false;
 
-    // Read the file straight into the new track's own space (the reader grows
-    // its buffer there via space_dapc from the 64 default capacity), so the
-    // encoded bytes never need a temporary copy. The local path is remembered
-    // in the same arena so the video encoder can mux it; network tracks have
-    // no local path.
+    // Read the file straight into the new track's own space with one
+    // exact-size allocation, so the encoded bytes never need a temporary
+    // copy. The chunked reader must not be used here: growing the buffer via
+    // space_dapc strands a copy of the track at every doubling step in the
+    // arena, retaining up to ~4x the file size for the track's lifetime.
+    // The local path is remembered in the same arena so the video encoder
+    // can mux it; network tracks have no local path.
     Music_Track track = {0};
     track.id = tkbc_uuid_generate();
     track.volume = 1.0f;
 
     Content content = {0};
-    if (tkbc_read_file_allocator(file_path, &content, &track.space) < 0 || content.count == 0) {
+    if (tkbc_read_entire_file_allocator(file_path, &content, &track.space) < 0 || content.count == 0) {
         tkbc_music_release_track(&track);
         return false;
     }
