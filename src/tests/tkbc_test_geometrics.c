@@ -19,10 +19,14 @@ Test kite_update_internal(void) {
     kite.angle = angle;
 
     tkbc_kite_update_internal(&kite);
-    // The approx factor is just for angle 90 and approximates the real
-    // calculation good enough, with eps 0.01, that the sin computation can be
-    // avoided.
-    float approx = 2 / 3.0;
+    // The v2 offset factor at angle 90 is not 2/3: sin(90 - bl_angle) and
+    // -sin(90 - br_angle) both equal sin(42 degrees) = 0.6691306 (see the
+    // 42 degree downward interpolation in tkbc_center_rotation()). 2/3 is
+    // off by ~0.0025, i.e. ~0.15 for the default inner_space of 60. That
+    // only passed before because cassert's epsilon is relative to the
+    // magnitude of the compared values, so the 0.01 tolerance grew with
+    // the expected value -- except where it is 0.
+    float approx = 0.6691306f;  // sin(42 degrees), see above
 
     cassert_float_eq(kite.center.x, position.x);
     cassert_float_eq(kite.center.y, position.y);
@@ -68,10 +72,12 @@ Test kite_update_position(void) {
     Vector2 position = {200, 100};
 
     tkbc_kite_update_position(&kite, &position);
-    // The approx factor is just for angle 0 and approximates the real
-    // calculation good enough, with eps 0.01, that the sin computation can be
-    // avoided.
-    float approx = 2 / 3.0;
+    // The v2 offset factor at angle 0 is not 2/3: cos(-bl_angle) and
+    // cos(-br_angle) both equal cos(48 degrees) = sin(42 degrees) =
+    // 0.6691306 (see tkbc_center_rotation()). 2/3 is off by ~0.0025, i.e.
+    // ~0.15 for the default inner_space of 60; cassert's relative epsilon
+    // masked that at these magnitudes (~200), but it is still wrong.
+    float approx = 0.6691306f;  // sin(42 degrees), see above
 
     cassert_float_eq(kite.center.x, position.x);
     cassert_float_eq(kite.center.y, position.y);
@@ -117,10 +123,14 @@ Test kite_update_angle(void) {
     kite.center = (Vector2){0, 0};
 
     tkbc_kite_update_angle(&kite, angle);
-    // The approx factor is just for angle 90 and approximates the real
-    // calculation good enough, with eps 0.01, that the sin computation can be
-    // avoided.
-    float approx = 2 / 3.0;
+    // The v2 offset factor at angle 90 is not 2/3: sin(90 - bl_angle) and
+    // -sin(90 - br_angle) both equal sin(42 degrees) = 0.6691306 (see the
+    // 42 degree downward interpolation in tkbc_center_rotation()). 2/3 is
+    // off by ~0.0025, i.e. ~0.15 for the default inner_space of 60. That
+    // only passed before because cassert's epsilon is relative to the
+    // magnitude of the compared values, so the 0.01 tolerance grew with
+    // the expected value -- except where it is 0.
+    float approx = 0.6691306f;  // sin(42 degrees), see above
 
     cassert_float_eq(kite.center.x, 0);
     cassert_float_eq(kite.center.y, 0);
@@ -165,10 +175,14 @@ Test center_rotation(void) {
     Vector2 position = {200, 100};
     float angle = 90;
     tkbc_center_rotation(&kite, &position, angle);
-    // The approx factor is just for angle 90 and approximates the real
-    // calculation good enough, with eps 0.01, that the sin computation can be
-    // avoided.
-    float approx = 2 / 3.0;
+    // The v2 offset factor at angle 90 is not 2/3: sin(90 - bl_angle) and
+    // -sin(90 - br_angle) both equal sin(42 degrees) = 0.6691306 (see the
+    // 42 degree downward interpolation in tkbc_center_rotation()). 2/3 is
+    // off by ~0.0025, i.e. ~0.15 for the default inner_space of 60. That
+    // only passed before because cassert's epsilon is relative to the
+    // magnitude of the compared values, so the 0.01 tolerance grew with
+    // the expected value -- except where it is 0.
+    float approx = 0.6691306f;  // sin(42 degrees), see above
 
     cassert_float_eq(kite.center.x, position.x);
     cassert_float_eq(kite.center.y, position.y);
@@ -214,10 +228,14 @@ Test tip_rotation_left(void) {
     Vector2 position = {200, 100};
     float angle = 90;
     tkbc_tip_rotation(&kite, &position, angle, LEFT_TIP);
-    // The approx factor is just for angle 90 and approximates the real
-    // calculation good enough, with eps 0.01, that the sin computation can be
-    // avoided.
-    float approx = 2 / 3.0;
+    // The v2 offset factor at angle 90 is not 2/3: sin(90 - bl_angle) and
+    // -sin(90 - br_angle) both equal sin(42 degrees) = 0.6691306 (see the
+    // 42 degree downward interpolation in tkbc_center_rotation()). 2/3 is
+    // off by ~0.0025, i.e. ~0.15 for the default inner_space of 60. That
+    // only passed before because cassert's epsilon is relative to the
+    // magnitude of the compared values, so the 0.01 tolerance grew with
+    // the expected value -- except where it is 0.
+    float approx = 0.6691306f;  // sin(42 degrees), see above
 
     cassert_float_eq(kite.center.x, position.x - kite.width / 2);
     cassert_float_eq(kite.center.y, position.y - kite.width / 2);
@@ -264,10 +282,14 @@ Test tip_rotation_right(void) {
     Vector2 position = {200, 100};
     float angle = 90;
     tkbc_tip_rotation(&kite, &position, angle, RIGHT_TIP);
-    // The approx factor is just for angle 90 and approximates the real
-    // calculation good enough, with eps 0.01, that the sin computation can be
-    // avoided.
-    float approx = 2 / 3.0;
+    // The v2 offset factor at angle 90 is not 2/3: sin(90 - bl_angle) and
+    // -sin(90 - br_angle) both equal sin(42 degrees) = 0.6691306 (see the
+    // 42 degree downward interpolation in tkbc_center_rotation()). 2/3 is
+    // off by ~0.0025, i.e. ~0.15 for the default inner_space of 60. That
+    // only passed before because cassert's epsilon is relative to the
+    // magnitude of the compared values, so the 0.01 tolerance grew with
+    // the expected value -- except where it is 0.
+    float approx = 0.6691306f;  // sin(42 degrees), see above
 
     cassert_float_eq(kite.center.x, position.x + kite.width / 2);
     cassert_float_eq(kite.center.y, position.y + kite.width / 2);
