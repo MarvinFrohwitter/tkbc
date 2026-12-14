@@ -488,6 +488,51 @@ static void tkbc_kite_order_popup_update_drag(Env *env, Rectangle list, float ro
 }
 
 /**
+ * @brief Draws a kite's texture as an icon in the row's swatch area.
+ *
+ * Only texture kites get an icon: a kite whose body color is BLANK is drawn
+ * from its texture asset in the scene (see tkbc_draw_kite()), so a blank
+ * swatch would otherwise show nothing. The whole texture is scaled down
+ * preserving its aspect ratio to fit the given box, which the caller keeps
+ * inside the row rectangle, so the icon is never bigger than the entry.
+ * A kite whose texture asset is not (yet) known or usable draws nothing
+ * here and the caller falls back to the plain color swatch.
+ *
+ * @param kite The kite whose texture should be drawn.
+ * @param box The area (inside the row) the icon should fit into.
+ * @return True if the texture icon was drawn, otherwise false.
+ */
+static bool tkbc_kite_order_popup_draw_texture_swatch(Kite *kite, Rectangle box) {
+    if (!kite || !ColorIsEqual(kite->body_color, BLANK)) {
+        return false;
+    }
+
+    // tkbc_get_kite_texture() asserts on a missing or non-design asset, so
+    // the texture id of a kite that is still waiting for its design transfer
+    // must be resolved defensively here.
+    Asset *asset = tkbc_find_asset_from_id(kite->texture_id);
+    if (!asset || asset->type != ASSETS_KITE_DESIGN) {
+        return false;
+    }
+
+    Texture2D texture = tkbc_get_kite_texture(asset);
+    if (!IsTextureValid(texture) || texture.width <= 0 || texture.height <= 0) {
+        return false;
+    }
+
+    const float scale = fminf(box.width / texture.width, box.height / texture.height);
+    Rectangle dest = {
+        box.x + (box.width - texture.width * scale) / 2.0f,
+        box.y + (box.height - texture.height * scale) / 2.0f,
+        texture.width * scale,
+        texture.height * scale,
+    };
+    Rectangle source = {0, 0, (float) texture.width, (float) texture.height};
+    DrawTexturePro(texture, source, dest, (Vector2){0}, 0.0f, WHITE);
+    return true;
+}
+
+/**
  * @brief Draws and handles the kite order popup. ALT + right click on a kite
  * opens it at the mouse; it lists every kite of the internal kite array in
  * array order. Rows can be dragged (left mouse button) to reorder the
@@ -660,11 +705,21 @@ bool tkbc_ui_kite_order_popup(Env *env) {
         snprintf(label, sizeof(label), "%zu. Kite %zu%s%s", i + 1, state->kite_id,
                  state->is_script_kite ? " (script)" : "", state->is_active ? "" : " (inactive)");
 
-        Vector2 swatch_center = {row.x + row.width - padding - 8.0f, row.y + row.height / 2};
+        // The swatch area at the right end of the row: wide/high enough for a
+        // readable texture icon, but kept inside the row with a small inset
+        // so the icon is never bigger than the entry itself.
+        const float swatch_width = 78.0f;
+        Rectangle swatch_box = {
+            row.x + row.width - padding - swatch_width,
+            row.y + 3.0f,
+            swatch_width,
+            row.height - 6.0f,
+        };
+        Vector2 swatch_center = {swatch_box.x + swatch_box.width / 2, row.y + row.height / 2};
         Rectangle label_box = {
             check_center.x + check_radius + padding,
             row.y,
-            fmaxf(swatch_center.x - 8.0f - (check_center.x + check_radius + padding), 0.0f),
+            fmaxf(swatch_box.x - padding - (check_center.x + check_radius + padding), 0.0f),
             row.height,
         };
         int label_font_size = 18;
@@ -674,9 +729,16 @@ bool tkbc_ui_kite_order_popup(Env *env) {
                    2, state->is_active ? TKBC_UI_BLACK : TKBC_UI_LIGHTGRAY);
         EndScissorMode();
 
-        Color swatch = (state->kite && state->kite->body_color.a > 0) ? state->kite->body_color : BLANK;
-        DrawCircleV(swatch_center, 8.0f, swatch);
-        DrawCircleLines((int) swatch_center.x, (int) swatch_center.y, 8.0f, TKBC_UI_BLACK);
+        // A blank swatch means a texture kite: show its texture scaled down
+        // as an icon instead of an empty circle, with no circle around it.
+        // Only the plain color swatches keep their circle (fill + outline).
+        bool texture_swatch_drawn =
+            state->kite && tkbc_kite_order_popup_draw_texture_swatch(state->kite, swatch_box);
+        if (!texture_swatch_drawn) {
+            Color swatch = (state->kite && state->kite->body_color.a > 0) ? state->kite->body_color : BLANK;
+            DrawCircleV(swatch_center, 8.0f, swatch);
+            DrawCircleLines((int) swatch_center.x, (int) swatch_center.y, 8.0f, TKBC_UI_BLACK);
+        }
     }
     EndScissorMode();
 
