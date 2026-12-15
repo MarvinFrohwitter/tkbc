@@ -183,6 +183,11 @@ static Key_Map default_keymaps[] = {
     },
 
     {
+        .description = "Play/Pauses all timelines together (combined button).",
+        .key = KEY_N,
+        .hash = KMH_TOGGLE_COMBINED_TIMELINES,
+    },
+    {
         .description = "Play/Pauses all loaded sound tracks.",
         .key = KEY_M,
         .hash = KMH_PLAY_PAUSES_SOUND,

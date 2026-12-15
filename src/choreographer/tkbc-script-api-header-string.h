@@ -9551,6 +9551,8 @@ static const char* global_api_header_string =
 "    KMH_SCRUB_FRAME_BACKWARD,\n"
 "    KMH_SCRUB_FRAME_FORWARD,\n"
 "\n"
+"    KMH_TOGGLE_COMBINED_TIMELINES,\n"
+"\n"
 "    KMH_COUNT,\n"
 "} Key_Map_Hash;\n"
 "\n"

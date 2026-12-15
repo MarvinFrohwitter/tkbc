@@ -4428,11 +4428,65 @@ bool tkbc_ui_bottom_bars_suppressed(Env *env) {
 }
 
 /**
+ * @brief Returns whether any key is currently held down.
+ *
+ * Raylib only exposes per-key state, so every physical key of the
+ * KeyboardKey enum is probed. The letter, digit, function and keypad ranges
+ * are contiguous in the enum and are checked as ranges.
+ */
+static bool tkbc_ui_any_key_down(void) {
+    for (int key = KEY_A; key <= KEY_Z; ++key) {
+        if (IsKeyDown(key)) {
+            return true;
+        }
+    }
+    for (int key = KEY_ZERO; key <= KEY_NINE; ++key) {
+        if (IsKeyDown(key)) {
+            return true;
+        }
+    }
+    for (int key = KEY_F1; key <= KEY_F12; ++key) {
+        if (IsKeyDown(key)) {
+            return true;
+        }
+    }
+    for (int key = KEY_KP_0; key <= KEY_KP_EQUAL; ++key) {
+        if (IsKeyDown(key)) {
+            return true;
+        }
+    }
+
+    static const int keys[] = {
+        KEY_SPACE,      KEY_ESCAPE,     KEY_ENTER,        KEY_TAB,         KEY_BACKSPACE,  KEY_INSERT,
+        KEY_DELETE,     KEY_RIGHT,      KEY_LEFT,         KEY_DOWN,        KEY_UP,         KEY_PAGE_UP,
+        KEY_PAGE_DOWN,  KEY_HOME,       KEY_END,          KEY_CAPS_LOCK,   KEY_SCROLL_LOCK, KEY_NUM_LOCK,
+        KEY_PRINT_SCREEN, KEY_PAUSE,    KEY_LEFT_SHIFT,   KEY_LEFT_CONTROL, KEY_LEFT_ALT,  KEY_LEFT_SUPER,
+        KEY_RIGHT_SHIFT, KEY_RIGHT_CONTROL, KEY_RIGHT_ALT, KEY_RIGHT_SUPER, KEY_KB_MENU,   KEY_APOSTROPHE,
+        KEY_COMMA,      KEY_MINUS,      KEY_PERIOD,       KEY_SLASH,       KEY_SEMICOLON,  KEY_EQUAL,
+        KEY_LEFT_BRACKET, KEY_BACKSLASH, KEY_RIGHT_BRACKET, KEY_GRAVE,     161 /* GLFW_KEY_WORLD_1 */,
+        162 /* GLFW_KEY_WORLD_2 */,
+    };
+    for (size_t i = 0; i < ARRAY_LENGTH(keys); ++i) {
+        if (IsKeyDown(keys[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
  * @brief Returns whether the bottom bars (timelines, transport buttons and
  * bracket) should currently be drawn.
+ *
+ * While any key is held down the bars stay hidden immediately and are not
+ * hoverable at all (not even inside their usual hover grace period), so
+ * flying kites with the keyboard never pops the timelines up under an idle
+ * mouse. The draw functions also drop their interaction flags on this path,
+ * so a scrub or seek drag started before the key press does not continue
+ * invisibly.
  */
 static bool tkbc_ui_bottom_bars_visible(Env *env) {
-    return tkbc_get_time() < env->bottom_bars_visible_until;
+    return !tkbc_ui_any_key_down() && tkbc_get_time() < env->bottom_bars_visible_until;
 }
 
 /**
@@ -4451,6 +4505,13 @@ static void tkbc_ui_bottom_bars_hold_visible(Env *env) {
  * The timeline, music bar, their transport buttons and the bracket all use the
  * same deadline, so they hide and reappear together. Hovering any element (or
  * dragging a bar) keeps the complete set visible.
+ *
+ * While any key is held down, nothing counts as hovered: the deadline is not
+ * refreshed and tkbc_ui_bottom_bars_visible() hides the bars right away.
+ *
+ * This function also handles the toggle keybind of the combined transport
+ * button (play/pause all timelines together), so it takes effect in the same
+ * frame the button state is drawn.
  */
 void tkbc_ui_bottom_bars_update_visibility(Env *env) {
     if (tkbc_ui_bottom_bars_suppressed(env)) {
@@ -4459,6 +4520,20 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
             env->music_tracks.elements[i].bar_interaction = false;
             env->music_tracks.elements[i].volume_interaction = false;
         }
+        return;
+    }
+
+    // KEY_N (default): press the combined transport button. Play/pauses every
+    // available timeline together, like clicking the merged button, without
+    // changing the bracket merge state. The color picker text input owns the
+    // keyboard while it is active, so it wins over this keybind.
+    if (!env->color_picker_input.is_active &&
+        tkbc_check_keymaps_full(env->keymaps, KMH_TOGGLE_COMBINED_TIMELINES, KEY_MAP_CHECK_KEY_PRESSED)) {
+        tkbc_ui_transport_toggle_combined(env, tkbc_ui_visible_music_count(env) > 0,
+                                          tkbc_ui_script_timeline_visible(env));
+    }
+
+    if (tkbc_ui_any_key_down()) {
         return;
     }
 
