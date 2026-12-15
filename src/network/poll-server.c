@@ -1288,11 +1288,27 @@ void tkbc_message_clientkites_write_to_all_send_msg_buffers(bool overwrite_is_ac
  */
 void tkbc_message_script_meta_data(Message *message, UUID script_id, size_t script_count, size_t frames_index,
                                    bool script_finished) {
+    // The script timeline timestamps are derived from the executing script's
+    // frame durations on this side, so clients only have to display them.
+    float script_elapsed = 0.0f;
+    float script_duration = 0.0f;
+    bool has_script_times = env->script != NULL && script_count > 0 &&
+                            tkbc_uuid_equals(env->script->id, script_id);
+    if (has_script_times) {
+        tkbc_script_timeline_times(env->script, frames_index, &script_elapsed, &script_duration);
+    }
+
     size_t off = tkbc_message_write_begin(message, space_get_tspace(), MESSAGE_SCRIPT_META_DATA);
     tkbc_message_write_uuid(message, space_get_tspace(), script_id);
     tkbc_message_write_u64(message, space_get_tspace(), (uint64_t) script_count);
     tkbc_message_write_u64(message, space_get_tspace(), (uint64_t) frames_index);
     tkbc_message_write_bool(message, space_get_tspace(), script_finished);
+    // Optional trailing fields for newer clients, like script_finished above:
+    // older clients stop reading after the bool and are unaffected.
+    if (has_script_times) {
+        tkbc_message_write_f32(message, space_get_tspace(), script_elapsed);
+        tkbc_message_write_f32(message, space_get_tspace(), script_duration);
+    }
     tkbc_message_write_end(message, off);
 }
 

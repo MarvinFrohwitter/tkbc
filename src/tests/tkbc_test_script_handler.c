@@ -1457,6 +1457,186 @@ Test live_editor_kite_toggle_updates_marked_actions(void) {
     return test;
 }
 
+static Frame timeline_test_frame(Action_Kind kind, float duration) {
+    Frame frame = {0};
+    frame.kind = kind;
+    frame.duration = duration;
+    frame.original_duration = duration;
+    return frame;
+}
+
+Test script_timeline_times_sums_block_durations(void) {
+    Test test = cassert_init_test("tkbc_script_timeline_times()");
+    Script script = {0};
+    space_init_capacity(&script.space, 128);
+
+    // Block 0: parallel frames take the longest duration; a QUIT mixed into
+    // the block must not stretch it.
+    {
+        Frames block = {0};
+        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_MOVE, 2.0f));
+        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_WAIT, 1.0f));
+        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_QUIT, 9.0f));
+        block.frames_index = 0;
+        space_dap(&script.space, &script, block);
+    }
+    // Block 1: the 3s frame gates the block, not the 0.5s one.
+    {
+        Frames block = {0};
+        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_MOVE_ADD, 3.0f));
+        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_ROTATION, 0.5f));
+        block.frames_index = 1;
+        space_dap(&script.space, &script, block);
+    }
+    // Block 2: a lone QUIT drives the global quit timer and takes no block
+    // time of its own.
+    {
+        Frames block = {0};
+        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_QUIT, 5.0f));
+        block.frames_index = 2;
+        space_dap(&script.space, &script, block);
+    }
+    // Block 3: plain wait.
+    {
+        Frames block = {0};
+        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_WAIT, 0.5f));
+        block.frames_index = 3;
+        space_dap(&script.space, &script, block);
+    }
+
+    // Playback counts frame->duration down; the timestamps must be taken
+    // from the original durations and stay put while a block is playing.
+    script.elements[0].elements[0].duration = 0.25f;
+
+    float elapsed = -1.0f;
+    float duration = -1.0f;
+
+    tkbc_script_timeline_times(&script, 0, &elapsed, &duration);
+    cassert_bool_eq(fabsf(elapsed - 0.0f) < 0.01f, true);
+    cassert_bool_eq(fabsf(duration - 5.5f) < 0.01f, true);
+
+    tkbc_script_timeline_times(&script, 1, &elapsed, &duration);
+    cassert_bool_eq(fabsf(elapsed - 2.0f) < 0.01f, true);
+
+    tkbc_script_timeline_times(&script, 2, &elapsed, &duration);
+    cassert_bool_eq(fabsf(elapsed - 5.0f) < 0.01f, true);
+
+    // The lone QUIT block adds nothing, so block 3 starts at the same time.
+    tkbc_script_timeline_times(&script, 3, &elapsed, &duration);
+    cassert_bool_eq(fabsf(elapsed - 5.0f) < 0.01f, true);
+
+    tkbc_script_timeline_times(&script, 4, &elapsed, &duration);
+    cassert_bool_eq(fabsf(elapsed - 5.5f) < 0.01f, true);
+
+    // Past the end clamps to the total instead of running ahead of it.
+    tkbc_script_timeline_times(&script, 99, &elapsed, &duration);
+    cassert_bool_eq(fabsf(elapsed - 5.5f) < 0.01f, true);
+    cassert_bool_eq(fabsf(duration - 5.5f) < 0.01f, true);
+
+    tkbc_script_timeline_times(NULL, 3, &elapsed, &duration);
+    cassert_bool_eq(fabsf(elapsed) < 0.01f, true);
+    cassert_bool_eq(fabsf(duration) < 0.01f, true);
+
+    space_free_space(&script.space);
+    space_free_space(&script.upscale_space);
+    return test;
+}
+
+Test script_upscaled_timeline_times_maps_server_index(void) {
+    Test test = cassert_init_test("tkbc_script_upscaled_timeline_times()");
+    Script script = {0};
+    space_init_capacity(&script.space, 128);
+
+    // At 60fps: 2s -> 120 slices, an instant block -> 1 slice, and a 1s block
+    // (the 0.5s frame runs inside it) -> 60 slices. 181 slices in total.
+    {
+        Frames block = {0};
+        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_MOVE, 2.0f));
+        block.frames_index = 0;
+        space_dap(&script.space, &script, block);
+    }
+    {
+        Frames block = {0};
+        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_MOVE, 0.0f));
+        block.frames_index = 1;
+        space_dap(&script.space, &script, block);
+    }
+    {
+        Frames block = {0};
+        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_WAIT, 1.0f));
+        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_MOVE, 0.5f));
+        block.frames_index = 2;
+        space_dap(&script.space, &script, block);
+    }
+
+    float elapsed = -1.0f;
+    float duration = -1.0f;
+
+    cassert_bool_eq(tkbc_script_upscaled_timeline_times(&script, 0, 181, 60.0f, &elapsed, &duration), true);
+    cassert_bool_eq(fabsf(elapsed - 0.0f) < 0.01f, true);
+    cassert_bool_eq(fabsf(duration - 3.0f) < 0.01f, true);
+
+    cassert_bool_eq(tkbc_script_upscaled_timeline_times(&script, 60, 181, 60.0f, &elapsed, &duration), true);
+    cassert_bool_eq(fabsf(elapsed - 1.0f) < 0.01f, true);
+
+    cassert_bool_eq(tkbc_script_upscaled_timeline_times(&script, 119, 181, 60.0f, &elapsed, &duration), true);
+    cassert_bool_eq(fabsf(elapsed - 119.0f / 60.0f) < 0.01f, true);
+
+    // The instant block is a single slice starting at 2s and adds no time.
+    cassert_bool_eq(tkbc_script_upscaled_timeline_times(&script, 120, 181, 60.0f, &elapsed, &duration), true);
+    cassert_bool_eq(fabsf(elapsed - 2.0f) < 0.01f, true);
+    cassert_bool_eq(tkbc_script_upscaled_timeline_times(&script, 122, 181, 60.0f, &elapsed, &duration), true);
+    cassert_bool_eq(fabsf(elapsed - (2.0f + 1.0f / 60.0f)) < 0.01f, true);
+
+    cassert_bool_eq(tkbc_script_upscaled_timeline_times(&script, 180, 181, 60.0f, &elapsed, &duration), true);
+    cassert_bool_eq(fabsf(elapsed - (2.0f + 59.0f / 60.0f)) < 0.01f, true);
+
+    // The index past the last slice is the end of the script.
+    cassert_bool_eq(tkbc_script_upscaled_timeline_times(&script, 181, 181, 60.0f, &elapsed, &duration), true);
+    cassert_bool_eq(fabsf(elapsed - 3.0f) < 0.01f, true);
+
+    // A slice count the authored blocks cannot reproduce is reported as a
+    // mismatch, but the authored total is still handed out for fallbacks.
+    cassert_bool_eq(tkbc_script_upscaled_timeline_times(&script, 60, 182, 60.0f, &elapsed, &duration), false);
+    cassert_bool_eq(fabsf(duration - 3.0f) < 0.01f, true);
+
+    cassert_bool_eq(tkbc_script_upscaled_timeline_times(&script, 60, 181, 0.0f, &elapsed, &duration), false);
+    cassert_bool_eq(tkbc_script_upscaled_timeline_times(NULL, 60, 181, 60.0f, &elapsed, &duration), false);
+
+    space_free_space(&script.space);
+    space_free_space(&script.upscale_space);
+    return test;
+}
+
+Test script_upscaled_timeline_times_caps_block_steps(void) {
+    Test test = cassert_init_test("tkbc_script_upscaled_timeline_times(cap)");
+    Script script = {0};
+    space_init_capacity(&script.space, 128);
+
+    // 200s at 60fps would be 12000 slices; upscaling caps one block at 10000
+    // slices of 0.02s, and the mapping must reproduce exactly that cap.
+    {
+        Frames block = {0};
+        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_WAIT, 200.0f));
+        block.frames_index = 0;
+        space_dap(&script.space, &script, block);
+    }
+
+    float elapsed = -1.0f;
+    float duration = -1.0f;
+
+    cassert_bool_eq(tkbc_script_upscaled_timeline_times(&script, 5000, 10000, 60.0f, &elapsed, &duration), true);
+    cassert_bool_eq(fabsf(elapsed - 100.0f) < 0.01f, true);
+    cassert_bool_eq(fabsf(duration - 200.0f) < 0.01f, true);
+
+    cassert_bool_eq(tkbc_script_upscaled_timeline_times(&script, 5000, 12000, 60.0f, &elapsed, &duration), false);
+    cassert_bool_eq(fabsf(duration - 200.0f) < 0.01f, true);
+
+    space_free_space(&script.space);
+    space_free_space(&script.upscale_space);
+    return test;
+}
+
 /**
  * @brief Run all script handler unit tests.
  *
@@ -1491,4 +1671,7 @@ void tkbc_test_script_handler(Tests *tests) {
     cassert_dap(tests, fresh_load_clears_previous_kite_positions());
     cassert_dap(tests, live_editor_apply_keeps_running_script_loaded());
     cassert_dap(tests, live_editor_kite_toggle_updates_marked_actions());
+    cassert_dap(tests, script_timeline_times_sums_block_durations());
+    cassert_dap(tests, script_upscaled_timeline_times_maps_server_index());
+    cassert_dap(tests, script_upscaled_timeline_times_caps_block_steps());
 }

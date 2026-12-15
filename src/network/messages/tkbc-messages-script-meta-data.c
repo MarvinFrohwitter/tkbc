@@ -41,6 +41,27 @@ bool tkbc_messages_script_meta_data(Message *reader) {
         }
     }
 
+    // Optional trailing script timestamps (seconds at frames_index and in
+    // total) sent by newer servers when they execute the script. Older
+    // servers stop after the finished bool; then the times stay invalid and
+    // the timeline derives them locally from the received script frames.
+    float parsed_elapsed = 0.0f;
+    float parsed_duration = 0.0f;
+    bool parsed_times_valid = false;
+    if (reader->i < reader->count) {
+        float elapsed_value = 0.0f;
+        float duration_value = 0.0f;
+        if (tkbc_message_read_f32(reader, &elapsed_value) && tkbc_message_read_f32(reader, &duration_value)) {
+            // Reject negative and NaN values from a broken peer; a duration
+            // behind the elapsed time is clamped up to it.
+            if (elapsed_value >= 0.0f && duration_value >= 0.0f) {
+                parsed_elapsed = elapsed_value;
+                parsed_duration = duration_value < elapsed_value ? elapsed_value : duration_value;
+                parsed_times_valid = true;
+            }
+        }
+    }
+
     // Reset through the shared helper so the local view, the frame cursor
     // and the finished flag are cleared in one place. Afterwards the parsed
     // server tracking is applied on the clean state.
@@ -48,6 +69,9 @@ bool tkbc_messages_script_meta_data(Message *reader) {
     env->server_script_id = parsed_id;
     env->server_script_frames_count = parsed_count;
     env->server_script_frames_index = parsed_index;
+    env->server_script_elapsed = parsed_elapsed;
+    env->server_script_duration = parsed_duration;
+    env->server_script_times_valid = parsed_times_valid;
     env->script_finished = parsed_finished;
 
     if (tkbc_uuid_is_nil(parsed_id)) {

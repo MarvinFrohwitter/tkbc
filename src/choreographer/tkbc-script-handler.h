@@ -76,6 +76,9 @@ void tkbc_restore_script_frame_states(Env *env);
 void tkbc_scrub_frames(Env *env);
 
 float tkbc_original_duration_across_frames_collection(const Frames *frames);
+void tkbc_script_timeline_times(const Script *script, size_t frames_index, float *elapsed, float *duration);
+bool tkbc_script_upscaled_timeline_times(const Script *script, size_t frames_index, size_t frames_count, float fps,
+                                         float *elapsed, float *duration);
 size_t tkbc_upscale_step_count(float duration, float fps);
 void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps);
 void tkbc_simulate_script_and_bake_positions(Env *env, Space *tspace, Script *script);

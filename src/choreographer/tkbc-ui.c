@@ -4175,7 +4175,7 @@ static bool tkbc_ui_circle_button_hit(Vector2 center, float radius, Vector2 mous
 /**
  * @brief Formats a music position as M:SS, or H:MM:SS for long tracks.
  */
-static void tkbc_ui_format_music_time(float seconds, char *buffer, size_t buffer_size) {
+static void tkbc_ui_format_time(float seconds, char *buffer, size_t buffer_size) {
     if (!(seconds > 0.0f)) {
         seconds = 0.0f;
     }
@@ -4196,7 +4196,7 @@ static void tkbc_ui_format_music_time(float seconds, char *buffer, size_t buffer
  * @brief Draws a music time label on top of the seek bar with a subtle shadow
  * so it stays readable over both the played and unplayed parts.
  */
-static void tkbc_ui_draw_music_time(Env *env, const char *text, Vector2 position, int font_size, float spacing) {
+static void tkbc_ui_draw_time(Env *env, const char *text, Vector2 position, int font_size, float spacing) {
     Vector2 shadow_position = {position.x + 1.0f, position.y + 1.0f};
     DrawTextEx(env->font, text, shadow_position, (float) font_size, spacing, TKBC_UI_BLACK);
     DrawTextEx(env->font, text, position, (float) font_size, spacing, TKBC_UI_WHITE);
@@ -4622,6 +4622,77 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
 }
 
 /**
+ * @brief Resolves the script timestamp at one timeline index.
+ *
+ * Offline the loaded script's own frame durations are summed. Online the
+ * server-reported times are used when the requested index is the one the
+ * server reported; for every other index (the scrub hover preview) the times
+ * are taken from the script copy this side received, whose authored blocks
+ * are mapped onto the server's upscaled index. The server-reported duration
+ * scaled by the index fraction is the last resort when neither the local
+ * copy nor an exact server index is available.
+ *
+ * @param env The global state of the application.
+ * @param frames_index The timeline index whose start time is requested.
+ *        An index at or past frames_index_count reports the total duration.
+ * @param frames_index_count The total amount of timeline indices.
+ * @param elapsed Receives the seconds before frames_index.
+ * @param duration Receives the total script seconds.
+ * @return True when a timestamp could be resolved, otherwise false.
+ */
+static bool tkbc_ui_script_time_at(Env *env, size_t frames_index, size_t frames_index_count, float *elapsed,
+                                   float *duration) {
+    *elapsed = 0.0f;
+    *duration = 0.0f;
+
+    if (tkbc_uuid_is_nil(env->server_script_id)) {
+        if (!env->script) {
+            return false;
+        }
+        tkbc_script_timeline_times(env->script, frames_index, elapsed, duration);
+        return true;
+    }
+
+    Script *script = tkbc_find_script_by_id(env, env->server_script_id);
+    float local_duration = 0.0f;
+    if (script) {
+        if (script->count == frames_index_count) {
+            // The local copy is already stored as the timeline the server
+            // index addresses (e.g. all blocks needed no upscaling).
+            tkbc_script_timeline_times(script, frames_index, elapsed, duration);
+            return true;
+        }
+        float mapped_elapsed = 0.0f;
+        if (tkbc_script_upscaled_timeline_times(script, frames_index, frames_index_count, TARGET_FPS, &mapped_elapsed,
+                                                &local_duration)) {
+            *elapsed = mapped_elapsed;
+            *duration = local_duration;
+            return true;
+        }
+    }
+
+    if (env->server_script_times_valid) {
+        *duration = env->server_script_duration;
+        if (frames_index == env->server_script_frames_index) {
+            *elapsed = env->server_script_elapsed;
+        } else if (frames_index_count > 0) {
+            float progress = tkbc_clamp((float) frames_index / (float) frames_index_count, 0.0f, 1.0f);
+            *elapsed = (*duration) * progress;
+        }
+        return true;
+    }
+
+    if (local_duration > 0.0f && frames_index_count > 0) {
+        float progress = tkbc_clamp((float) frames_index / (float) frames_index_count, 0.0f, 1.0f);
+        *elapsed = local_duration * progress;
+        *duration = local_duration;
+        return true;
+    }
+
+    return false;
+}
+
+/**
  * @brief The function provides the timeline UI slider to change the current
  * displayed frame of a script.
  */
@@ -4761,6 +4832,37 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
         DrawRectangleRec(env->timeline_front, TKBC_UI_TEAL);
     }
 
+    // Script timestamps like on the music bars: the elapsed time at the
+    // beginning and the total duration at the end of the bar. Both are summed
+    // from the frame durations, offline and online alike.
+    int time_font_size = (int) fmaxf(10.0f, floorf(env->timeline_base.height * 0.62f));
+    const float time_spacing = 1.0f;
+    float script_elapsed = 0.0f;
+    float script_duration = 0.0f;
+    bool has_script_times =
+        tkbc_ui_script_time_at(env, frames_index, frames_index_count, &script_elapsed, &script_duration);
+    if (has_script_times) {
+        char current_time_text[32] = {0};
+        char total_time_text[32] = {0};
+        tkbc_ui_format_time(script_elapsed, current_time_text, sizeof(current_time_text));
+        tkbc_ui_format_time(script_duration, total_time_text, sizeof(total_time_text));
+
+        float time_padding = fmaxf(4.0f, env->timeline_base.height * 0.18f);
+        Vector2 current_size = MeasureTextEx(env->font, current_time_text, (float) time_font_size, time_spacing);
+        Vector2 total_size = MeasureTextEx(env->font, total_time_text, (float) time_font_size, time_spacing);
+        Vector2 current_position = {
+            .x = env->timeline_base.x + time_padding,
+            .y = env->timeline_base.y + (env->timeline_base.height - current_size.y) * 0.5f,
+        };
+        Vector2 total_position = {
+            .x = env->timeline_base.x + env->timeline_base.width - time_padding - total_size.x,
+            .y = env->timeline_base.y + (env->timeline_base.height - total_size.y) * 0.5f,
+        };
+
+        tkbc_ui_draw_time(env, current_time_text, current_position, time_font_size, time_spacing);
+        tkbc_ui_draw_time(env, total_time_text, total_position, time_font_size, time_spacing);
+    }
+
     if (show_bracket) {
         tkbc_ui_draw_transport_bracket(bracket, linked, bracket_hovered);
     }
@@ -4773,6 +4875,32 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
                                       merged_hovered);
     } else {
         tkbc_ui_draw_transport_button(script_center, script_radius, script_playing, script_button_hovered);
+    }
+
+    // While hovering or dragging, preview the script time at the mouse like
+    // the music seek bars preview their seek position. The mouse fraction is
+    // mapped onto the timeline index first, because blocks of different
+    // durations make the fraction alone meaningless as a time.
+    if (has_script_times && env->timeline_base.width > 0 && (bar_hovered || env->timeline_interaction)) {
+        float seek_progress = tkbc_clamp((mouse_pos.x - env->timeline_base.x) / env->timeline_base.width, 0.0f, 1.0f);
+        size_t hover_index = seek_progress >= 1.0f ? frames_index_count
+                                                   : (size_t) (seek_progress * (float) frames_index_count);
+
+        float hover_elapsed = 0.0f;
+        float hover_duration = 0.0f;
+        if (tkbc_ui_script_time_at(env, hover_index, frames_index_count, &hover_elapsed, &hover_duration)) {
+            char seek_time_text[32] = {0};
+            tkbc_ui_format_time(hover_elapsed, seek_time_text, sizeof(seek_time_text));
+
+            float seek_x = env->timeline_base.x + seek_progress * env->timeline_base.width;
+            DrawLineEx((Vector2){seek_x, env->timeline_base.y},
+                       (Vector2){seek_x, env->timeline_base.y + env->timeline_base.height}, 1.0f, TKBC_UI_WHITE_ALPHA);
+
+            Vector2 seek_size = MeasureTextEx(env->font, seek_time_text, (float) time_font_size, time_spacing);
+            float tooltip_padding = 6.0f;
+            tkbc_draw_tool_tip(env, env->font, mouse_pos, seek_size.x + tooltip_padding, seek_size.y, seek_time_text,
+                               time_font_size, time_spacing, tooltip_padding / 2);
+        }
     }
 }
 
@@ -4900,8 +5028,8 @@ void tkbc_ui_music_bar(Env *env) {
         // the seek area. The file name is centered in the seek area.
         char current_time_text[32] = {0};
         char total_time_text[32] = {0};
-        tkbc_ui_format_music_time(played, current_time_text, sizeof(current_time_text));
-        tkbc_ui_format_music_time(length, total_time_text, sizeof(total_time_text));
+        tkbc_ui_format_time(played, current_time_text, sizeof(current_time_text));
+        tkbc_ui_format_time(length, total_time_text, sizeof(total_time_text));
 
         int time_font_size = (int) fmaxf(10.0f, floorf(bar.height * 0.62f));
         const float time_spacing = 1.0f;
@@ -4925,9 +5053,9 @@ void tkbc_ui_music_bar(Env *env) {
             .y = bar.y + (bar.height - file_name_size.y) * 0.5f,
         };
 
-        tkbc_ui_draw_music_time(env, current_time_text, current_position, time_font_size, time_spacing);
-        tkbc_ui_draw_music_time(env, total_time_text, total_position, time_font_size, time_spacing);
-        tkbc_ui_draw_music_time(env, file_name, file_name_position, time_font_size, time_spacing);
+        tkbc_ui_draw_time(env, current_time_text, current_position, time_font_size, time_spacing);
+        tkbc_ui_draw_time(env, total_time_text, total_position, time_font_size, time_spacing);
+        tkbc_ui_draw_time(env, file_name, file_name_position, time_font_size, time_spacing);
 
         tkbc_ui_draw_music_volume(track, bar);
 
@@ -4938,7 +5066,7 @@ void tkbc_ui_music_bar(Env *env) {
             float seek_time = seek_progress * length;
 
             char seek_time_text[32] = {0};
-            tkbc_ui_format_music_time(seek_time, seek_time_text, sizeof(seek_time_text));
+            tkbc_ui_format_time(seek_time, seek_time_text, sizeof(seek_time_text));
 
             float seek_x = seek_rect.x + seek_progress * seek_rect.width;
             DrawLineEx((Vector2){seek_x, bar.y}, (Vector2){seek_x, bar.y + bar.height}, 1.0f, TKBC_UI_WHITE_ALPHA);

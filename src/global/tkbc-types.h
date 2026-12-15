@@ -708,6 +708,12 @@ typedef struct {
                                         // the server is currently executing.
     size_t server_script_frames_count;  // Representation of the amount of
                                         // frames in the current script.
+    float server_script_elapsed;        // Script time in seconds at server_script_frames_index, as
+                                        // reported by the server in MESSAGE_SCRIPT_META_DATA.
+    float server_script_duration;       // Total script time in seconds reported by the server.
+    bool server_script_times_valid;     // True when the server sent elapsed/duration times. False for
+                                        // older servers; the UI then derives the times locally from
+                                        // the frames of the script it received from the server.
     UUID server_script_id;              // Representation of the current script the server
                                         // executes. The nil uuid represents the state where
                                         // no script is loaded.

@@ -276,6 +276,14 @@ typedef enum {
  *
  *****
  * MESSAGE_SCRIPT_META_DATA -> uuid script_id -> uint64 script_count -> uint64 frames_index
+ *                          -> bool script_finished
+ *                          -> [ f32 script_elapsed -> f32 script_duration ]
+ *
+ * The bracketed timestamps are optional trailing fields (seconds at
+ * frames_index and in total, derived by the server from the executing
+ * script's frame durations) and are only sent while the server executes the
+ * named script. Readers accept their absence, for older senders and for the
+ * nil-script broadcasts, and derive the times locally instead.
  *****
  */
 

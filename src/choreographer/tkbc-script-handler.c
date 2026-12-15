@@ -1365,6 +1365,9 @@ void tkbc_unload_script(Env *env) {
     env->server_script_id = tkbc_uuid_nil();
     env->server_script_frames_count = 0;
     env->server_script_frames_index = 0;
+    env->server_script_elapsed = 0.0f;
+    env->server_script_duration = 0.0f;
+    env->server_script_times_valid = false;
     env->script_finished = true;
     env->frames = NULL;
     env->script = NULL;
@@ -1467,6 +1470,9 @@ int tkbc_unload_script_from_memory(Env *env, UUID script_id) {
         env->server_script_id = tkbc_uuid_nil();
         env->server_script_frames_count = 0;
         env->server_script_frames_index = 0;
+        env->server_script_elapsed = 0.0f;
+        env->server_script_duration = 0.0f;
+        env->server_script_times_valid = false;
     }
 
     return ok;
@@ -1579,6 +1585,10 @@ float tkbc_original_duration_across_frames_collection(const Frames *frames) {
     return max;
 }
 
+// Safety cap for upscaling one block: so many steps are ~166s at 60fps and
+// still scrub smoothly, while a pathological WAIT cannot OOM the script.
+#define TKBC_UPSCALE_MAX_STEPS_PER_BLOCK 10000
+
 /**
  * @brief Returns how many timeline steps a duration needs at the given fps.
  *
@@ -1596,6 +1606,126 @@ size_t tkbc_upscale_step_count(float duration, float fps) {
         n = 1;
     }
     return n;
+}
+
+/**
+ * @brief Computes the script time at one block of the stored timeline.
+ *
+ * A block runs its frames in parallel, so it takes as long as its longest
+ * frame (see tkbc_original_duration_across_frames_collection) and the script
+ * time is the sum of the block durations in front of it. The unmodified
+ * original durations are used because frame->duration counts down during
+ * playback. Works for authored blocks and for the per-tick slices of an
+ * upscaled timeline alike, as long as frames_index addresses the blocks as
+ * they are stored in script->elements. An index at or past the last block
+ * reports the total duration as elapsed.
+ *
+ * @param script The script whose stored blocks are summed. May be NULL.
+ * @param frames_index The block whose start time is requested.
+ * @param elapsed Receives the seconds before frames_index. May be NULL.
+ * @param duration Receives the total script seconds. May be NULL.
+ */
+void tkbc_script_timeline_times(const Script *script, size_t frames_index, float *elapsed, float *duration) {
+    float before = 0.0f;
+    float total = 0.0f;
+
+    if (script) {
+        for (size_t i = 0; i < script->count; ++i) {
+            float block_duration = tkbc_original_duration_across_frames_collection(&script->elements[i]);
+            total += block_duration;
+            if (i < frames_index) {
+                before += block_duration;
+            }
+        }
+        if (frames_index >= script->count) {
+            before = total;
+        }
+    }
+
+    if (elapsed) {
+        *elapsed = before;
+    }
+    if (duration) {
+        *duration = total;
+    }
+}
+
+/**
+ * @brief Computes the script time at one index of the upscaled timeline.
+ *
+ * A client that does not execute the server script itself only holds the
+ * authored (non-upscaled) blocks, while the server index counts the per-tick
+ * slices created by tkbc_upscale_script. This reproduces that expansion block
+ * by block: every authored block contributes its longest frame duration,
+ * spread evenly over its slices. Slices before frames_index are counted as
+ * elapsed; an index at or past the reproduced slice count reports the total
+ * duration as elapsed.
+ *
+ * The outputs are always filled (best effort) for a non-empty script. False
+ * is returned when script is NULL, fps is not positive, the script has no
+ * blocks, or the reproduced slice count does not match frames_count (when
+ * non-zero) - e.g. the local copy does not describe the timeline the server
+ * index refers to.
+ *
+ * @param script The script holding the authored blocks (or their originals).
+ * @param frames_index The upscaled slice whose start time is requested.
+ * @param frames_count The total upscaled slice count, 0 to skip the check.
+ * @param fps The fps the server upscaled with, usually TARGET_FPS.
+ * @param elapsed Receives the seconds before frames_index. May be NULL.
+ * @param duration Receives the total authored script seconds. May be NULL.
+ * @return True when the reproduced slice count matches frames_count.
+ */
+bool tkbc_script_upscaled_timeline_times(const Script *script, size_t frames_index, size_t frames_count, float fps,
+                                         float *elapsed, float *duration) {
+    float before = 0.0f;
+    float total = 0.0f;
+    bool found = false;
+
+    if (!script || fps <= 0.0f) {
+        if (elapsed) *elapsed = 0.0f;
+        if (duration) *duration = 0.0f;
+        return false;
+    }
+
+    // The authored blocks are the upscale source either way, exactly like in
+    // tkbc_upscale_script.
+    const Frames *source = script->original_elements ? script->original_elements : script->elements;
+    size_t source_count = script->original_elements ? script->original_count : script->count;
+    if (!source || source_count == 0) {
+        if (elapsed) *elapsed = 0.0f;
+        if (duration) *duration = 0.0f;
+        return false;
+    }
+
+    size_t upscaled_index = 0;
+    for (size_t b = 0; b < source_count; ++b) {
+        float block_duration = tkbc_original_duration_across_frames_collection(&source[b]);
+        size_t steps = tkbc_upscale_step_count(block_duration, fps);
+        if (steps > TKBC_UPSCALE_MAX_STEPS_PER_BLOCK) {
+            steps = TKBC_UPSCALE_MAX_STEPS_PER_BLOCK;
+        }
+
+        if (!found && frames_index < upscaled_index + steps) {
+            before = total + (float) (frames_index - upscaled_index) * (block_duration / (float) steps);
+            found = true;
+        }
+
+        total += block_duration;
+        upscaled_index += steps;
+    }
+
+    if (!found) {
+        before = total;
+    }
+
+    if (elapsed) {
+        *elapsed = before;
+    }
+    if (duration) {
+        *duration = total;
+    }
+
+    return frames_count == 0 || upscaled_index == frames_count;
 }
 
 /**
@@ -1984,11 +2114,9 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
         Frames *base_frames = &source[b];
 
         float D = tkbc_original_duration_across_frames_collection(base_frames);
-#define UPSACEL_LIMIT 10000
         size_t N = tkbc_upscale_step_count(D, fps);
         // Safety cap so a pathological WAIT (e.g. 1000s) cannot OOM the script.
-        // 10000 steps are ~166s at 60fps and still scrub smoothly.
-        if (N > UPSACEL_LIMIT) N = UPSACEL_LIMIT;
+        if (N > TKBC_UPSCALE_MAX_STEPS_PER_BLOCK) N = TKBC_UPSCALE_MAX_STEPS_PER_BLOCK;
 
         // Collect motion kite ids and wait/quit presence. QUIT frames are
         // tracked separately: a QUIT in a multi-frame block finishes
@@ -3036,7 +3164,9 @@ void tkbc_live_editor_normalize_set_flags(Live_Editor *editor) {
  */
 static void live_restore_executing_script(Env *env, UUID script_id, bool had_frames, Index frames_index,
                                           bool script_finished, bool script_loading, UUID server_script_id,
-                                          size_t server_frames_count, size_t server_frames_index) {
+                                          size_t server_frames_count, size_t server_frames_index,
+                                          float server_script_elapsed, float server_script_duration,
+                                          bool server_script_times_valid) {
     if (tkbc_load_script_id(env, script_id, false)) {
         if (had_frames) {
             // A scrub restores the frame durations and the kite geometry for
@@ -3054,6 +3184,9 @@ static void live_restore_executing_script(Env *env, UUID script_id, bool had_fra
     env->server_script_id = server_script_id;
     env->server_script_frames_count = server_frames_count;
     env->server_script_frames_index = server_frames_index;
+    env->server_script_elapsed = server_script_elapsed;
+    env->server_script_duration = server_script_duration;
+    env->server_script_times_valid = server_script_times_valid;
 }
 
 /**
@@ -3093,6 +3226,9 @@ void tkbc_live_editor_apply_actions(Env *env) {
     UUID server_script_id = env->server_script_id;
     size_t server_frames_count = env->server_script_frames_count;
     size_t server_frames_index = env->server_script_frames_index;
+    float server_script_elapsed = env->server_script_elapsed;
+    float server_script_duration = env->server_script_duration;
+    bool server_script_times_valid = env->server_script_times_valid;
 
     if (env->script && tkbc_uuid_equals(env->script->id, editor->script_id)) {
         was_executing_edited_script = true;
@@ -3168,7 +3304,8 @@ void tkbc_live_editor_apply_actions(Env *env) {
         tkbc_reset_script_scratch_creation(env);
         if (was_executing_edited_script) {
             live_restore_executing_script(env, loaded_script_id, had_frames, frames_index, script_finished,
-                                          script_loading, server_script_id, server_frames_count, server_frames_index);
+                                          script_loading, server_script_id, server_frames_count, server_frames_index,
+                                          server_script_elapsed, server_script_duration, server_script_times_valid);
         }
         return;
     }
@@ -3178,7 +3315,8 @@ void tkbc_live_editor_apply_actions(Env *env) {
         tkbc_reset_script_scratch_creation(env);
         if (was_executing_edited_script) {
             live_restore_executing_script(env, loaded_script_id, had_frames, frames_index, script_finished,
-                                          script_loading, server_script_id, server_frames_count, server_frames_index);
+                                          script_loading, server_script_id, server_frames_count, server_frames_index,
+                                          server_script_elapsed, server_script_duration, server_script_times_valid);
         }
         return;
     }
@@ -3231,7 +3369,8 @@ void tkbc_live_editor_apply_actions(Env *env) {
 
     if (was_executing_edited_script) {
         live_restore_executing_script(env, loaded_script_id, had_frames, frames_index, script_finished, script_loading,
-                                      server_script_id, server_frames_count, server_frames_index);
+                                      server_script_id, server_frames_count, server_frames_index,
+                                      server_script_elapsed, server_script_duration, server_script_times_valid);
     }
 }
 
