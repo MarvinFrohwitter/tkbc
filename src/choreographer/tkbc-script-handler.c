@@ -1479,6 +1479,41 @@ int tkbc_unload_script_from_memory(Env *env, UUID script_id) {
 }
 
 /**
+ * @brief Deletes one script the way the script menu does.
+ *
+ * The script is unloaded from local memory in both modes (offline this also
+ * clears the loaded view and restores free-fly visibility) and its id is
+ * queued in pending_script_deletes, which the client drains into a
+ * MESSAGE_SCRIPT_DELETE for the server; offline nobody drains it and the
+ * queue is simply dropped, leaving the local deletion. Deleting the running
+ * script (the loaded script offline, the server script online) also sets
+ * new_script_selected, so the client switches to the non-script view with
+ * MESSAGE_SCRIPT_NEXT (nil id) right away. Callers that delete several
+ * scripts in a row re-apply their accumulated running flag after the loop,
+ * because this function reports only the script it was given.
+ *
+ * @param env The global state of the application.
+ * @param script_id The script to delete.
+ * @return True when the deletion was queued, otherwise false for a nil id.
+ */
+bool tkbc_delete_script(Env *env, UUID script_id) {
+    if (!env || tkbc_uuid_is_nil(script_id)) {
+        return false;
+    }
+
+    bool deleted_running_script = (env->script && tkbc_uuid_equals(env->script->id, script_id)) ||
+                                  tkbc_uuid_equals(env->server_script_id, script_id);
+    env->new_script_selected = deleted_running_script;
+
+    tkbc_unload_script_from_memory(env, script_id);
+    // Queue the deletion so the client informs the server about it via
+    // MESSAGE_SCRIPT_DELETE. The server then deletes the script as well and
+    // broadcasts the same message to all other clients.
+    tkbc_dap(&env->pending_script_deletes, script_id);
+    return true;
+}
+
+/**
  * @brief The function can be used to export all scripts to disk that are tagged selected.
  *
  * @param env The global state of the application.

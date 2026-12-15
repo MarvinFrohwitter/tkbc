@@ -1637,6 +1637,78 @@ Test script_upscaled_timeline_times_caps_block_steps(void) {
     return test;
 }
 
+Test delete_script_deletes_locally_and_queues_for_server(void) {
+    Test test = cassert_init_test("tkbc_delete_script()");
+
+    // Running script: loaded locally and executed by the server at once, so
+    // the delete must unload both views, queue the server deletion and ask
+    // for the switch to the non-script view.
+    {
+        Env env = {0};
+        Script script = {0};
+        script.id = tkbc_uuid_from_number(77);
+        tkbc_dap(&env.scripts, script);
+        env.script = &env.scripts.elements[0];
+        env.server_script_id = script.id;
+        env.server_script_frames_count = 180;
+        env.server_script_frames_index = 5;
+        env.server_script_elapsed = 0.5f;
+        env.server_script_duration = 3.0f;
+        env.server_script_times_valid = true;
+
+        cassert_bool_eq(tkbc_delete_script(&env, script.id), true);
+        cassert_size_t_eq(env.scripts.count, (size_t) 0);
+        cassert_bool_eq(env.script == NULL, true);
+        cassert_bool_eq(tkbc_uuid_is_nil(env.server_script_id), true);
+        cassert_size_t_eq(env.server_script_frames_count, (size_t) 0);
+        cassert_size_t_eq(env.server_script_frames_index, (size_t) 0);
+        cassert_bool_eq(env.server_script_times_valid, false);
+        cassert_bool_eq(env.new_script_selected, true);
+        cassert_size_t_eq(env.pending_script_deletes.count, (size_t) 1);
+        cassert_bool_eq(tkbc_uuid_equals(env.pending_script_deletes.elements[0], script.id), true);
+
+        free(env.scripts.elements);
+        free(env.pending_script_deletes.elements);
+    }
+
+    // Script that is not running: deleted and queued the same way, but the
+    // current view must not be switched.
+    {
+        Env env = {0};
+        Script running = {0};
+        running.id = tkbc_uuid_from_number(77);
+        tkbc_dap(&env.scripts, running);
+        Script other = {0};
+        other.id = tkbc_uuid_from_number(78);
+        tkbc_dap(&env.scripts, other);
+
+        cassert_bool_eq(tkbc_delete_script(&env, other.id), true);
+        cassert_size_t_eq(env.scripts.count, (size_t) 1);
+        cassert_bool_eq(tkbc_uuid_equals(env.scripts.elements[0].id, running.id), true);
+        cassert_bool_eq(env.script == NULL, true);
+        cassert_bool_eq(env.new_script_selected, false);
+        cassert_size_t_eq(env.pending_script_deletes.count, (size_t) 1);
+        cassert_bool_eq(tkbc_uuid_equals(env.pending_script_deletes.elements[0], other.id), true);
+
+        free(env.scripts.elements);
+        free(env.pending_script_deletes.elements);
+    }
+
+    // A nil id deletes nothing and queues nothing.
+    {
+        Env env = {0};
+        env.new_script_selected = true;
+
+        cassert_bool_eq(tkbc_delete_script(&env, tkbc_uuid_nil()), false);
+        cassert_size_t_eq(env.pending_script_deletes.count, (size_t) 0);
+        cassert_bool_eq(env.new_script_selected, true);
+
+        free(env.pending_script_deletes.elements);
+    }
+
+    return test;
+}
+
 /**
  * @brief Run all script handler unit tests.
  *
@@ -1674,4 +1746,5 @@ void tkbc_test_script_handler(Tests *tests) {
     cassert_dap(tests, script_timeline_times_sums_block_durations());
     cassert_dap(tests, script_upscaled_timeline_times_maps_server_index());
     cassert_dap(tests, script_upscaled_timeline_times_caps_block_steps());
+    cassert_dap(tests, delete_script_deletes_locally_and_queues_for_server());
 }

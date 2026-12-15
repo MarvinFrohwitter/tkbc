@@ -1464,11 +1464,10 @@ static size_t tkbc_script_menu_delete_selected(Env *env) {
             tkbc_uuid_equals(env->server_script_id, deleted_script_id)) {
             deleted_running_script = true;
         }
-        tkbc_unload_script_from_memory(env, deleted_script_id);
-        // Queue the deletion so the client informs the server about it via
-        // MESSAGE_SCRIPT_DELETE. The server then deletes the script as well
-        // and broadcasts the same message to all other clients.
-        tkbc_dap(&env->pending_script_deletes, deleted_script_id);
+        // tkbc_delete_script() unloads locally and queues the deletion for
+        // MESSAGE_SCRIPT_DELETE; new_script_selected is re-applied from the
+        // accumulated flag after the loop, since it covers every deletion.
+        tkbc_delete_script(env, deleted_script_id);
         deleted += 1;
     }
 
@@ -1826,23 +1825,16 @@ bool tkbc_ui_script_menu(Env *env) {
                     DrawCircleV(circle_center, delete_circle_radius, TKBC_UI_PURPLE_ALPHA);
 
                     UUID deleted_script_id = env->scripts.elements[box].id;
-                    bool deleted_running_script =
-                        (env->script && tkbc_uuid_equals(env->script->id, deleted_script_id)) ||
-                        tkbc_uuid_equals(env->server_script_id, deleted_script_id);
 
-                    // If the displayed script is gone, queue the immediate
-                    // switch to the non-script view. The client sends it while
-                    // this menu is still open. Deleting another script leaves
-                    // the current view untouched.
-                    env->new_script_selected = deleted_running_script;
+                    // Same deletion the timeline delete button uses: unload
+                    // locally, queue MESSAGE_SCRIPT_DELETE for the client
+                    // (dropped offline) and, for the running script, queue
+                    // the immediate switch to the non-script view. The
+                    // client sends that switch while this menu is still
+                    // open. Deleting another script leaves the current view
+                    // untouched.
+                    tkbc_delete_script(env, deleted_script_id);
                     env->script_menu_mouse_interaction_box = -1;
-
-                    tkbc_unload_script_from_memory(env, deleted_script_id);
-                    // Queue the deletion so the client informs the server
-                    // about it via MESSAGE_SCRIPT_DELETE. The server then
-                    // deletes the script as well and broadcasts the same
-                    // message to all other clients.
-                    tkbc_dap(&env->pending_script_deletes, deleted_script_id);
                     env->script_menu_mouse_interaction = false;
                     // The rows below the deleted one moved up, so the anchor
                     // of the multi selection would point at the wrong row.
@@ -4048,6 +4040,22 @@ static bool tkbc_ui_script_timeline_visible(Env *env) {
                                   (!tkbc_uuid_is_nil(env->server_script_id) && env->server_script_frames_count > 0));
 }
 
+/**
+ * @brief Returns the id of the script the timeline displays.
+ *
+ * Online that is the script the server executes, offline the loaded script.
+ * The nil uuid means there is no deletable script behind the timeline.
+ */
+static UUID tkbc_ui_timeline_script_id(Env *env) {
+    if (!tkbc_uuid_is_nil(env->server_script_id)) {
+        return env->server_script_id;
+    }
+    if (env->script) {
+        return env->script->id;
+    }
+    return tkbc_uuid_nil();
+}
+
 #define TKBC_UI_BAR_BUTTON_GAP 10.0f
 static void tkbc_ui_bottom_bar_layout(Env *env, Rectangle *bar, Vector2 *center, float *radius, size_t slot) {
     const float margin = 10;
@@ -4586,6 +4594,8 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
     if (script_visible) {
         tkbc_ui_bottom_bar_layout(env, &script_bar, &script_center, &script_radius, music_slot);
         any_hover = any_hover || CheckCollisionPointRec(mouse_pos, script_bar);
+        Vector2 script_delete_center = tkbc_ui_bottom_bar_right_button_center(script_bar, script_radius);
+        any_hover = any_hover || tkbc_ui_circle_button_hit(script_delete_center, script_radius, mouse_pos);
     }
 
     if (music_visible && script_visible) {
@@ -4769,6 +4779,14 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
         script_button_hovered = tkbc_ui_circle_button_hit(script_center, script_radius, mouse_pos);
     }
 
+    // Delete button on the right side of the bar, mirroring the music rows.
+    // It deletes the script this timeline shows, exactly like the delete
+    // button of that script's row in the script menu.
+    UUID script_delete_id = tkbc_ui_timeline_script_id(env);
+    Vector2 delete_center = tkbc_ui_bottom_bar_right_button_center(env->timeline_base, script_radius);
+    bool delete_hovered = !tkbc_uuid_is_nil(script_delete_id) &&
+                          tkbc_ui_circle_button_hit(delete_center, script_radius, mouse_pos);
+
     if (IsMouseButtonUp(MOUSE_BUTTON_LEFT)) {
         env->timeline_interaction = false;
     }
@@ -4785,6 +4803,15 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
     } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !linked && script_button_hovered) {
         env->script_toggle_pending = true;
         env->timeline_interaction = false;
+    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && delete_hovered) {
+        // Same deletion as in the script menu: unload locally right away and
+        // queue MESSAGE_SCRIPT_DELETE for the server (dropped offline),
+        // plus the switch to the non-script view for this running script.
+        // The timeline is gone next frame, so stop here like the music
+        // delete button does.
+        tkbc_delete_script(env, script_delete_id);
+        env->timeline_interaction = false;
+        return;
     } else if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && bar_hovered) {
         // @Speed This should not be handled like this.
         bool is_at_least_one_acitv = false;
@@ -4901,6 +4928,13 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
             tkbc_draw_tool_tip(env, env->font, mouse_pos, seek_size.x + tooltip_padding, seek_size.y, seek_time_text,
                                time_font_size, time_spacing, tooltip_padding / 2);
         }
+    }
+
+    // Delete button on the right side of the bar, mirroring the padding of
+    // the transport button on the left. It shares the bottom-bar visibility
+    // and keeps the bars visible while hovered.
+    if (!tkbc_uuid_is_nil(script_delete_id)) {
+        tkbc_draw_circle_with_x(delete_center, script_radius, delete_hovered ? TKBC_UI_PURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
     }
 }
 
