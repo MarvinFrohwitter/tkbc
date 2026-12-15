@@ -4,9 +4,18 @@
 // dependency can be linked statically.
 //
 // Output: MP4 with H.264 video (libx264 when available, otherwise any H.264
-// or MPEG-4 encoder) in yuv420p at the window framerate, plus every loaded sound
+// or MPEG-4 encoder) in yuv420p at a constant framerate, plus every loaded sound
 // track mixed into one AAC stream. Play, pause and seek changes are sampled
 // while recording, so the audio follows what was audible during the video.
+//
+// The captures do not arrive at a constant rate (the render loop only targets
+// the framerate, and slow frames, pauses or skipped loop iterations make the
+// real capture rate vary). Stamping every capture with the next output slot
+// would therefore play the video back faster than it was recorded and make it
+// shorter than the recording. Instead every capture is stamped with its
+// wall-clock time: captures that arrive late are padded with duplicates of the
+// previous frame and captures that arrive early are dropped, so the constant
+// framerate file keeps the real-time length and speed.
 
 #include "raylib.h"
 #include "../global/tkbc-types.h"
@@ -15,6 +24,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
@@ -116,7 +126,11 @@ struct Process {
     AVCodecContext *video_enc;
     struct SwsContext *sws;
     AVFrame *frame;
-    int64_t frame_count;
+    int64_t frame_count;  // Frames sent to the encoder, duplicates included.
+    int64_t last_pts;      // pts (in 1/fps units) of the last frame sent, -1 before the first.
+    bool has_frame;        // frame holds the last emitted capture and can be re-sent as a duplicate.
+    bool timing_started;   // start_time_sec is anchored at the first captured frame.
+    double start_time_sec; // Monotonic timestamp (tkbc_ffmpeg_now_sec()) of the first captured frame.
     int width;   // source width (window)
     int height;  // source height (window)
     int enc_width;   // encoder width (even aligned)
@@ -143,6 +157,12 @@ struct Process {
 
 #define TKBC_VIDEO_BIT_RATE (2500 * 1000)
 #define TKBC_AUDIO_BIT_RATE (192 * 1000)
+// Longest capture gap, in output frames (about two seconds), that is filled
+// with duplicate frames to keep the output constant-framerate. Longer gaps
+// (for example the recording was left running while the window was minimized
+// or suspended) jump straight to the current timestamp instead of encoding
+// thousands of identical frames; the previous frame is held for the gap.
+#define TKBC_FFMPEG_MAX_DUPLICATE_FRAMES 120
 
 static void tkbc_ffmpeg_audio_source_close(Audio_Source *src);
 static int64_t tkbc_ffmpeg_music_event_sample(const Music_Event *event, int64_t total_samples);
@@ -209,6 +229,89 @@ static bool tkbc_ffmpeg_drain_video_encoder(Process *p) {
     }
     av_packet_free(&pkt);
     return ok;
+}
+
+// Monotonic wall-clock time in seconds. The recording timestamps must come
+// from a real clock, not from the render loop: SetTargetFPS() is only an
+// upper limit, so counting loop iterations (frame_count / fps) drifts away
+// from real time whenever a frame takes longer than its slot or a loop
+// iteration is skipped.
+static double tkbc_ffmpeg_now_sec(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        tkbc_fprintf(stderr, "ERROR", "%s\n", strerror(errno));
+        exit(0);
+    }
+    return (double) ts.tv_sec + (double) ts.tv_nsec * 1e-9;
+}
+
+// Output slot (pts in 1/fps units) that a capture taken @p elapsed_sec after
+// the start of the recording belongs to, rounded to the nearest slot.
+static int64_t tkbc_ffmpeg_pts_for_elapsed(double elapsed_sec, int fps) {
+    if (elapsed_sec <= 0.0 || fps <= 0) return 0;
+    return (int64_t) (elapsed_sec * (double) fps + 0.5);
+}
+
+static bool tkbc_ffmpeg_receive_video_packets(Process *p) {
+    AVPacket *pkt = av_packet_alloc();
+    if (!pkt) return false;
+    bool ok = true;
+    for (;;) {
+        int ret = avcodec_receive_packet(p->video_enc, pkt);
+        if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) break;
+        if (ret < 0) {
+            tkbc_fprintf(stderr, "ERROR", "Error while encoding video frame.\n");
+            ok = false;
+            break;
+        }
+        if (!tkbc_ffmpeg_write_packet(p->oc, p->video_enc, p->video_st, pkt)) {
+            ok = false;
+            av_packet_unref(pkt);
+            break;
+        }
+        av_packet_unref(pkt);
+    }
+    av_packet_free(&pkt);
+    return ok;
+}
+
+// Send the frame currently in p->frame (a fresh capture or, for duplicates,
+// the previous capture still held there) to the encoder with the given pts.
+static bool tkbc_ffmpeg_submit_frame(Process *p, int64_t pts) {
+    p->frame->pts = pts;
+    int ret;
+    while ((ret = avcodec_send_frame(p->video_enc, p->frame)) == AVERROR(EAGAIN)) {
+        if (!tkbc_ffmpeg_receive_video_packets(p)) return false;
+    }
+    if (ret < 0) {
+        tkbc_fprintf(stderr, "ERROR", "Could not send video frame to encoder.\n");
+        return false;
+    }
+    p->frame_count++;
+    p->last_pts = pts;
+    return tkbc_ffmpeg_receive_video_packets(p);
+}
+
+// Pad the time between the last emitted frame and @p target_pts with
+// duplicates of the frame still held in p->frame, so the constant-framerate
+// output does not run faster than real time when captures are late. Gaps
+// longer than TKBC_FFMPEG_MAX_DUPLICATE_FRAMES jump straight to the target.
+static bool tkbc_ffmpeg_fill_gap(Process *p, int64_t target_pts) {
+    if (!p->has_frame) return true;
+    int64_t gap = target_pts - p->last_pts - 1;
+    if (gap <= 0) return true;
+    if (gap > TKBC_FFMPEG_MAX_DUPLICATE_FRAMES) return true;
+    for (int64_t pts = p->last_pts + 1; pts < target_pts; ++pts) {
+        if (!tkbc_ffmpeg_submit_frame(p, pts)) return false;
+    }
+    return true;
+}
+
+// Recorded duration in seconds. This is derived from the last emitted pts
+// (which follows the wall clock), not from the number of captures.
+static double tkbc_ffmpeg_duration_sec(const Process *p) {
+    if (!p->has_frame || p->fps <= 0) return 0.0;
+    return (double) (p->last_pts + 1) / (double) p->fps;
 }
 
 // ---------------------------------------------------------------------------
@@ -628,15 +731,16 @@ static void tkbc_ffmpeg_append_music_event(Process *p, UUID track_id, Music_Even
  * @brief Compare the live playback state with the state captured for the last
  * recorded frame and append play/pause/seek events for every change.
  *
- * This is called right before a frame is encoded, so the events use the video
- * frame time as their clock. Tracks loaded during the recording are snapshotted
- * when they first appear.
+ * This is called right before a frame is encoded, so the events use the
+ * recording time in seconds (@p now, the wall-clock time since the first
+ * captured frame) as their clock. Using the capture count here instead would
+ * compress the audio timeline whenever the real framerate dropped below the
+ * target. Tracks loaded during the recording are snapshotted when they first
+ * appear.
  */
-static void tkbc_ffmpeg_sample_music_state(Env *env) {
+static void tkbc_ffmpeg_sample_music_state(Env *env, double now) {
     if (!env || !env->rendering || !env->ffmpeg) return;
     Process *p = env->ffmpeg;
-    if (p->fps <= 0) return;
-    double now = (double) p->frame_count / (double) p->fps;
 
     for (size_t i = 0; i < p->audio_source_count; ++i) {
         p->audio_sources[i].seen = false;
@@ -1159,6 +1263,7 @@ bool tkbc_ffmpeg_create_proc(Env *env, const char *output_file_path) {
     if (p->enc_width <= 0) p->enc_width = 2;
     if (p->enc_height <= 0) p->enc_height = 2;
     p->fps = fps;
+    p->last_pts = -1;
     p->output_path = strdup(output_file_path);
     if (!p->output_path) {
         free(p);
@@ -1342,10 +1447,24 @@ bool tkbc_ffmpeg_end(Env *env, bool is_kill_foreced) {
     }
     Process *p = env->ffmpeg;
     bool ok = true;
+
+    // Extend the last frame up to the stop time, following the same
+    // wall-clock slots as the captures, so the file length matches how long
+    // was recorded even if the last capture was a while ago.
+    if (p->timing_started && p->has_frame) {
+        double elapsed = tkbc_ffmpeg_now_sec() - p->start_time_sec;
+        int64_t target_pts = tkbc_ffmpeg_pts_for_elapsed(elapsed, p->fps);
+        if (target_pts > p->last_pts &&
+            (!tkbc_ffmpeg_fill_gap(p, target_pts) || !tkbc_ffmpeg_submit_frame(p, target_pts))) {
+            ok = false;
+        }
+    }
+
     if (!tkbc_ffmpeg_drain_video_encoder(p)) ok = false;
 
-    if (p->has_audio && p->music_event_count > 0 && p->fps > 0) {
-        double max_sec = (double) p->frame_count / (double) p->fps;
+    double duration_sec = tkbc_ffmpeg_duration_sec(p);
+    if (p->has_audio && p->music_event_count > 0) {
+        double max_sec = duration_sec;
         if (!tkbc_ffmpeg_transcode_audio(p, max_sec)) {
             tkbc_fprintf(stderr, "WARNING", "Audio muxing failed, video is kept.\n");
         }
@@ -1361,8 +1480,8 @@ bool tkbc_ffmpeg_end(Env *env, bool is_kill_foreced) {
     AVFormatContext *oc = p->oc;
     p->oc = NULL;
     avformat_free_context(oc);
-    tkbc_fprintf(stderr, "INFO", "Recording finished: %s (%lld frames)\n", p->output_path,
-                 (long long) p->frame_count);
+    tkbc_fprintf(stderr, "INFO", "Recording finished: %s (%lld frames, %.2f seconds)\n", p->output_path,
+                 (long long) p->frame_count, duration_sec);
     tkbc_ffmpeg_free_process(p);
     env->ffmpeg = NULL;
     env->recording = false;
@@ -1372,6 +1491,11 @@ bool tkbc_ffmpeg_end(Env *env, bool is_kill_foreced) {
 
 /**
  * @brief Encode one raw RGBA frame.
+ *
+ * The frame is stamped with its wall-clock output slot (see the file
+ * header): late captures are padded with duplicates of the previous frame
+ * and captures arriving faster than the output framerate are dropped, so
+ * the recording keeps real-time length and speed at any capture rate.
  *
  * @param env The global state holding the encoder.
  * @param rgba Packed 8-bit RGBA, top-down rows.
@@ -1387,9 +1511,36 @@ bool tkbc_ffmpeg_write_rgba(Env *env, const unsigned char *rgba, int width, int 
                      height, p->width, p->height);
         return false;
     }
-    // Capture play/pause/seek changes at this frame's timestamp before the
-    // frame is written, so the audio timeline matches the video timeline.
-    tkbc_ffmpeg_sample_music_state(env);
+    // Anchor the recording clock at the first capture. Later captures are
+    // stamped with their wall-clock slot instead of the next free slot, so a
+    // capture rate below the target framerate no longer speeds the recording
+    // up (and one above it no longer slows it down).
+    double now = tkbc_ffmpeg_now_sec();
+    if (!p->timing_started) {
+        p->start_time_sec = now;
+        p->timing_started = true;
+    }
+    double elapsed = now - p->start_time_sec;
+    if (elapsed < 0.0) elapsed = 0.0;
+
+    // Capture play/pause/seek changes at this frame's wall-clock time before
+    // the frame is written, so the audio timeline matches the video timeline.
+    // This also runs for frames dropped below, so a change is never lost just
+    // because its capture landed in an already filled output slot.
+    tkbc_ffmpeg_sample_music_state(env, elapsed);
+
+    int64_t target_pts = tkbc_ffmpeg_pts_for_elapsed(elapsed, p->fps);
+    if (p->has_frame && target_pts <= p->last_pts) {
+        // Captured faster than the output framerate: this slot is taken
+        // already. Drop the capture and keep the previous frame in the
+        // buffer, so a later gap can still duplicate it.
+        return true;
+    }
+
+    // Captured late: hold the previous frame for the missing slots first,
+    // while its image is still in the frame buffer.
+    if (!tkbc_ffmpeg_fill_gap(p, target_pts)) return false;
+
     if (av_frame_make_writable(p->frame) < 0) {
         tkbc_fprintf(stderr, "ERROR", "Could not make video frame writable.\n");
         return false;
@@ -1397,33 +1548,10 @@ bool tkbc_ffmpeg_write_rgba(Env *env, const unsigned char *rgba, int width, int 
     const uint8_t *src[4] = {rgba, NULL, NULL, NULL};
     int src_ls[4] = {width * 4, 0, 0, 0};
     sws_scale(p->sws, src, src_ls, 0, height, p->frame->data, p->frame->linesize);
-    p->frame->pts = p->frame_count;
 
-    if (avcodec_send_frame(p->video_enc, p->frame) < 0) {
-        tkbc_fprintf(stderr, "ERROR", "Could not send video frame to encoder.\n");
-        return false;
-    }
-    AVPacket *pkt = av_packet_alloc();
-    if (!pkt) return false;
-    bool ok = true;
-    for (;;) {
-        int ret = avcodec_receive_packet(p->video_enc, pkt);
-        if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) break;
-        if (ret < 0) {
-            tkbc_fprintf(stderr, "ERROR", "Error while encoding video frame.\n");
-            ok = false;
-            break;
-        }
-        if (!tkbc_ffmpeg_write_packet(p->oc, p->video_enc, p->video_st, pkt)) {
-            ok = false;
-            av_packet_unref(pkt);
-            break;
-        }
-        av_packet_unref(pkt);
-    }
-    av_packet_free(&pkt);
-    if (ok) p->frame_count++;
-    return ok;
+    if (!tkbc_ffmpeg_submit_frame(p, target_pts)) return false;
+    p->has_frame = true;
+    return true;
 }
 
 /**
