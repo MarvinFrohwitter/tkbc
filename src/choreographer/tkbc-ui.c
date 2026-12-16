@@ -5402,12 +5402,12 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
         script_button_hovered = tkbc_ui_circle_button_hit(script_center, script_radius, mouse_pos);
     }
 
-    // Delete button on the right side of the bar, mirroring the music rows.
-    // It deletes the script this timeline shows, exactly like the delete
-    // button of that script's row in the script menu.
-    UUID script_delete_id = tkbc_ui_timeline_script_id(env);
+    // Unload button on the right side of the bar, mirroring the music rows.
+    // It unloads the script this timeline shows (like the script menu's
+    // NO SCRIPT button) without removing it from memory or the script list.
+    UUID script_unload_id = tkbc_ui_timeline_script_id(env);
     Vector2 delete_center = tkbc_ui_bottom_bar_right_button_center(env->timeline_base, script_radius);
-    bool delete_hovered = !tkbc_uuid_is_nil(script_delete_id) &&
+    bool x_button_hovered = !tkbc_uuid_is_nil(script_unload_id) &&
                           tkbc_ui_circle_button_hit(delete_center, script_radius, mouse_pos);
 
     if (IsMouseButtonUp(MOUSE_BUTTON_LEFT)) {
@@ -5426,14 +5426,21 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
     } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !linked && script_button_hovered) {
         env->script_toggle_pending = true;
         env->timeline_interaction = false;
-    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && delete_hovered) {
-        // Same deletion as in the script menu: unload locally right away and
-        // queue MESSAGE_SCRIPT_DELETE for the server (dropped offline),
-        // plus the switch to the non-script view for this running script.
-        // The timeline is gone next frame, so stop here like the music
-        // delete button does.
-        tkbc_delete_script(env, script_delete_id);
+    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && x_button_hovered) {
+        // Unload only: like the script menu's NO SCRIPT button, stop
+        // displaying/executing this script but keep it in memory and in the
+        // script list. Unlike tkbc_delete_script() (script menu row X and
+        // DELETE button) nothing is removed locally or on the server; the
+        // queued new_script_selected tells the server "no script" (nil id,
+        // because no menu row stays activated), dropped offline right away.
+        tkbc_unload_script(env);
+        tkbc_change_visibility_to_non_script_kites(env);
+        // Drop local ghosts right away, like NO SCRIPT, so no dimmed copy of
+        // the just unloaded script kites lingers while messages are in flight.
+        tkbc_clear_ghost_kites(env);
+        env->script_menu_mouse_interaction_box = -1;
         env->timeline_interaction = false;
+        env->new_script_selected = true;
         return;
     } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && bar_hovered) {
         // Arm scrubbing only on the initial press inside the bar. With
@@ -5557,11 +5564,11 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
         }
     }
 
-    // Delete button on the right side of the bar, mirroring the padding of
+    // X button on the right side of the bar, mirroring the padding of
     // the transport button on the left. It shares the bottom-bar visibility
     // and keeps the bars visible while hovered.
-    if (!tkbc_uuid_is_nil(script_delete_id)) {
-        tkbc_draw_circle_with_x(delete_center, script_radius, delete_hovered ? TKBC_UI_PURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
+    if (!tkbc_uuid_is_nil(script_unload_id)) {
+        tkbc_draw_circle_with_x(delete_center, script_radius, x_button_hovered ? TKBC_UI_PURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
     }
 }
 
@@ -5600,8 +5607,9 @@ void tkbc_ui_music_bar(Env *env) {
 
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
         Music_Track *track = &env->music_tracks.elements[i];
-        // Hidden tracks (deselected in the audio menu's CONFIRM) keep playing
-        // and syncing in the background, they just get no timeline row here.
+        // Hidden tracks (via NO AUDIO, this bar's X button, or a synced
+        // remote state) keep playing and syncing in the background, they
+        // just get no timeline row here.
         if (!IsMusicValid(track->music) || track->timeline_hidden) {
             track->bar_interaction = false;
             track->volume_interaction = false;
@@ -5637,7 +5645,7 @@ void tkbc_ui_music_bar(Env *env) {
 
         bool bar_hovered = CheckCollisionPointRec(mouse_pos, seek_rect);
         bool volume_hovered = CheckCollisionPointRec(mouse_pos, volume_hit_rect);
-        bool delete_hovered = tkbc_ui_circle_button_hit(delete_center, radius, mouse_pos);
+        bool x_button_hovered = tkbc_ui_circle_button_hit(delete_center, radius, mouse_pos);
         bool music_button_hovered = !linked && !audio_linked && tkbc_ui_circle_button_hit(center, radius, mouse_pos);
 
         // Volume: apply locally while dragging and announce the final value to
@@ -5665,12 +5673,15 @@ void tkbc_ui_music_bar(Env *env) {
         // NOTE: The interaction flag is not cleared on IsMouseButtonUp() here.
         // tkbc_input_music_handler() runs after drawing and needs to see the
         // flag on the release frame to commit the final seek position.
-        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && delete_hovered) {
-            // Manual deletion: remove this track locally and let the server
-            // broadcast the deletion to every other client.
-            UUID track_id = track->id;
-            tkbc_music_remove(env, track_id, true);
-            return;
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && x_button_hovered) {
+            // Remove only this timeline bar: hide it (announced to the server
+            // like NO AUDIO, so other clients hide it too), but keep the track
+            // loaded and listed in the audio menu, where CONFIRM can bring
+            // its timeline back. Deleting the track itself stays with the
+            // audio menu's X/DELETE. Hiding mutates no array, so the
+            // remaining rows can simply continue.
+            tkbc_music_set_timeline_visible(track, false, true);
+            continue;
         }
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && music_button_hovered) {
             tkbc_ui_transport_toggle_music(env, track);
@@ -5762,10 +5773,10 @@ void tkbc_ui_music_bar(Env *env) {
             tkbc_ui_draw_transport_button(center, radius, music_playing, music_button_hovered);
         }
 
-        // Delete button on the right side of the bar, mirroring the padding of
+        // X button on the right side of the bar, mirroring the padding of
         // the transport button on the left. It shares the bottom-bar
         // visibility and keeps the bars visible while hovered.
-        tkbc_draw_circle_with_x(delete_center, radius, delete_hovered ? TKBC_UI_PURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
+        tkbc_draw_circle_with_x(delete_center, radius, x_button_hovered ? TKBC_UI_PURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
     }
 
     // Inner audio bracket spanning only the music rows, plus the merged
