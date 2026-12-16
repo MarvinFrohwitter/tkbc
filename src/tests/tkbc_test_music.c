@@ -218,7 +218,8 @@ static Test music_timeline_visible_apply_and_pending(void) {
               music_test_make_track(track_id, "timeline.mp3", NULL, 16));
     Music_Track *track = tkbc_music_track_find(env, track_id);
     cassert_ptr_neq(track, NULL);
-    cassert_bool_eq(track->timeline_visible, true);
+    // Freshly loaded tracks start hidden by default.
+    cassert_bool_eq(track->timeline_visible, false);
 
     // Local change queued for the network, like a volume change.
     tkbc_music_set_timeline_visible(track, false, true);

@@ -634,6 +634,8 @@ void tkbc_music_restart(Music_Track *track) {
  * @brief The function checks for key presses related to the audio.
  * Applies changes locally for responsiveness and records pending actions
  * (pending_* / seek_commit) so the network client can broadcast them.
+ * The play/pause and restart keys only affect tracks whose timeline is
+ * shown (timeline_visible); hidden tracks are left untouched.
  */
 void tkbc_input_music_handler(Env *env) {
     if (!env) return;
@@ -684,7 +686,10 @@ void tkbc_input_music_handler(Env *env) {
 
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
         Music_Track *track = &env->music_tracks.elements[i];
-        if (!IsMusicValid(track->music)) continue;
+        // Only tracks with a shown timeline react to the keys, like the
+        // transport buttons in tkbc-ui.c. A hidden track keeps its current
+        // play/pause state and position instead of starting invisibly.
+        if (!IsMusicValid(track->music) || !track->timeline_visible) continue;
 
         if (restart) {
             // SHIFT+M: restart from beginning, but keep current play/pause state.

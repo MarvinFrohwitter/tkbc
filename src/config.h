@@ -188,12 +188,12 @@ static Key_Map default_keymaps[] = {
         .hash = KMH_TOGGLE_COMBINED_TIMELINES,
     },
     {
-        .description = "Play/Pauses all loaded sound tracks.",
+        .description = "Play/Pauses all visible sound tracks.",
         .key = KEY_M,
         .hash = KMH_PLAY_PAUSES_SOUND,
     },
     {
-        .description = "Restarts all loaded sound tracks from the beginning.",
+        .description = "Restarts all visible sound tracks from the beginning.",
         .mod_key = KEY_LEFT_SHIFT,
         .key = KEY_M,
         .hash = KMH_RESUMES_SOUND,
