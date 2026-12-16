@@ -1280,6 +1280,70 @@ Test fresh_load_clears_previous_kite_positions(void) {
     return test;
 }
 
+Test load_script_id_recreates_missing_script_kites(void) {
+    Test test = cassert_init_test("tkbc_load_script_id(recreates missing script kites)");
+
+    Env *env = tkbc_init_env();
+
+    // Simulate a failed reconnect that fell back to offline mode: the kite
+    // array only holds the offline base kite, but the scripts (and the kite
+    // ids/positions they reference) were retained from the online session.
+    Kite_State base_kite = tkbc_init_kite();
+    base_kite.kite_id = CLIENT_BASE_ID;
+    base_kite.is_active = true;
+    tkbc_dap(&env->kite_array, base_kite);
+
+    // One action kite (0) and one orphan (1), both owned by this script.
+    // Neither kite exists in the kite array.
+    Script *scratch = &env->scratch_buf_script;
+    scratch->id = tkbc_uuid_from_number(1);
+    space_dap(&scratch->space, &scratch->owned_kite_ids, (Id) 0);
+    space_dap(&scratch->space, &scratch->owned_kite_ids, (Id) 1);
+
+    Frames block = {0};
+    Frame move = {0};
+    move.kind = ACTION_KITE_MOVE;
+    move.action.as_move.position = (Vector2){.x = 10.0f, .y = 0};
+    move.duration = 0.2f;
+    move.original_duration = 0.2f;
+    move.index = 0;
+    space_dap(&scratch->space, &move.kite_id_array, (Id) 0);
+    space_dap(&scratch->space, &block, move);
+    space_dap(&scratch->space, &block.kite_frame_positions,
+              ((Kite_Position){.kite_id = 0, .position = {.x = 0.0f, .y = 0}, .angle = 0}));
+    space_dap(&scratch->space, &block.kite_frame_positions,
+              ((Kite_Position){.kite_id = 1, .position = {.x = 100.0f, .y = 0}, .angle = 0}));
+    block.frames_index = 0;
+    space_dap(&scratch->space, scratch, block);
+
+    tkbc_add_script(env, *scratch, false);
+    cassert_size_t_eq(env->scripts.count, (size_t) 1);
+    cassert_ptr_eq(tkbc_get_kite_by_id(env, 0), NULL);
+    cassert_ptr_eq(tkbc_get_kite_by_id(env, 1), NULL);
+
+    // Executing the retained script must recreate its kites instead of
+    // dereferencing the missing ones.
+    UUID script_id = env->scripts.elements[0].id;
+    bool loaded = tkbc_load_script_id(env, script_id, true);
+    cassert_bool_eq(loaded, true);
+    cassert_ptr_neq(env->script, NULL);
+    cassert_ptr_neq(env->frames, NULL);
+
+    Kite *action = tkbc_get_kite_by_id(env, 0);
+    Kite *orphan = tkbc_get_kite_by_id(env, 1);
+    cassert_ptr_neq(action, NULL);
+    cassert_ptr_neq(orphan, NULL);
+    cassert_bool_eq(fabsf(action->center.x - 0.0f) < 0.01f, true);
+    cassert_bool_eq(fabsf(orphan->center.x - 100.0f) < 0.01f, true);
+
+    env->script_finished = false;
+    tkbc_script_update_frames(env);
+    cassert_ptr_neq(tkbc_get_kite_by_id(env, 0), NULL);
+
+    tkbc_destroy_env(env);
+    return test;
+}
+
 Test script_kite_ownership_is_not_position_based(void) {
     Test test = cassert_init_test("script kite ownership(isolated orphans)");
 
@@ -1741,6 +1805,7 @@ void tkbc_test_script_handler(Tests *tests) {
     cassert_dap(tests, export_script_maps_kite_ids_to_file_indices());
     cassert_dap(tests, script_kite_ownership_is_not_position_based());
     cassert_dap(tests, fresh_load_clears_previous_kite_positions());
+    cassert_dap(tests, load_script_id_recreates_missing_script_kites());
     cassert_dap(tests, live_editor_apply_keeps_running_script_loaded());
     cassert_dap(tests, live_editor_kite_toggle_updates_marked_actions());
     cassert_dap(tests, script_timeline_times_sums_block_durations());

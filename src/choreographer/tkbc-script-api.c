@@ -233,7 +233,8 @@ void tkbc_script_update_frames(Env *env) {
         Id id = env->frames->kite_frame_positions.elements[i].kite_id;
         Kite *kite = tkbc_get_kite_by_id(env, id);
         if (!kite) {
-            assert(0 && "Inconsistent kite_array!");
+            tkbc_fprintf(stderr, "WARNING", "Skipped advancing missing kite %zu.\n", id);
+            continue;
         }
 
         kite->old_angle = kite->angle;

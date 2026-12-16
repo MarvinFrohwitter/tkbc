@@ -595,7 +595,10 @@ void tkbc_render_frame_with_dt(Env *env, Frame *frame, float dt) {
 
         for (size_t i = 0; i < env_frame->kite_id_array.count; ++i) {
             Id id = env_frame->kite_id_array.elements[i];
-            kite = tkbc_get_kite_by_id_unwrap(env, id);
+            kite = tkbc_get_kite_by_id(env, id);
+            if (!kite) {
+                continue;
+            }
 
             Vector2 dest_position = Vector2Add(kite->old_center, action->position);
             Frame *tip_frame = tkbc_kite_tip_rotation_in_block(env, id);
@@ -625,7 +628,10 @@ void tkbc_render_frame_with_dt(Env *env, Frame *frame, float dt) {
 
         for (size_t i = 0; i < env_frame->kite_id_array.count; ++i) {
             Id id = env_frame->kite_id_array.elements[i];
-            kite = tkbc_get_kite_by_id_unwrap(env, id);
+            kite = tkbc_get_kite_by_id(env, id);
+            if (!kite) {
+                continue;
+            }
 
             Vector2 d = tkbc_script_move_with_dt(kite, action->position, action_duration, dt);
 
@@ -650,7 +656,10 @@ void tkbc_render_frame_with_dt(Env *env, Frame *frame, float dt) {
 
         for (size_t i = 0; i < env_frame->kite_id_array.count; ++i) {
             Id id = env_frame->kite_id_array.elements[i];
-            kite = tkbc_get_kite_by_id_unwrap(env, id);
+            kite = tkbc_get_kite_by_id(env, id);
+            if (!kite) {
+                continue;
+            }
 
             float d = tkbc_script_rotate_with_dt(kite, action->angle, action_duration, true, dt);
             if (action->angle == 0) {
@@ -673,7 +682,10 @@ void tkbc_render_frame_with_dt(Env *env, Frame *frame, float dt) {
 
         for (size_t i = 0; i < env_frame->kite_id_array.count; ++i) {
             Id id = env_frame->kite_id_array.elements[i];
-            kite = tkbc_get_kite_by_id_unwrap(env, id);
+            kite = tkbc_get_kite_by_id(env, id);
+            if (!kite) {
+                continue;
+            }
 
             float intermediate_angle = tkbc_check_angle_zero(kite, frame->kind, *(Action *) action, action_duration);
             float d = tkbc_script_rotate_with_dt(kite, intermediate_angle, action_duration, false, dt);
@@ -699,7 +711,10 @@ void tkbc_render_frame_with_dt(Env *env, Frame *frame, float dt) {
 
         for (size_t i = 0; i < env_frame->kite_id_array.count; ++i) {
             Id id = env_frame->kite_id_array.elements[i];
-            kite = tkbc_get_kite_by_id_unwrap(env, id);
+            kite = tkbc_get_kite_by_id(env, id);
+            if (!kite) {
+                continue;
+            }
 
             // When combined with a move frame, use angle-only rotation so the
             // move handles the full center animation without interference.
@@ -734,7 +749,10 @@ void tkbc_render_frame_with_dt(Env *env, Frame *frame, float dt) {
 
         for (size_t i = 0; i < env_frame->kite_id_array.count; ++i) {
             Id id = env_frame->kite_id_array.elements[i];
-            kite = tkbc_get_kite_by_id_unwrap(env, id);
+            kite = tkbc_get_kite_by_id(env, id);
+            if (!kite) {
+                continue;
+            }
 
             bool has_move = tkbc_kite_has_move_in_block(env, id);
             float intermediate_angle = tkbc_check_angle_zero(kite, frame->kind, *(Action *) action, action_duration);
@@ -1120,7 +1138,10 @@ void tkbc_patch_frames_kite_positions(Env *env, Frames *frames, Space *space) {
         for (size_t j = 0; j < frames->elements[i].kite_id_array.count; ++j) {
             Index kite_id = frames->elements[i].kite_id_array.elements[j];
             Kite *kite = tkbc_get_kite_by_id(env, kite_id);
-            assert(kite != NULL);
+            if (!kite) {
+                tkbc_fprintf(stderr, "WARNING", "Skipped patching missing kite %zu.\n", kite_id);
+                continue;
+            }
 
             Kite_Position kite_position = {
                 .kite_id = kite_id,
@@ -1249,6 +1270,75 @@ void tkbc_change_visibility_to_script_kites(Env *env, Space *tspace, Script *scr
 }
 
 /**
+ * @brief Recreates kite states that a script references but that are missing
+ * from the kite array.
+ *
+ * A reconnect reset (or the offline fallback after a failed reconnect)
+ * clears the kite array while the scripts themselves are retained, so their
+ * owned/action kite ids can point at kites that no longer exist. Executing
+ * such a script would dereference the missing kites, so recreate them from
+ * the script's stored start positions (default kite geometry otherwise).
+ *
+ * @param env The global state of the application.
+ * @param script The script whose kites should exist in the kite array.
+ */
+static void tkbc_ensure_script_kites_exist(Env *env, Script *script) {
+    if (!env || !script) {
+        return;
+    }
+
+    Space temp_space = {0};
+    Kite_Ids script_kite_ids = {0};
+    tkbc_collect_script_kite_ids(&temp_space, script, &script_kite_ids);
+
+    for (size_t i = 0; i < script_kite_ids.count; ++i) {
+        Id id = script_kite_ids.elements[i];
+        if (tkbc_get_kite_state_by_id(env, id)) {
+            continue;
+        }
+
+        Kite_State state = tkbc_init_kite();
+        state.kite_id = id;
+        state.is_script_kite = true;
+        state.owner_script_id = script->id;
+        state.kite->body_color = tkbc_get_random_color();
+
+        bool found = false;
+        for (size_t b = 0; b < script->count && !found; ++b) {
+            Frames *block = &script->elements[b];
+            for (size_t p = 0; p < block->kite_frame_positions.count; ++p) {
+                if (block->kite_frame_positions.elements[p].kite_id == id) {
+                    tkbc_center_rotation(state.kite, &block->kite_frame_positions.elements[p].position,
+                                         block->kite_frame_positions.elements[p].angle);
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found && script->original_elements) {
+            for (size_t b = 0; b < script->original_count && !found; ++b) {
+                Frames *block = &script->original_elements[b];
+                for (size_t p = 0; p < block->kite_frame_positions.count; ++p) {
+                    if (block->kite_frame_positions.elements[p].kite_id == id) {
+                        tkbc_center_rotation(state.kite, &block->kite_frame_positions.elements[p].position,
+                                             block->kite_frame_positions.elements[p].angle);
+                        found = true;
+                        break;
+                    }
+                }
+            }
+        }
+        state.kite->old_center = state.kite->center;
+        state.kite->old_angle = state.kite->angle;
+
+        tkbc_fprintf(stderr, "WARNING", "Recreated missing script kite %zu.\n", id);
+        tkbc_dap(&env->kite_array, state);
+    }
+
+    space_free_space(&temp_space);
+}
+
+/**
  * @brief The function sets the views of the script in the env and loads the
  * corresponding kite_frame_positions of the first frame.
  *
@@ -1272,6 +1362,17 @@ bool tkbc_load_script_id(Env *env, UUID script_id, bool fresh) {
     if (!found) {
         return false;
     }
+
+    if (env->script->count == 0) {
+        env->script = NULL;
+        env->frames = NULL;
+        return false;
+    }
+
+    // The kite array may have been cleared (reconnect reset / offline
+    // fallback) while this script was retained. Recreate its kites before
+    // upscaling, patching and baking below dereference them.
+    tkbc_ensure_script_kites_exist(env, env->script);
 
     tkbc_clear_ghost_kites(env);
 
@@ -1967,9 +2068,14 @@ static void add_upscale_kite_with_current_frame_position(Env *env, Space *space,
     if (upscale_find_kite(upscale_kites, id)) {
         return;
     }
+    // A kite referenced only by stored positions may not have a live state
+    // (e.g. after a reconnect reset cleared the kite array). Fall back to
+    // the default kite geometry instead of dereferencing NULL; the stored
+    // block start below overrides the position either way.
+    Kite *live_kite = tkbc_get_kite_by_id(env, id);
     Upscale_Kite slot = {
         .id = id,
-        .kite = *tkbc_get_kite_by_id(env, id),
+        .kite = live_kite ? *live_kite : (env->vanilla_kite ? *env->vanilla_kite : (Kite){0}),
     };
     slot.kite.old_center = slot.kite.center;
     slot.kite.old_angle = slot.kite.angle;
@@ -3760,11 +3866,16 @@ void tkbc_set_kite_positions_from_kite_frames_positions(Env *env) {
     // TODO: Think about kites that are move in the previous frame but not in
     // the current one. The kites can end up in wired locations, because the
     // state is not exactly as if the script has executed from the beginning.
-    assert(env->frames);
+    if (!env->frames) {
+        return;
+    }
     for (size_t i = 0; i < env->frames->kite_frame_positions.count; ++i) {
         Id id = env->frames->kite_frame_positions.elements[i].kite_id;
         Kite *kite = tkbc_get_kite_by_id(env, id);
-        assert(kite != NULL && "Unexpected data lose.");
+        if (!kite) {
+            tkbc_fprintf(stderr, "WARNING", "Skipped restoring missing kite %zu.\n", id);
+            continue;
+        }
 
         Vector2 position = env->frames->kite_frame_positions.elements[i].position;
         float angle = env->frames->kite_frame_positions.elements[i].angle;

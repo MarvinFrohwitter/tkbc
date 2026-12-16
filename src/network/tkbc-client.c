@@ -1776,11 +1776,42 @@ static void tkbc_client_reset_for_reconnect(Env *env) {
 
     tkbc_unload_script(env);
     tkbc_clear_ghost_kites(env);
-    for (size_t i = 0; i < env->kite_array.count; ++i) {
-        free(env->kite_array.elements[i].kite);
-        env->kite_array.elements[i].kite = NULL;
+
+    // Only drop the kites that belong to the old connection (the own kite and
+    // other clients' kites, which a successful reconnect resends). Script
+    // kites are kept: the scripts themselves are retained locally, and if
+    // the reconnect fails and the client continues offline those scripts
+    // still reference exactly these kite ids. Freeing them here left the
+    // retained scripts executing against missing kites.
+    {
+        Space script_kite_space = {0};
+        Kite_Ids script_kite_ids = {0};
+        for (size_t i = 0; i < env->scripts.count; ++i) {
+            Script *script = &env->scripts.elements[i];
+            if (script->owned_kite_ids.count > 0) {
+                space_dapc(&script_kite_space, &script_kite_ids, script->owned_kite_ids.elements,
+                           script->owned_kite_ids.count);
+            } else {
+                // Legacy scripts without an ownership set: fall back to the
+                // frame/position ids the collector derives for them.
+                tkbc_collect_script_kite_ids(&script_kite_space, script, &script_kite_ids);
+            }
+        }
+
+        Kite_Ids remove_kite_ids = {0};
+        for (size_t i = 0; i < env->kite_array.count; ++i) {
+            size_t kite_id = env->kite_array.elements[i].kite_id;
+            if (!tkbc_contains_id(script_kite_ids, kite_id)) {
+                tkbc_dap(&remove_kite_ids, kite_id);
+            }
+        }
+        for (size_t i = 0; i < remove_kite_ids.count; ++i) {
+            tkbc_remove_unordered_kite_from_list(&env->kite_array, remove_kite_ids.elements[i]);
+        }
+
+        free(remove_kite_ids.elements);
+        space_free_space(&script_kite_space);
     }
-    env->kite_array.count = 0;
 }
 
 /**
