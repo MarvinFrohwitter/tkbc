@@ -1461,7 +1461,7 @@ bool tkbc_received_message_handler(Client *client) {
                                                MESSAGE_MUSIC_TIMELINE_VISIBLE);
                 tkbc_message_write_uuid(&client->send_msg_buffer, &client->send_msg_buffer_space, track->id);
                 tkbc_message_write_bool(&client->send_msg_buffer, &client->send_msg_buffer_space,
-                                        !track->timeline_hidden);
+                                        track->timeline_visible);
                 tkbc_message_write_end(&client->send_msg_buffer, off);
             }
             tkbc_message_kiteadd_write_to_all_send_msg_buffers(client->kite_id);
@@ -1923,7 +1923,7 @@ bool tkbc_received_message_handler(Client *client) {
             if (track) {
                 // Directly, like the volume case above: the server binary
                 // does not link tkbc-sound-handler.c.
-                track->timeline_hidden = !timeline_visible;
+                track->timeline_visible = timeline_visible;
                 size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(),
                                                       MESSAGE_MUSIC_TIMELINE_VISIBLE);
                 tkbc_message_write_uuid(&t_message, space_get_tspace(), track->id);

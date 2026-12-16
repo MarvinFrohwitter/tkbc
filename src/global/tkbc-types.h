@@ -513,16 +513,16 @@ typedef struct {
  * actions, so multiple tracks can be controlled independently.
  */
 typedef struct {
-    UUID id;             // Stable identity shared with the server and other clients.
-    Music music;         // The loaded audio stream (clients/choreographer only).
-    char *file_name;     // Display name of the track, centered in its timeline.
-    char *file_path;     // Original local path (NULL for tracks received over the network).
-    unsigned char *data; // Raw encoded audio bytes.
-    size_t data_size;    // Size of data in bytes.
-    Space space;         // Per-track arena that owns data, file_name and file_path. The three
-                         // buffers are packed into a single exact-size planet when the track
-                         // is loaded, so removing a track releases everything it owns with
-                         // one space_free_space() call and no per-buffer free.
+    UUID id;              // Stable identity shared with the server and other clients.
+    Music music;          // The loaded audio stream (clients/choreographer only).
+    char *file_name;      // Display name of the track, centered in its timeline.
+    char *file_path;      // Original local path (NULL for tracks received over the network).
+    unsigned char *data;  // Raw encoded audio bytes.
+    size_t data_size;     // Size of data in bytes.
+    Space space;          // Per-track arena that owns data, file_name and file_path. The three
+                          // buffers are packed into a single exact-size planet when the track
+                          // is loaded, so removing a track releases everything it owns with
+                          // one space_free_space() call and no per-buffer free.
 
     Text_Input name_input;  // Editable copy of the track name for the audio menu's
                             // right-click rename, mirroring Script.name_input. Its text
@@ -533,43 +533,42 @@ typedef struct {
     bool selected;          // UI only: The track is marked in the audio menu (ctrl/shift
                             // click) and gets deleted/downloaded/loaded into a timeline
                             // together with all other marked tracks.
-    bool timeline_hidden;   // UI only: The track stays loaded (and keeps playing/syncing)
-                            // but its bottom timeline bar is not drawn. Zero (shown) is
-                            // the default, so freshly loaded tracks appear as before.
+    bool timeline_visible;  // UI only: The track stays loaded (and keeps playing/syncing)
+                            // but its bottom timeline bar is drawn.
                             // The audio menu's CONFIRM only ever clears this flag for
                             // the selected tracks (adding timelines, never unloading
                             // others); the NO AUDIO button sets it on every track.
 
-    bool is_playing;  // Shared playback state (authoritative on the server for sync).
-    float position;   // Last known playback position in seconds.
+    bool is_playing;     // Shared playback state (authoritative on the server for sync).
+    float position;      // Last known playback position in seconds.
     double server_time;  // Server monotonic time when position was sampled.
 
     float volume;  // Playback and recording volume in [0, 1] (1 is the original level).
 
-    bool pending_upload;        // Newly loaded locally and needs to be sent to server.
-    bool pending_play;          // Locally requested play that still has to be announced.
-    float pending_play_pos;     // Position for the pending play action.
-    bool pending_pause;         // Locally requested pause that still has to be announced.
-    float pending_pause_pos;    // Position for the pending pause action.
-    bool seek_commit;           // A seek finished and still has to be announced.
-    float seek_commit_pos;      // Position for the pending seek action.
-    bool pending_volume;        // Locally changed volume still has to be announced.
-    float pending_volume_value; // Volume for the pending announcement.
-    bool pending_timeline_visible; // Locally changed timeline visibility still has to be announced.
-    bool pending_timeline_value;   // Timeline visibility for the pending announcement
-                                   // (true == shown, the inverse of timeline_hidden).
+    bool pending_upload;            // Newly loaded locally and needs to be sent to server.
+    bool pending_play;              // Locally requested play that still has to be announced.
+    float pending_play_pos;         // Position for the pending play action.
+    bool pending_pause;             // Locally requested pause that still has to be announced.
+    float pending_pause_pos;        // Position for the pending pause action.
+    bool seek_commit;               // A seek finished and still has to be announced.
+    float seek_commit_pos;          // Position for the pending seek action.
+    bool pending_volume;            // Locally changed volume still has to be announced.
+    float pending_volume_value;     // Volume for the pending announcement.
+    bool pending_timeline_visible;  // Locally changed timeline visibility still has to be announced.
+    bool pending_timeline_value;    // Timeline visibility for the pending announcement
+                                    // (true == shown, timeline_visible).
 
-    double last_local_action_time; // Suppress stale sync replies right after a local action.
-    uint64_t sync_token;           // Last sync request token handed out.
-    uint64_t sync_pending_token;   // Token of the newest unanswered sync request.
-    double sync_pending_time;      // Local time when the newest sync request was sent.
+    double last_local_action_time;  // Suppress stale sync replies right after a local action.
+    uint64_t sync_token;            // Last sync request token handed out.
+    uint64_t sync_pending_token;    // Token of the newest unanswered sync request.
+    double sync_pending_time;       // Local time when the newest sync request was sent.
 
     bool bar_interaction;  // The seek bar is currently being dragged.
     Rectangle bar_base;    // The rectangle that is below the seek slider.
     Rectangle bar_front;   // The rectangle that represents the played part.
 
-    bool volume_interaction; // The volume slider is currently being dragged.
-    Rectangle volume_bar;    // The rectangle of the per-track volume slider.
+    bool volume_interaction;  // The volume slider is currently being dragged.
+    Rectangle volume_bar;     // The rectangle of the per-track volume slider.
 } Music_Track;
 
 typedef struct {
@@ -603,7 +602,7 @@ typedef enum {
  * text inputs before they are turned into an actual Frame.
  */
 typedef struct {
-    Action_Kind kind;  // The BASIC API action this entry represents.
+    Action_Kind kind;              // The BASIC API action this entry represents.
     Live_Bezier_Kind bezier_kind;  // Set for curve actions, otherwise LIVE_BEZIER_NONE.
     bool same_set_as_previous;     // True when this action runs in the same SET block as the previous one.
     bool selected;                 // True when this row is part of the current action multi selection.
@@ -627,49 +626,49 @@ typedef struct {
 } Live_Actions;
 
 typedef struct {
-    bool active;                 // The live editor window is currently open.
-    bool initialized;            // The text inputs have been set up with the current font.
-    bool actions_loaded;         // The editable actions belong to script_id.
-    bool actions_changed;        // An edit changed the actions; applying them drops the upscaled timeline.
-    UUID script_id;              // The script that is being edited. Nil when the editor is closed.
-    Live_Actions actions;        // All actions currently in the edited script.
-    Action_Kind kind;            // The action kind selected in the palette.
-    Live_Bezier_Kind bezier_kind;  // The curve kind selected in the palette.
-    bool join_set;               // The next action is added to the current SET block.
-    Kite_Ids kite_selection;     // Kites enabled for the action currently being edited.
-    Kite_Ids marked_kites;       // UI only: kites marked in the kite list (ctrl/shift click).
-    ssize_t kite_mark_anchor;    // Row of the kite list that starts a shift range, -1 when unset.
-    bool kite_list_focused;      // Last list clicked; decides what Delete/Backspace removes.
-    TIP tip;                     // The tip selected for tip rotations.
-    ssize_t selected_action;     // Row of the action list that gets edited, -1 for a new action.
-    ssize_t selection_anchor;    // Origin of the current shift-click range, -1 when unset.
-    ssize_t last_clicked_kind;   // Palette entry of the last click, used for double click add.
-    size_t top_action;           // First visible row of the action list.
-    Scrollbar scrollbar;         // Scrollbar of the action list.
-    size_t top_kite;             // First visible row of the added kites list.
-    Scrollbar kite_scrollbar;    // Scrollbar of the added kites list.
-    ssize_t drag_action_index;   // Action held for reordering, -1 when no drag is in progress.
-    bool action_drag_active;     // The held action moved far enough to count as a drag.
-    ssize_t drag_target_index;   // Action currently hovered as a drop target, -1 when none.
-    bool drag_group_target;      // Drop target joins the hovered action into a SET group.
-    bool drag_insert_before;     // Reorder drop is placed before the hovered row.
-    Vector2 drag_start;          // Mouse position where the current drag started.
-    Text_Input duration_input;   // Text field for the action duration.
-    Text_Input x_input;          // Text field for the move x value.
-    Text_Input y_input;          // Text field for the move y value.
-    Text_Input angle_input;      // Text field for the rotation angle.
+    bool active;                         // The live editor window is currently open.
+    bool initialized;                    // The text inputs have been set up with the current font.
+    bool actions_loaded;                 // The editable actions belong to script_id.
+    bool actions_changed;                // An edit changed the actions; applying them drops the upscaled timeline.
+    UUID script_id;                      // The script that is being edited. Nil when the editor is closed.
+    Live_Actions actions;                // All actions currently in the edited script.
+    Action_Kind kind;                    // The action kind selected in the palette.
+    Live_Bezier_Kind bezier_kind;        // The curve kind selected in the palette.
+    bool join_set;                       // The next action is added to the current SET block.
+    Kite_Ids kite_selection;             // Kites enabled for the action currently being edited.
+    Kite_Ids marked_kites;               // UI only: kites marked in the kite list (ctrl/shift click).
+    ssize_t kite_mark_anchor;            // Row of the kite list that starts a shift range, -1 when unset.
+    bool kite_list_focused;              // Last list clicked; decides what Delete/Backspace removes.
+    TIP tip;                             // The tip selected for tip rotations.
+    ssize_t selected_action;             // Row of the action list that gets edited, -1 for a new action.
+    ssize_t selection_anchor;            // Origin of the current shift-click range, -1 when unset.
+    ssize_t last_clicked_kind;           // Palette entry of the last click, used for double click add.
+    size_t top_action;                   // First visible row of the action list.
+    Scrollbar scrollbar;                 // Scrollbar of the action list.
+    size_t top_kite;                     // First visible row of the added kites list.
+    Scrollbar kite_scrollbar;            // Scrollbar of the added kites list.
+    ssize_t drag_action_index;           // Action held for reordering, -1 when no drag is in progress.
+    bool action_drag_active;             // The held action moved far enough to count as a drag.
+    ssize_t drag_target_index;           // Action currently hovered as a drop target, -1 when none.
+    bool drag_group_target;              // Drop target joins the hovered action into a SET group.
+    bool drag_insert_before;             // Reorder drop is placed before the hovered row.
+    Vector2 drag_start;                  // Mouse position where the current drag started.
+    Text_Input duration_input;           // Text field for the action duration.
+    Text_Input x_input;                  // Text field for the move x value.
+    Text_Input y_input;                  // Text field for the move y value.
+    Text_Input angle_input;              // Text field for the rotation angle.
     Text_Input rotation_duration_input;  // Text field for curve rotation duration.
-    Text_Input p1x_input;        // Text field for the first curve point x.
-    Text_Input p1y_input;        // Text field for the first curve point y.
-    Text_Input p2x_input;        // Text field for the second curve point x.
-    Text_Input p2y_input;        // Text field for the second curve point y.
-    Text_Input p3x_input;        // Text field for the third curve point x.
-    Text_Input p3y_input;        // Text field for the third curve point y.
-    Text_Input p4x_input;        // Text field for the fourth curve point x.
-    Text_Input p4y_input;        // Text field for the fourth curve point y.
-    Space input_space;           // Arena that owns all text field buffers.
-    Space actions_space;         // Arena that owns the editable actions and their kite id lists.
-    Space ui_space;              // Arena for per-frame scratch lists; reset on every draw.
+    Text_Input p1x_input;                // Text field for the first curve point x.
+    Text_Input p1y_input;                // Text field for the first curve point y.
+    Text_Input p2x_input;                // Text field for the second curve point x.
+    Text_Input p2y_input;                // Text field for the second curve point y.
+    Text_Input p3x_input;                // Text field for the third curve point x.
+    Text_Input p3y_input;                // Text field for the third curve point y.
+    Text_Input p4x_input;                // Text field for the fourth curve point x.
+    Text_Input p4y_input;                // Text field for the fourth curve point y.
+    Space input_space;                   // Arena that owns all text field buffers.
+    Space actions_space;                 // Arena that owns the editable actions and their kite id lists.
+    Space ui_space;                      // Arena for per-frame scratch lists; reset on every draw.
 } Live_Editor;
 
 /**
@@ -680,17 +679,17 @@ typedef struct {
  * scrollable like the other UI lists.
  */
 typedef struct {
-    bool active;                   // The popup is currently displayed (modal).
-    Rectangle base;                // Popup rectangle, recomputed (window-clamped) every frame.
-    size_t anchor_kite_id;         // Kite that was clicked to open the popup; its row is outlined.
-    size_t top;                    // First visible row of the kite list.
-    Scrollbar scrollbar;           // Scrollbar of the kite list.
-    ssize_t drag_index;            // Row held for reordering, -1 when no drag is in progress.
-    bool drag_active;              // The held row moved far enough to count as a drag.
-    ssize_t drag_target_index;     // Row currently hovered as drop target, -1 when none.
-    bool drag_insert_before;       // Drop is placed before the hovered row.
-    Vector2 drag_start;            // Mouse position where the current drag started.
-    float drag_scroll_time;        // Time spent dragging at a list edge; drives edge auto-scroll.
+    bool active;                // The popup is currently displayed (modal).
+    Rectangle base;             // Popup rectangle, recomputed (window-clamped) every frame.
+    size_t anchor_kite_id;      // Kite that was clicked to open the popup; its row is outlined.
+    size_t top;                 // First visible row of the kite list.
+    Scrollbar scrollbar;        // Scrollbar of the kite list.
+    ssize_t drag_index;         // Row held for reordering, -1 when no drag is in progress.
+    bool drag_active;           // The held row moved far enough to count as a drag.
+    ssize_t drag_target_index;  // Row currently hovered as drop target, -1 when none.
+    bool drag_insert_before;    // Drop is placed before the hovered row.
+    Vector2 drag_start;         // Mouse position where the current drag started.
+    float drag_scroll_time;     // Time spent dragging at a list edge; drives edge auto-scroll.
 } Kite_Order_Popup;
 
 typedef struct Process Process;
@@ -770,22 +769,22 @@ typedef struct {
         double script_quit_duration;
     } global_quit;
 
-    bool script_loading;  // Indicates if the script is loaded that si needed to
-                          // functions like scrubbing when the user can not even
-                          // see the script.
-    bool script_toggle_pending; // UI requested script play/pause toggle.
-    bool transport_linked;      // When true, one transport button controls music+script together.
-    bool transport_audio_linked;  // Inner audio bracket: one button controls all music tracks together
-                                  // (unless transport_linked already merges them with the script).
-    bool transport_script_linked; // Inner script bracket: all script timelines share one button
-                                  // (unless transport_linked already merges them with the music).
+    bool script_loading;           // Indicates if the script is loaded that si needed to
+                                   // functions like scrubbing when the user can not even
+                                   // see the script.
+    bool script_toggle_pending;    // UI requested script play/pause toggle.
+    bool transport_linked;         // When true, one transport button controls music+script together.
+    bool transport_audio_linked;   // Inner audio bracket: one button controls all music tracks together
+                                   // (unless transport_linked already merges them with the script).
+    bool transport_script_linked;  // Inner script bracket: all script timelines share one button
+                                   // (unless transport_linked already merges them with the music).
 
     int fps;               // The fps of the application.
     size_t window_width;   // The window width of the application.
     size_t window_height;  // The window height of the application.
 
-    Camera2D camera;  // The view onto the kite scene. Only the scene is
-                      // transformed; the UI is drawn in screen coordinates.
+    Camera2D camera;      // The view onto the kite scene. Only the scene is
+                          // transformed; the UI is drawn in screen coordinates.
     Vector2 grid_center;  // World position of the original scene center. The
                           // grid marks it with a red horizontal and a green
                           // vertical line so panning can be reoriented.
@@ -800,7 +799,7 @@ typedef struct {
     UUIDs pending_music_deletes;  // Track ids whose deletion still has to be announced.
     Process *ffmpeg;              // The pipe and pid of the ffmpeg subprocess.
     bool recording;               // The state if the recording of the window.
-    bool rendering;         // The state of the rendering ffmpeg process
+    bool rendering;               // The state of the rendering ffmpeg process
 
     // ------Font------
     Font font;             // The current font to use.
@@ -895,11 +894,11 @@ typedef struct {
     bool audio_menu_mouse_interaction;      // Indicates if a box of the audio menu is activated.
     long audio_menu_selection_anchor;       // The box the next shift click extends the multi selection of the
                                             // audio menu from. -1 while there is no anchor.
-    bool show_grid_lines;                    // Indicates if the grid lines should be drawn.
-    bool show_kite_information;              // Draws the information like kite speed.
-    bool text_input_active;                  // The status if a text input field is
-                                             // currently focused and all keys should
-                                             // go to it.
+    bool show_grid_lines;                   // Indicates if the grid lines should be drawn.
+    bool show_kite_information;             // Draws the information like kite speed.
+    bool text_input_active;                 // The status if a text input field is
+                                            // currently focused and all keys should
+                                            // go to it.
 
 } Env;  // The global state of the application.
 

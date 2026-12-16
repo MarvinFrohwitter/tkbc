@@ -1651,7 +1651,7 @@ static size_t tkbc_audio_menu_delete_selected(Env *env) {
 /**
  * @brief Adds new timelines for the selected tracks without touching the
  * timelines that are already loaded: marked tracks (or, when nothing is
- * marked, the activated row) get timeline_hidden cleared, so their bottom
+ * marked, the activated row) get timeline hidden cleared, so their bottom
  * bar is newly drawn, while every track that was not selected keeps its
  * current state exactly — already loaded timelines stay loaded and hidden
  * ones stay hidden. The NO AUDIO button is the way to unload all timelines
@@ -1671,7 +1671,7 @@ static void tkbc_audio_menu_confirm_selected_timelines(Env *env, bool only_activ
             only_activated ? ((ssize_t) i == env->audio_menu_mouse_interaction_box) : track->selected;
         // Announce only actual changes: an already shown timeline is known
         // to the server already, a newly shown one reaches every client.
-        if (add_timeline && track->timeline_hidden) {
+        if (add_timeline && !track->timeline_visible) {
             tkbc_music_set_timeline_visible(track, true, true);
         }
     }
@@ -1693,7 +1693,7 @@ static void tkbc_audio_menu_hide_all_timelines(Env *env) {
         Music_Track *track = &env->music_tracks.elements[i];
         // Only announce tracks that actually change to hidden; the setter
         // also cancels any in-progress drag on the bar being hidden.
-        if (!track->timeline_hidden) {
+        if (track->timeline_visible) {
             tkbc_music_set_timeline_visible(track, false, true);
         }
     }
@@ -4966,7 +4966,7 @@ static bool tkbc_ui_any_music_playing(Env *env) {
         Music_Track *track = &env->music_tracks.elements[i];
         // Only tracks with a shown timeline drive the transport buttons; a
         // hidden track can keep playing in the background without them.
-        if (!track->timeline_hidden && IsMusicValid(track->music) && IsMusicStreamPlaying(track->music)) {
+        if (track->timeline_visible && IsMusicValid(track->music) && IsMusicStreamPlaying(track->music)) {
             return true;
         }
     }
@@ -4978,7 +4978,7 @@ static bool tkbc_ui_any_music_playing(Env *env) {
 static void tkbc_ui_transport_set_all_music_playing(Env *env, bool playing) {
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
         Music_Track *track = &env->music_tracks.elements[i];
-        if (!IsMusicValid(track->music) || track->timeline_hidden) continue;
+        if (!IsMusicValid(track->music) || !track->timeline_visible) continue;
 
         if (playing) {
             // Pause every track that is still running.
@@ -5031,7 +5031,7 @@ static size_t tkbc_ui_visible_music_count(Env *env) {
     size_t count = 0;
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
         Music_Track *track = &env->music_tracks.elements[i];
-        if (!track->timeline_hidden && IsMusicValid(track->music)) {
+        if (track->timeline_visible && IsMusicValid(track->music)) {
             count += 1;
         }
     }
@@ -5184,7 +5184,7 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
 
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
         Music_Track *track = &env->music_tracks.elements[i];
-        if (!IsMusicValid(track->music) || track->timeline_hidden) continue;
+        if (!IsMusicValid(track->music) || !track->timeline_visible) continue;
 
         music_visible = true;
         any_hover = any_hover || track->bar_interaction;
@@ -5610,7 +5610,7 @@ void tkbc_ui_music_bar(Env *env) {
         // Hidden tracks (via NO AUDIO, this bar's X button, or a synced
         // remote state) keep playing and syncing in the background, they
         // just get no timeline row here.
-        if (!IsMusicValid(track->music) || track->timeline_hidden) {
+        if (!IsMusicValid(track->music) || !track->timeline_visible) {
             track->bar_interaction = false;
             track->volume_interaction = false;
             continue;

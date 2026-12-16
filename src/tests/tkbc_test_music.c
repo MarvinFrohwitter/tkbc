@@ -218,28 +218,28 @@ static Test music_timeline_visible_apply_and_pending(void) {
               music_test_make_track(track_id, "timeline.mp3", NULL, 16));
     Music_Track *track = tkbc_music_track_find(env, track_id);
     cassert_ptr_neq(track, NULL);
-    cassert_bool_eq(track->timeline_hidden, false);
+    cassert_bool_eq(track->timeline_visible, true);
 
     // Local change queued for the network, like a volume change.
     tkbc_music_set_timeline_visible(track, false, true);
-    cassert_bool_eq(track->timeline_hidden, true);
+    cassert_bool_eq(track->timeline_visible, false);
     cassert_bool_eq(track->pending_timeline_visible, true);
     cassert_bool_eq(track->pending_timeline_value, false);
 
     // Offline pending cleanup drops the announcement, keeps the state.
     tkbc_music_clear_pending_network(env);
     cassert_bool_eq(track->pending_timeline_visible, false);
-    cassert_bool_eq(track->timeline_hidden, true);
+    cassert_bool_eq(track->timeline_visible, false);
 
     // Applying a received broadcast must not queue another announcement.
     // Hiding/showing also cancels a running bar drag when hiding.
     track->bar_interaction = true;
     track->volume_interaction = true;
     tkbc_music_set_timeline_visible(track, true, false);
-    cassert_bool_eq(track->timeline_hidden, false);
+    cassert_bool_eq(track->timeline_visible, true);
     cassert_bool_eq(track->pending_timeline_visible, false);
     tkbc_music_set_timeline_visible(track, false, false);
-    cassert_bool_eq(track->timeline_hidden, true);
+    cassert_bool_eq(track->timeline_visible, false);
     cassert_bool_eq(track->bar_interaction, false);
     cassert_bool_eq(track->volume_interaction, false);
 

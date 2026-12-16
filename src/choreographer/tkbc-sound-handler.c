@@ -59,7 +59,7 @@ void tkbc_music_set_volume(Music_Track *track, float volume, bool queue_network)
 void tkbc_music_set_timeline_visible(Music_Track *track, bool visible, bool queue_network) {
     if (!track) return;
 
-    track->timeline_hidden = !visible;
+    track->timeline_visible = visible;
     if (!visible) {
         track->bar_interaction = false;
         track->volume_interaction = false;
