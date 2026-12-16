@@ -5682,6 +5682,20 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
         tkbc_ui_draw_time(env, total_time_text, total_position, time_font_size, time_spacing);
     }
 
+    Script *timeline_script = tkbc_find_script_by_id(env, script_unload_id);
+    if (!timeline_script && tkbc_uuid_is_nil(env->server_script_id)) {
+        timeline_script = env->script;
+    }
+    const char *script_name = tkbc_script_name(timeline_script);
+    if (script_name[0] != '\0') {
+        Vector2 script_name_size = MeasureTextEx(env->font, script_name, (float) time_font_size, time_spacing);
+        Vector2 script_name_position = {
+            .x = env->timeline_base.x + (env->timeline_base.width - script_name_size.x) * 0.5f,
+            .y = env->timeline_base.y + (env->timeline_base.height - script_name_size.y) * 0.5f,
+        };
+        tkbc_ui_draw_time(env, script_name, script_name_position, time_font_size, time_spacing);
+    }
+
     if (show_bracket) {
         tkbc_ui_draw_transport_bracket(bracket, linked, bracket_hovered);
     }
