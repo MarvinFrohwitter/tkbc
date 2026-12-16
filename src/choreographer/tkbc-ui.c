@@ -740,8 +740,7 @@ bool tkbc_ui_kite_order_popup(Env *env) {
         // A blank swatch means a texture kite: show its texture scaled down
         // as an icon instead of an empty circle, with no circle around it.
         // Only the plain color swatches keep their circle (fill + outline).
-        bool texture_swatch_drawn =
-            state->kite && tkbc_kite_order_popup_draw_texture_swatch(state->kite, swatch_box);
+        bool texture_swatch_drawn = state->kite && tkbc_kite_order_popup_draw_texture_swatch(state->kite, swatch_box);
         if (!texture_swatch_drawn) {
             Color swatch = (state->kite && state->kite->body_color.a > 0) ? state->kite->body_color : BLANK;
             DrawCircleV(swatch_center, 8.0f, swatch);
@@ -1583,8 +1582,8 @@ static void tkbc_audio_menu_remove_all_selected_targets(Env *env) {
  *
  * @param env The global state of the application.
  */
-static void tkbc_audio_menu_add__audio_menu_mouse_interaction_box__to_selected_tracks_if_not_other_selection_exists(
-    Env *env) {
+static void
+tkbc_audio_menu_add__audio_menu_mouse_interaction_box__to_selected_tracks_if_not_other_selection_exists(Env *env) {
     bool some_track_other_than_the_current_mouse_interaction_box_selection_is_selected = false;
     if (env->audio_menu_mouse_interaction_box != -1) {
         for (size_t i = 0; i < env->music_tracks.count; ++i) {
@@ -1667,8 +1666,7 @@ static void tkbc_audio_menu_confirm_selected_timelines(Env *env, bool only_activ
     }
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
         Music_Track *track = &env->music_tracks.elements[i];
-        bool add_timeline =
-            only_activated ? ((ssize_t) i == env->audio_menu_mouse_interaction_box) : track->selected;
+        bool add_timeline = only_activated ? ((ssize_t) i == env->audio_menu_mouse_interaction_box) : track->selected;
         // Announce only actual changes: an already shown timeline is known
         // to the server already, a newly shown one reaches every client.
         if (add_timeline && !track->timeline_visible) {
@@ -1934,8 +1932,104 @@ void tkbc_ui_menus_handle_keys(Env *env) {
 }
 
 /**
+ * @brief The height of the heading band above the rows of the script,
+ * audio and keybinds menus. Half a box row: the rows start half a row
+ * below the top of the menu, in the space the title band takes up.
+ */
+static float tkbc_ui_menu_title_height(Env *env) {
+    return env->box_height * 0.5f;
+}
+
+/**
+ * @brief The amount of list rows the script and audio menus can show. The
+ * button area at the bottom (circle row plus button row) keeps the
+ * position it had before the heading existed, anchored at the last full
+ * box row of the window; the rows that fit between the half-row title
+ * band and that button area are shown, which is one entry less than
+ * without a title and leaves the other half row as a gap above the
+ * button area.
+ */
+static size_t tkbc_ui_menu_screen_items(Env *env) {
+    if (env->box_height == 0) {
+        return 0;
+    }
+    size_t title_height = (size_t) tkbc_ui_menu_title_height(env);
+    size_t box_rows = env->window_height / env->box_height;
+    if (box_rows < 2) {
+        return 0;
+    }
+    // Top of the bottom button area: one box row below it is the last row
+    // of the window, minus the button row itself.
+    size_t bottom_top = (box_rows - 1) * env->box_height;
+    if (bottom_top <= title_height) {
+        return 0;
+    }
+    return (bottom_top - title_height) / env->box_height;
+}
+
+/**
+ * @brief Draws the static heading above the rows of a menu ("Script Menu"
+ * on the left, "Music Menu" on the right, "Keybinds" in the keymaps menu).
+ * The heading box hugs the title text with a little inner padding around
+ * it and is centered over the same content width the rows and buttons use
+ * (menu width minus scrollbar and padding) within the title band. The
+ * heading is purely decorative: it takes no clicks, and the rows of the
+ * list start below it (see tkbc_ui_menu_title_height()).
+ *
+ * @param env The global state of the application.
+ * @param menu_base The bounding box of the complete menu.
+ * @param scrollbar_width The width of the menu's scrollbar, calculated by
+ * tkbc_scrollbar() earlier in the same frame.
+ * @param padding The menu padding, also used to inset the rows; half of it
+ * becomes the inner padding between the heading box and its text.
+ * @param title The heading text.
+ */
+static void tkbc_ui_draw_menu_title(Env *env, Rectangle menu_base, float scrollbar_width, float padding,
+                                    const char *title) {
+    const float title_height = tkbc_ui_menu_title_height(env);
+    const float inner_padding = padding * 0.5f;
+    Rectangle title_area = {
+        .x = menu_base.x + padding,
+        .y = menu_base.y,
+        .width = menu_base.width - scrollbar_width - 2 * padding,
+        .height = title_height,
+    };
+
+    const float spacing = 2;
+    int font_size = 26;
+    // Fit the text into the title band reduced by the inner padding, so
+    // the padded box still fits into the band.
+    Rectangle fit_area = {
+        .x = title_area.x + inner_padding,
+        .y = title_area.y + inner_padding,
+        .width = fmaxf(title_area.width - 2 * inner_padding, 0.0f),
+        .height = fmaxf(title_area.height - 2 * inner_padding, 0.0f),
+    };
+    Vector2 text_size = tkbc_reduce_str_to_fit_box(env->font, title, &font_size, spacing, fit_area);
+
+    // The box hugs the title text instead of spanning the whole title band.
+    Rectangle title_box = {
+        .x = title_area.x + (title_area.width - (text_size.x + 2 * inner_padding)) * 0.5f,
+        .y = title_area.y + (title_area.height - (text_size.y + 2 * inner_padding)) * 0.5f,
+        .width = text_size.x + 2 * inner_padding,
+        .height = text_size.y + 2 * inner_padding,
+    };
+
+    DrawRectangleRounded(title_box, 1, 10, TKBC_UI_DARKPURPLE_ALPHA);
+
+    Vector2 p = {
+        .x = title_box.x + inner_padding,
+        .y = title_box.y + inner_padding,
+    };
+    tkbc_BeginScissorMode(title_box);
+    DrawTextEx(env->font, title, p, font_size, spacing, TKBC_UI_BLACK);
+    EndScissorMode();
+}
+
+/**
  * @brief This function is responsible for displaying all in memory loaded
- * scripts as a list. The user can then choose a script that should be executed.
+ * scripts as a list below the "Script Menu" heading. The user can then
+ * choose a script that should be executed.
  *
  * @param env The global state of the application.
  * @return Always false; the shared visibility is handled centrally by
@@ -1984,22 +2078,31 @@ bool tkbc_ui_script_menu(Env *env) {
 
     size_t scripts_count = env->scripts.count;
     float padding = 10;
+    // The half-row heading band sits above the list; the rows and the
+    // scrollbar start below it. The circle and button rows at the bottom
+    // are anchored independently of the title height (see their y
+    // positions below), so they keep their exact previous position and
+    // the list shows one entry less.
+    const float title_height = tkbc_ui_menu_title_height(env);
     Rectangle script_box = {
         .x = env->script_menu_base.x + padding,
-        .y = env->script_menu_base.y + padding / 2,
+        .y = env->script_menu_base.y + title_height + padding / 2,
         .width = env->script_menu_base.width - env->script_menu_scrollbar.base.width - 2 * padding,
         .height = env->box_height - padding,
     };
     Rectangle outer_script_box = {
         .x = env->script_menu_base.x,
-        .y = env->script_menu_base.y,
+        .y = env->script_menu_base.y + title_height,
         .width = env->script_menu_base.width - env->script_menu_scrollbar.base.width,
         .height = env->box_height,
     };
 
-    env->screen_items = (env->window_height / env->box_height) - 1;
-    tkbc_scrollbar(&env->script_menu_scrollbar, env->script_menu_base, env->box_height, scripts_count,
-                   env->screen_items, &env->script_menu_top_interaction_box);
+    env->screen_items = tkbc_ui_menu_screen_items(env);
+    Rectangle script_list_base = env->script_menu_base;
+    script_list_base.y += title_height;
+    script_list_base.height -= title_height;
+    tkbc_scrollbar(&env->script_menu_scrollbar, script_list_base, env->box_height, scripts_count, env->screen_items,
+                   &env->script_menu_top_interaction_box);
 
     BeginScissorMode(env->script_menu_base.x, env->script_menu_base.y,
                      env->script_menu_base.width - env->script_menu_scrollbar.base.width, env->script_menu_base.height);
@@ -2012,6 +2115,9 @@ bool tkbc_ui_script_menu(Env *env) {
     bool tooltip_new_live_script = false;
     bool tooltip_edit_script = false;
     bool tooltip_send_scripts = false;
+
+    tkbc_ui_draw_menu_title(env, env->script_menu_base, env->script_menu_scrollbar.base.width, padding, "Script Menu");
+
     for (size_t box = env->script_menu_top_interaction_box;
          box < env->screen_items + env->script_menu_top_interaction_box && box < scripts_count; ++box) {
 
@@ -2023,16 +2129,17 @@ bool tkbc_ui_script_menu(Env *env) {
             .y = script_box.y + delete_circle_radius,
         };
 
+        // The row band is rounded like the hovering band of the keybinds list.
         if (CheckCollisionPointRec(mouse, outer_script_box) && !env->script_menu_mouse_interaction) {
-            DrawRectangleRec(outer_script_box, TKBC_UI_TEAL_ALPHA);
+            DrawRectangleRounded(outer_script_box, 0.25, 10, TKBC_UI_TEAL_ALPHA);
         }
         if (env->script_menu_mouse_interaction && (ssize_t) box == env->script_menu_mouse_interaction_box) {
-            DrawRectangleRec(outer_script_box, TKBC_UI_TEAL_ALPHA);
+            DrawRectangleRounded(outer_script_box, 0.25, 10, TKBC_UI_TEAL_ALPHA);
         }
         if (env->scripts.elements[box].selected) {
             // The marked rows of the multi selection get a full width band so
             // they stay recognizable independent of the activated row.
-            DrawRectangleRec(outer_script_box, TKBC_UI_PURPLE_ALPHA);
+            DrawRectangleRounded(outer_script_box, 0.25, 10, TKBC_UI_PURPLE_ALPHA);
         }
 
         DrawRectangleRounded(script_box, 1, 10, TKBC_UI_GRAY_ALPHA);
@@ -2135,7 +2242,9 @@ bool tkbc_ui_script_menu(Env *env) {
     outer_script_box.width =
         (outer_script_box.width - (padding * interaction_buttons_count)) / interaction_buttons_count;
     outer_script_box.height = env->box_height * 0.5;
-    outer_script_box.y = env->box_height * env->screen_items + env->box_height / 2.f;
+    // Anchored at screen_items + 1 rows, not at the title band: the button
+    // row keeps the position it had before the heading existed.
+    outer_script_box.y = env->box_height * (env->screen_items + 1) + env->box_height / 2.f;
 
     const float spacing = 2;
     Vector2 p;
@@ -2293,7 +2402,8 @@ bool tkbc_ui_script_menu(Env *env) {
     /* --------------- New live script / edit / send buttons ------------------ */
 
     const float circle_radius = fminf(env->box_height * 0.2f, 18.0f);
-    const float circle_center_y = env->box_height * (float) env->screen_items + env->box_height * 0.25f;
+    // Same anchor as the button row below: screen_items + 1 rows.
+    const float circle_center_y = env->box_height * (float) (env->screen_items + 1) + env->box_height * 0.25f;
     // Center on the complete menu width, just like the button row below.
     const float buttons_center_x = env->script_menu_base.x + env->script_menu_base.width / 2;
     const float circle_spacing = 2 * circle_radius + padding;
@@ -2398,7 +2508,8 @@ bool tkbc_ui_script_menu(Env *env) {
 
 /**
  * @brief This function is responsible for displaying all loaded audio tracks
- * as a list, mirroring tkbc_ui_script_menu() exactly: same rows, same
+ * as a list below the "Music Menu" heading, mirroring tkbc_ui_script_menu()
+ * exactly: same rows, same
  * ctrl/shift multi selection, same right-click rename of the name, same
  * delete circles and the same DELETE / DOWNLOAD / NO AUDIO / CONFIRM button
  * row. The differences are the ones the audio domain imposes: the menu sits
@@ -2450,27 +2561,35 @@ bool tkbc_ui_audio_menu(Env *env) {
 
     // Right side of the screen, opposite of the script menu, so both menus
     // fit next to each other when TAB opens them together.
-    env->audio_menu_base = (Rectangle){env->window_width - env->window_width * 0.4, 0, env->window_width * 0.4,
-                                       env->window_height};
+    env->audio_menu_base =
+        (Rectangle){env->window_width - env->window_width * 0.4, 0, env->window_width * 0.4, env->window_height};
 
     size_t tracks_count = env->music_tracks.count;
     float padding = 10;
+    // The half-row heading band sits above the list; the rows and the
+    // scrollbar start below it. The button row at the bottom is anchored
+    // independently of the title height (see its y position below), so it
+    // keeps its exact previous position and the list shows one entry less.
+    const float title_height = tkbc_ui_menu_title_height(env);
     Rectangle audio_box = {
         .x = env->audio_menu_base.x + padding,
-        .y = env->audio_menu_base.y + padding / 2,
+        .y = env->audio_menu_base.y + title_height + padding / 2,
         .width = env->audio_menu_base.width - env->audio_menu_scrollbar.base.width - 2 * padding,
         .height = env->box_height - padding,
     };
     Rectangle outer_audio_box = {
         .x = env->audio_menu_base.x,
-        .y = env->audio_menu_base.y,
+        .y = env->audio_menu_base.y + title_height,
         .width = env->audio_menu_base.width - env->audio_menu_scrollbar.base.width,
         .height = env->box_height,
     };
 
-    env->screen_items = (env->window_height / env->box_height) - 1;
-    tkbc_scrollbar(&env->audio_menu_scrollbar, env->audio_menu_base, env->box_height, tracks_count,
-                   env->screen_items, &env->audio_menu_top_interaction_box);
+    env->screen_items = tkbc_ui_menu_screen_items(env);
+    Rectangle audio_list_base = env->audio_menu_base;
+    audio_list_base.y += title_height;
+    audio_list_base.height -= title_height;
+    tkbc_scrollbar(&env->audio_menu_scrollbar, audio_list_base, env->box_height, tracks_count, env->screen_items,
+                   &env->audio_menu_top_interaction_box);
 
     BeginScissorMode(env->audio_menu_base.x, env->audio_menu_base.y,
                      env->audio_menu_base.width - env->audio_menu_scrollbar.base.width, env->audio_menu_base.height);
@@ -2480,6 +2599,9 @@ bool tkbc_ui_audio_menu(Env *env) {
     Vector2 mouse = GetMousePosition();
     bool double_click_confirm = false;
     bool tooltip_deletion_x = false;
+
+    tkbc_ui_draw_menu_title(env, env->audio_menu_base, env->audio_menu_scrollbar.base.width, padding, "Music Menu");
+
     for (size_t box = env->audio_menu_top_interaction_box;
          box < env->screen_items + env->audio_menu_top_interaction_box && box < tracks_count; ++box) {
 
@@ -2491,16 +2613,17 @@ bool tkbc_ui_audio_menu(Env *env) {
             .y = audio_box.y + delete_circle_radius,
         };
 
+        // The row band is rounded like the hovering band of the keybinds list.
         if (CheckCollisionPointRec(mouse, outer_audio_box) && !env->audio_menu_mouse_interaction) {
-            DrawRectangleRec(outer_audio_box, TKBC_UI_TEAL_ALPHA);
+            DrawRectangleRounded(outer_audio_box, 0.25, 10, TKBC_UI_TEAL_ALPHA);
         }
         if (env->audio_menu_mouse_interaction && (ssize_t) box == env->audio_menu_mouse_interaction_box) {
-            DrawRectangleRec(outer_audio_box, TKBC_UI_TEAL_ALPHA);
+            DrawRectangleRounded(outer_audio_box, 0.25, 10, TKBC_UI_TEAL_ALPHA);
         }
         if (env->music_tracks.elements[box].selected) {
             // The marked rows of the multi selection get a full width band so
             // they stay recognizable independent of the activated row.
-            DrawRectangleRec(outer_audio_box, TKBC_UI_PURPLE_ALPHA);
+            DrawRectangleRounded(outer_audio_box, 0.25, 10, TKBC_UI_PURPLE_ALPHA);
         }
 
         DrawRectangleRounded(audio_box, 1, 10, TKBC_UI_GRAY_ALPHA);
@@ -2609,10 +2732,11 @@ bool tkbc_ui_audio_menu(Env *env) {
     /* ------------------------- Buttons ------------------------------------- */
 
     const size_t interaction_buttons_count = 4;
-    outer_audio_box.width =
-        (outer_audio_box.width - (padding * interaction_buttons_count)) / interaction_buttons_count;
+    outer_audio_box.width = (outer_audio_box.width - (padding * interaction_buttons_count)) / interaction_buttons_count;
     outer_audio_box.height = env->box_height * 0.5;
-    outer_audio_box.y = env->box_height * env->screen_items + env->box_height / 2.f;
+    // Anchored at screen_items + 1 rows, not at the title band: the button
+    // row keeps the position it had before the heading existed.
+    outer_audio_box.y = env->box_height * (env->screen_items + 1) + env->box_height / 2.f;
 
     const float spacing = 2;
     Vector2 p;
@@ -5088,13 +5212,47 @@ static bool tkbc_ui_any_key_down(void) {
     }
 
     static const int keys[] = {
-        KEY_SPACE,      KEY_ESCAPE,     KEY_ENTER,        KEY_TAB,         KEY_BACKSPACE,  KEY_INSERT,
-        KEY_DELETE,     KEY_RIGHT,      KEY_LEFT,         KEY_DOWN,        KEY_UP,         KEY_PAGE_UP,
-        KEY_PAGE_DOWN,  KEY_HOME,       KEY_END,          KEY_CAPS_LOCK,   KEY_SCROLL_LOCK, KEY_NUM_LOCK,
-        KEY_PRINT_SCREEN, KEY_PAUSE,    KEY_LEFT_SHIFT,   KEY_LEFT_CONTROL, KEY_LEFT_ALT,  KEY_LEFT_SUPER,
-        KEY_RIGHT_SHIFT, KEY_RIGHT_CONTROL, KEY_RIGHT_ALT, KEY_RIGHT_SUPER, KEY_KB_MENU,   KEY_APOSTROPHE,
-        KEY_COMMA,      KEY_MINUS,      KEY_PERIOD,       KEY_SLASH,       KEY_SEMICOLON,  KEY_EQUAL,
-        KEY_LEFT_BRACKET, KEY_BACKSLASH, KEY_RIGHT_BRACKET, KEY_GRAVE,     161 /* GLFW_KEY_WORLD_1 */,
+        KEY_SPACE,
+        KEY_ESCAPE,
+        KEY_ENTER,
+        KEY_TAB,
+        KEY_BACKSPACE,
+        KEY_INSERT,
+        KEY_DELETE,
+        KEY_RIGHT,
+        KEY_LEFT,
+        KEY_DOWN,
+        KEY_UP,
+        KEY_PAGE_UP,
+        KEY_PAGE_DOWN,
+        KEY_HOME,
+        KEY_END,
+        KEY_CAPS_LOCK,
+        KEY_SCROLL_LOCK,
+        KEY_NUM_LOCK,
+        KEY_PRINT_SCREEN,
+        KEY_PAUSE,
+        KEY_LEFT_SHIFT,
+        KEY_LEFT_CONTROL,
+        KEY_LEFT_ALT,
+        KEY_LEFT_SUPER,
+        KEY_RIGHT_SHIFT,
+        KEY_RIGHT_CONTROL,
+        KEY_RIGHT_ALT,
+        KEY_RIGHT_SUPER,
+        KEY_KB_MENU,
+        KEY_APOSTROPHE,
+        KEY_COMMA,
+        KEY_MINUS,
+        KEY_PERIOD,
+        KEY_SLASH,
+        KEY_SEMICOLON,
+        KEY_EQUAL,
+        KEY_LEFT_BRACKET,
+        KEY_BACKSLASH,
+        KEY_RIGHT_BRACKET,
+        KEY_GRAVE,
+        161 /* GLFW_KEY_WORLD_1 */,
         162 /* GLFW_KEY_WORLD_2 */,
     };
     for (size_t i = 0; i < ARRAY_LENGTH(keys); ++i) {
@@ -5407,8 +5565,8 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
     // NO SCRIPT button) without removing it from memory or the script list.
     UUID script_unload_id = tkbc_ui_timeline_script_id(env);
     Vector2 delete_center = tkbc_ui_bottom_bar_right_button_center(env->timeline_base, script_radius);
-    bool x_button_hovered = !tkbc_uuid_is_nil(script_unload_id) &&
-                          tkbc_ui_circle_button_hit(delete_center, script_radius, mouse_pos);
+    bool x_button_hovered =
+        !tkbc_uuid_is_nil(script_unload_id) && tkbc_ui_circle_button_hit(delete_center, script_radius, mouse_pos);
 
     if (IsMouseButtonUp(MOUSE_BUTTON_LEFT)) {
         env->timeline_interaction = false;
@@ -5544,8 +5702,8 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
     // durations make the fraction alone meaningless as a time.
     if (has_script_times && env->timeline_base.width > 0 && (bar_hovered || env->timeline_interaction)) {
         float seek_progress = tkbc_clamp((mouse_pos.x - env->timeline_base.x) / env->timeline_base.width, 0.0f, 1.0f);
-        size_t hover_index = seek_progress >= 1.0f ? frames_index_count
-                                                   : (size_t) (seek_progress * (float) frames_index_count);
+        size_t hover_index =
+            seek_progress >= 1.0f ? frames_index_count : (size_t) (seek_progress * (float) frames_index_count);
 
         float hover_elapsed = 0.0f;
         float hover_duration = 0.0f;
@@ -5568,7 +5726,8 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
     // the transport button on the left. It shares the bottom-bar visibility
     // and keeps the bars visible while hovered.
     if (!tkbc_uuid_is_nil(script_unload_id)) {
-        tkbc_draw_circle_with_x(delete_center, script_radius, x_button_hovered ? TKBC_UI_PURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
+        tkbc_draw_circle_with_x(delete_center, script_radius,
+                                x_button_hovered ? TKBC_UI_PURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
     }
 }
 
@@ -5915,10 +6074,10 @@ key_change_skip:
 }
 
 /**
- * @brief The function displays the keymaps settings and handles the
- * interaction with it. That includes loading and saving them to a file as
- * well as setting all the new defined keybinds from the user or even
- * resetting them to the defaults.
+ * @brief The function displays the keymaps settings below the "Keybinds"
+ * heading and handles the interaction with it. That includes loading and
+ * saving them to a file as well as setting all the new defined keybinds
+ * from the user or even resetting them to the defaults.
  *
  * @param env The global state of the application.
  */
@@ -5968,7 +6127,11 @@ void tkbc_ui_keymaps(Env *env) {
     Vector2 mouse = GetMousePosition();
     env->keymaps_base = (Rectangle){0, 0, env->window_width * 0.4, env->window_height};
 
-    // -1 Row for the buttons and -1 for the search bar
+    // -1 Row for the buttons and -1 for the search bar. The half-row title
+    // band above the list needs no extra row here: the search bar already
+    // sits half a row below the list, so the rows between the title band
+    // and the search bar keep their previous count and position, and the
+    // search bar and buttons below keep theirs as well.
     env->screen_items = (env->window_height / env->box_height) - 1 - 1;
 
     size_t displayed_items_count = 0;
@@ -5979,8 +6142,12 @@ void tkbc_ui_keymaps(Env *env) {
     }
     // The scrollbar and the scroll offset below work on the amount of items
     // that are actually shown. Otherwise hidden entries would leave empty rows
-    // and allow the offset to grow past the last visible entry.
-    tkbc_scrollbar(&env->keymaps_scrollbar, env->keymaps_base, env->box_height, displayed_items_count,
+    // and allow the offset to grow past the last visible entry. Its track
+    // starts below the title band, aligned with the rows.
+    Rectangle keymaps_list_base = env->keymaps_base;
+    keymaps_list_base.y += tkbc_ui_menu_title_height(env);
+    keymaps_list_base.height -= tkbc_ui_menu_title_height(env);
+    tkbc_scrollbar(&env->keymaps_scrollbar, keymaps_list_base, env->box_height, displayed_items_count,
                    env->screen_items, &env->keymaps_top_interaction_box);
 
     BeginScissorMode(env->keymaps_base.x, env->keymaps_base.y,
@@ -5989,8 +6156,10 @@ void tkbc_ui_keymaps(Env *env) {
 
     // The display key bind boxes.
     int padding = 10;
+    tkbc_ui_draw_menu_title(env, env->keymaps_base, env->keymaps_scrollbar.base.width, padding, "Keybinds");
     env->keymaps_base.height = env->box_height;
     env->keymaps_base.width -= env->keymaps_scrollbar.base.width;
+    env->keymaps_base.y += tkbc_ui_menu_title_height(env);
 
     // `keymaps_top_interaction_box` counts visible entries, so every hidden
     // entry is skipped before it. The loop stops after `screen_items` rows are
@@ -6061,6 +6230,9 @@ void tkbc_ui_keymaps(Env *env) {
 
     env->keymaps_base.height = env->box_height * 0.5;
     env->keymaps_base.x += padding;
+    // No title_height term: the search bar is anchored at the end of the
+    // list rows alone, so its half-row offset below the rows absorbs the
+    // half-row title band and the bar keeps its previous position.
     env->keymaps_base.y = env->box_height * env->screen_items + env->keymaps_base.height;
     int font_size = env->keymaps_base.height * 0.75;
 
