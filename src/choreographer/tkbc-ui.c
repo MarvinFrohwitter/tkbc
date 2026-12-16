@@ -4812,7 +4812,13 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
         tkbc_delete_script(env, script_delete_id);
         env->timeline_interaction = false;
         return;
-    } else if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && bar_hovered) {
+    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && bar_hovered) {
+        // Arm scrubbing only on the initial press inside the bar. With
+        // IsMouseButtonDown a drag that started elsewhere (e.g. in the
+        // scene) would start scrubbing as soon as it passes over the bar,
+        // even though the user never clicked the timeline. Once armed,
+        // timeline_interaction stays set until release (see above), so
+        // dragging outside the bar keeps scrubbing as before.
         // @Speed This should not be handled like this.
         bool is_at_least_one_acitv = false;
         for (size_t i = 0; i < env->kite_array.count; ++i) {
@@ -4835,19 +4841,17 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
 
     env->timeline_segments_width = env->timeline_segment_width * env->timeline_segments;
 
-    if ((mouse_pos.x >= env->timeline_base.x + env->timeline_base.width) ||
-        (env->timeline_segments >= frames_index_count)) {
-        // Just for save UI drawing if the mouse is outside the right bounding box
-        // of the timeline, the alignment should always be filled completely.
+    // The inner box only reflects the script position. Deriving its width
+    // from the mouse position filled it completely as soon as the mouse
+    // passed the right edge (e.g. over the delete button), even without a
+    // click on the timeline. Only a finished timeline fills the whole bar;
+    // clamp so float rounding can never draw past the base.
+    if (env->timeline_segments >= frames_index_count) {
         env->timeline_front.width = env->timeline_base.width;
-
+    } else if (env->timeline_segments > 0) {
+        env->timeline_front.width = fminf(env->timeline_segments_width, env->timeline_base.width);
     } else {
-        // If there are frames to display provide a segment in the timeline
-        if (env->timeline_segments > 0) {
-            env->timeline_front.width = env->timeline_segments_width;
-        } else {
-            env->timeline_front.width = 0;
-        }
+        env->timeline_front.width = 0;
     }
 
     bool script_playing = !env->script_finished;
@@ -5045,8 +5049,15 @@ void tkbc_ui_music_bar(Env *env) {
         }
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && music_button_hovered) {
             tkbc_ui_transport_toggle_music(env, track);
-        } else if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && bar_hovered && !track->volume_interaction) {
-            // Only one seek bar can be dragged at a time.
+        } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && bar_hovered && !track->volume_interaction) {
+            // Arm seeking only on the initial press inside the bar, like the
+            // script timeline: with IsMouseButtonDown a drag that started
+            // elsewhere would start seeking as soon as it passes over the
+            // bar, even though the user never clicked the audio timeline.
+            // Once armed, bar_interaction stays set until release (see
+            // NOTE above; tkbc_input_music_handler commits on release),
+            // so dragging outside the bar keeps seeking as before. Only
+            // one seek bar can be dragged at a time.
             for (size_t j = 0; j < env->music_tracks.count; ++j) {
                 env->music_tracks.elements[j].bar_interaction = (j == i);
                 env->music_tracks.elements[j].volume_interaction = false;
