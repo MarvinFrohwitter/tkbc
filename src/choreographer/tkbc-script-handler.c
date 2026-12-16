@@ -3676,7 +3676,9 @@ void tkbc_live_editor_finalize(Env *env) {
     tkbc_live_editor_clear_kite_marks(env);
     env->live_editor.kite_scrollbar.interaction = false;
     env->live_editor.scrollbar.interaction = false;
-    env->script_menu_interaction = true;
+    // Directly set the shared flag: tkbc_ui_open_menus() lives in tkbc-ui.c,
+    // which the server binary does not link.
+    env->menus_interaction = true;
 }
 
 /**
@@ -3851,7 +3853,7 @@ void tkbc_input_handler_script(Env *env) {
     }
 
     // TODO: Change condition to something like UI interaction.
-    if (!env->keymaps_interaction && !env->script_menu_interaction && !env->colorizer && !env->colorizer_111) {
+    if (!env->keymaps_interaction && !env->menus_interaction && !env->colorizer && !env->colorizer_111) {
         env->script_loading = false;
     }
 }

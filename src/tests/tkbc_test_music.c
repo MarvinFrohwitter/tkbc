@@ -1,6 +1,7 @@
 #include "../../external/cassert/cassert.h"
 
 #include "../choreographer/tkbc-sound-handler.h"
+#include "../choreographer/tkbc-ui.h"
 #include "../choreographer/tkbc.h"
 #include "../global/tkbc-types.h"
 #include "../global/tkbc-utils.h"
@@ -113,8 +114,105 @@ static Test music_failed_loads_leave_no_track_behind(void) {
     return test;
 }
 
+static Test music_track_name_input_alias_and_rename_sync(void) {
+    Test test = cassert_init_test("track rename aliases file_name and syncs back");
+
+    Env *env = tkbc_init_env();
+    UUID track_id = tkbc_uuid_from_number(401);
+    space_dap(&env->music_tracks.space, &env->music_tracks,
+              music_test_make_track(track_id, "original.mp3", "/tmp/original.mp3", 64));
+    Music_Track *track = tkbc_music_track_find(env, track_id);
+    cassert_ptr_neq(track, NULL);
+    cassert_ptr_eq(track->name_input.text.elements, NULL);
+
+    // First use aliases the packed file_name buffer instead of copying it.
+    tkbc_music_track_init_name_input(track);
+    cassert_ptr_eq(track->name_input.text.elements, track->file_name);
+    cassert_string_eq(tkbc_text_input_cstr(&track->name_input), "original.mp3");
+
+    // A longer rename outgrows the packed allocation and reallocates into
+    // the track's own space; the audio bytes before it and the file path
+    // after it in the planet must stay intact.
+    tkbc_text_input_set_text(&track->name_input, &track->space, "a much longer renamed track.mp3");
+    tkbc_music_track_sync_file_name(track);
+    cassert_string_eq(track->file_name, "a much longer renamed track.mp3");
+    cassert_string_eq(track->file_path, "/tmp/original.mp3");
+    cassert_size_t_eq(track->data_size, 64);
+    cassert_int_eq(track->data[0], 0xA5);
+    cassert_int_eq(track->data[63], 0xA5);
+
+    // A shorter rename reuses the grown buffer and syncs the same way.
+    tkbc_text_input_set_text(&track->name_input, &track->space, "short.mp3");
+    tkbc_music_track_sync_file_name(track);
+    cassert_string_eq(track->file_name, "short.mp3");
+    cassert_int_eq(track->data[0], 0xA5);
+
+    tkbc_music_remove(env, track_id, false);
+    cassert_size_t_eq(env->music_tracks.count, 0);
+
+    tkbc_destroy_env(env);
+    return test;
+}
+
+static Test music_download_selected_tracks_writes_bytes(void) {
+    Test test = cassert_init_test("download writes selected tracks only");
+
+    Env *env = tkbc_init_env();
+    env->tkbc_dir = "tkbc_music_download_test/";
+    space_dap(&env->music_tracks.space, &env->music_tracks,
+              music_test_make_track(tkbc_uuid_from_number(501), "alpha.mp3", "/tmp/alpha.mp3", 32));
+    space_dap(&env->music_tracks.space, &env->music_tracks,
+              music_test_make_track(tkbc_uuid_from_number(502), "beta.mp3", NULL, 48));
+    space_dap(&env->music_tracks.space, &env->music_tracks,
+              music_test_make_track(tkbc_uuid_from_number(503), "gamma.wav", "/tmp/gamma.wav", 16));
+
+    Music_Track *alpha = tkbc_music_track_find(env, tkbc_uuid_from_number(501));
+    Music_Track *beta = tkbc_music_track_find(env, tkbc_uuid_from_number(502));
+    Music_Track *gamma = tkbc_music_track_find(env, tkbc_uuid_from_number(503));
+    cassert_ptr_neq(alpha, NULL);
+    cassert_ptr_neq(beta, NULL);
+    cassert_ptr_neq(gamma, NULL);
+    alpha->selected = true;
+    beta->selected = false;
+    gamma->selected = true;
+    // Renamed without extension: the download must append the original
+    // (.wav from the file path), not the .mp3 fallback.
+    tkbc_music_track_init_name_input(gamma);
+    tkbc_text_input_set_text(&gamma->name_input, &gamma->space, "a renamed track");
+    tkbc_music_track_sync_file_name(gamma);
+
+    tkbc_download_all_selected_music_tracks(env);
+
+    unsigned char buffer[64] = {0};
+    FILE *file = fopen("tkbc_music_download_test/alpha.mp3", "rb");
+    cassert_ptr_neq(file, NULL);
+    size_t read_bytes = fread(buffer, 1, sizeof(buffer), file);
+    fclose(file);
+    cassert_size_t_eq(read_bytes, 32);
+    cassert_int_eq(buffer[0], 0xA5);
+    cassert_int_eq(buffer[31], 0xA5);
+
+    file = fopen("tkbc_music_download_test/beta.mp3", "rb");
+    cassert_ptr_eq(file, NULL);
+
+    file = fopen("tkbc_music_download_test/a renamed track.wav", "rb");
+    cassert_ptr_neq(file, NULL);
+    read_bytes = fread(buffer, 1, sizeof(buffer), file);
+    fclose(file);
+    cassert_size_t_eq(read_bytes, 16);
+
+    remove("tkbc_music_download_test/alpha.mp3");
+    remove("tkbc_music_download_test/a renamed track.wav");
+    remove("tkbc_music_download_test");
+
+    tkbc_destroy_env(env);
+    return test;
+}
+
 void tkbc_test_music(Tests *tests) {
     cassert_dap(tests, music_remove_releases_whole_track_space());
     cassert_dap(tests, music_destroy_env_releases_remaining_tracks());
     cassert_dap(tests, music_failed_loads_leave_no_track_behind());
+    cassert_dap(tests, music_track_name_input_alias_and_rename_sync());
+    cassert_dap(tests, music_download_selected_tracks_writes_bytes());
 }

@@ -524,6 +524,22 @@ typedef struct {
                          // is loaded, so removing a track releases everything it owns with
                          // one space_free_space() call and no per-buffer free.
 
+    Text_Input name_input;  // Editable copy of the track name for the audio menu's
+                            // right-click rename, mirroring Script.name_input. Its text
+                            // buffer aliases file_name on first use (see
+                            // tkbc_music_track_init_name_input) and file_name is synced
+                            // back after every edit, so all existing file_name readers
+                            // (timeline label, network load, download) see the new name.
+    bool selected;          // UI only: The track is marked in the audio menu (ctrl/shift
+                            // click) and gets deleted/downloaded/loaded into a timeline
+                            // together with all other marked tracks.
+    bool timeline_hidden;   // UI only: The track stays loaded (and keeps playing/syncing)
+                            // but its bottom timeline bar is not drawn. Zero (shown) is
+                            // the default, so freshly loaded tracks appear as before.
+                            // The audio menu's CONFIRM only ever clears this flag for
+                            // the selected tracks (adding timelines, never unloading
+                            // others); the NO AUDIO button sets it on every track.
+
     bool is_playing;  // Shared playback state (authoritative on the server for sync).
     float position;   // Last known playback position in seconds.
     double server_time;  // Server monotonic time when position was sampled.
@@ -850,8 +866,15 @@ typedef struct {
                                               // scrollable color pallet.
     bool kite_design_upload_mode;             // When true, the kite design list shows an upload drop zone.
 
-    bool script_menu_interaction;            // The status if the menu that displays all the
-                                             // available scripts is currently displays.
+    bool menus_interaction;                  // The single shared visibility status of the
+                                             // script menu (left) and the audio menu (right):
+                                             // they are treated as one thing. TAB toggles
+                                             // both together, ESC hides both, and every
+                                             // button that auto-hides its menu (NO SCRIPT,
+                                             // NO AUDIO, CONFIRM, ...) clears this one flag
+                                             // via tkbc_ui_close_menus(), so both hide. Any
+                                             // future menu/button must do the same instead
+                                             // of keeping a visibility flag of its own.
     Rectangle script_menu_base;              // The bounding box of the complete script menu portion.
     Scrollbar script_menu_scrollbar;         // The side scrollbar of the script menu.
     long script_menu_mouse_interaction_box;  // The id of the box it is clicked.
@@ -861,6 +884,14 @@ typedef struct {
                                              // is activated.
     long script_menu_selection_anchor;       // The box the next shift click extends the multi selection of the
                                              // script menu from. -1 while there is no anchor.
+
+    Rectangle audio_menu_base;              // The bounding box of the complete audio menu portion.
+    Scrollbar audio_menu_scrollbar;         // The side scrollbar of the audio menu.
+    long audio_menu_mouse_interaction_box;  // The id of the box it is clicked.
+    size_t audio_menu_top_interaction_box;  // The id the current first displayed box.
+    bool audio_menu_mouse_interaction;      // Indicates if a box of the audio menu is activated.
+    long audio_menu_selection_anchor;       // The box the next shift click extends the multi selection of the
+                                            // audio menu from. -1 while there is no anchor.
     bool show_grid_lines;                    // Indicates if the grid lines should be drawn.
     bool show_kite_information;              // Draws the information like kite speed.
     bool text_input_active;                  // The status if a text input field is

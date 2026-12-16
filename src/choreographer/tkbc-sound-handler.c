@@ -6,6 +6,7 @@
 #include "../network/tkbc-servers-common.h"
 #include "raylib.h"
 #include "tkbc-keymaps.h"
+#include "tkbc-ui.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,6 +63,94 @@ Music_Track *tkbc_music_track_find(Env *env, UUID track_id) {
         }
     }
     return NULL;
+}
+
+/**
+ * @brief Lazily aliases the track's name_input text buffer onto its file_name.
+ *
+ * The audio menu renames a track through the same right-click text input the
+ * script menu uses for script names, but a track's canonical name is the
+ * file_name buffer packed into its arena at load time. Instead of copying,
+ * the input simply borrows that buffer (capacity = strlen + 1, exactly what
+ * space_strdup allocated): editing only reallocates once the name grows past
+ * the original length, and space_realloc then moves it to a new planet of
+ * the track's own space while the audio bytes stay put. Tracks created
+ * before this helper existed (and every freshly loaded one) therefore need
+ * no changes at their construction sites.
+ *
+ * @param track The track whose name input should be initialized.
+ */
+void tkbc_music_track_init_name_input(Music_Track *track) {
+    if (!track || track->name_input.text.elements) {
+        return;
+    }
+    if (track->file_name) {
+        track->name_input.text.elements = track->file_name;
+        track->name_input.text.count = strlen(track->file_name);
+        track->name_input.text.capacity = track->name_input.text.count + 1;
+        track->name_input.cursor_pos = track->name_input.text.count;
+    } else {
+        tkbc_text_input_init(&track->name_input, &track->space, "");
+    }
+    track->name_input.selection_start = SIZE_MAX;
+    track->name_input.is_active = false;
+}
+
+/**
+ * @brief Points file_name at the (possibly reallocated) name_input buffer.
+ *
+ * Called by the audio menu after every handled edit frame, so the timeline
+ * label, the network MUSIC_LOAD name and the download filename all keep
+ * reading the renamed track through the unchanged file_name field.
+ *
+ * @param track The track whose file_name should follow its name input.
+ */
+void tkbc_music_track_sync_file_name(Music_Track *track) {
+    if (!track || !track->name_input.text.elements) {
+        return;
+    }
+    track->file_name = track->name_input.text.elements;
+}
+
+/**
+ * @brief Writes every selected track's encoded bytes to tkbc_dir.
+ *
+ * Mirrors tkbc_download_all_selected_scripts(): the downloaded file takes
+ * the track's (possibly renamed) display name. Only the base name is used,
+ * so a name containing path separators cannot escape tkbc_dir. A renamed
+ * track without an extension gets the extension of its original file path
+ * appended back (".mp3" for network tracks) so the download stays openable.
+ *
+ * @param env The environment that owns the tracks.
+ */
+void tkbc_download_all_selected_music_tracks(Env *env) {
+    if (!env) {
+        return;
+    }
+    tkbc_make_dir_recursive_if_not_existis(env->tkbc_dir);
+    for (size_t i = 0; i < env->music_tracks.count; ++i) {
+        Music_Track *track = &env->music_tracks.elements[i];
+        if (!track->selected || !track->data || track->data_size == 0) {
+            continue;
+        }
+
+        const char *display_name = track->file_name ? track->file_name : "";
+        const char *base_name = display_name;
+        for (const char *p = display_name; *p; ++p) {
+            if (*p == '/' || *p == '\\') {
+                base_name = p + 1;
+            }
+        }
+        if (!*base_name) {
+            base_name = "music";
+        }
+        const char *ext = strrchr(base_name, '.') ? "" : tkbc_music_file_ext(track->file_path);
+        const char *filepath = space_tprintf("%s%s%s", env->tkbc_dir, base_name, ext);
+        if (tkbc_write_file(filepath, track->data, track->data_size) != 0) {
+            tkbc_fprintf(stderr, "WARNING", "Failed to download all selected music tracks!");
+        }
+    }
+    space_reset_tspace();
 }
 
 static bool tkbc_music_delete_is_queued(Env *env, UUID track_id) {

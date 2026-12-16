@@ -21,6 +21,9 @@ bool tkbc_music_load_from_memory(Env *env, UUID track_id, const char *file_name,
                                  size_t data_size);
 void tkbc_music_remove(Env *env, UUID track_id, bool queue_delete);
 void tkbc_music_remove_all(Env *env, bool queue_delete);
+void tkbc_music_track_init_name_input(Music_Track *track);
+void tkbc_music_track_sync_file_name(Music_Track *track);
+void tkbc_download_all_selected_music_tracks(Env *env);
 void tkbc_music_apply_play(Music_Track *track, float position);
 void tkbc_music_apply_pause(Music_Track *track, float position);
 void tkbc_music_apply_seek(Music_Track *track, float position);

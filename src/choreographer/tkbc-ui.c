@@ -268,7 +268,7 @@ void tkbc_draw_ui(Env *env) {
     tkbc_ui_bottom_bars_update_visibility(env);
 
     if ((env->frames || !tkbc_uuid_is_nil(env->server_script_id)) &&
-        !(env->script_menu_interaction || env->keymaps_interaction)) {
+        !(env->menus_interaction || env->keymaps_interaction)) {
         // A script is currently executing.
 
         if (!tkbc_uuid_is_nil(env->server_script_id)) {
@@ -308,18 +308,27 @@ void tkbc_draw_ui(Env *env) {
         DrawTextEx(env->font, buf, p, 20, 2, color);
     }
 
+    // The script and audio menus are one shared unit: this handles their
+    // visibility keys (TAB toggles both, ESC hides both) exactly once per
+    // frame, before either menu is drawn. Each menu keeps its own
+    // selection/scroll state, only the open/closed state is shared.
+    tkbc_ui_menus_handle_keys(env);
+
     if (env->scripts_parsed) {
         tkbc_ui_script_menu(env);
     }
 
-    if (!env->script_menu_interaction) {
+    // The audio menu mirrors the script menu on the right side of the screen.
+    tkbc_ui_audio_menu(env);
+
+    if (!env->menus_interaction) {
         if (!tkbc_any_colorizer_active(env)) {
             tkbc_ui_keymaps(env);
         }
         tkbc_ui_color_picker(env);
     }
 
-    if (!env->keymaps_interaction && !env->script_menu_interaction) {
+    if (!env->keymaps_interaction && !env->menus_interaction) {
         tkbc_display_kite_information(env);
     }
 
@@ -376,7 +385,7 @@ static bool tkbc_kite_order_popup_find_clicked_kite(Env *env, size_t *kite_index
     if (!tkbc_alt_is_down() || !IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
         return false;
     }
-    if (env->live_editor.active || env->script_menu_interaction || env->keymaps_interaction ||
+    if (env->live_editor.active || env->menus_interaction || env->keymaps_interaction ||
         tkbc_any_colorizer_active(env)) {
         return false;
     }
@@ -1158,7 +1167,7 @@ void tkbc_ui_post_handler(Env *env) {
     if (env->script_setup) {
         return;
     }
-    if (env->script_menu_interaction) {
+    if (env->menus_interaction) {
         return;
     }
     if (!env->color_picker_interaction) {
@@ -1308,10 +1317,14 @@ void tkbc_scrollbar(Scrollbar *scrollbar, Rectangle outer_container, size_t item
 }
 
 /**
- * @brief This function checks if the name input of any script menu row is
- * currently active (the user is renaming a script). While that is the case the
- * menu must not steal editing keys like delete or ctrl+a from the text input,
- * which handles them for its own editing (e.g. its own select-all on ctrl+a).
+ * @brief This function checks if the name input of any script or audio menu
+ * row is currently active (the user is renaming a script or a track). While
+ * that is the case neither menu must steal editing keys like delete or
+ * ctrl+a from the text input, which handles them for its own editing (e.g.
+ * its own select-all on ctrl+a), and ESC must not close a menu on top of the
+ * edit. Both menus can be open at the same time, so this guard is shared:
+ * the script menu runs first each frame and would otherwise act on keys
+ * meant for an audio rename that only gets handled afterwards.
  *
  * @param env The global state of the application.
  * @return True if a name input is active, otherwise false.
@@ -1319,6 +1332,11 @@ void tkbc_scrollbar(Scrollbar *scrollbar, Rectangle outer_container, size_t item
 static bool tkbc_script_menu_name_input_active(Env *env) {
     for (size_t i = 0; i < env->scripts.count; ++i) {
         if (env->scripts.elements[i].name_input.is_active) {
+            return true;
+        }
+    }
+    for (size_t i = 0; i < env->music_tracks.count; ++i) {
+        if (env->music_tracks.elements[i].name_input.is_active) {
             return true;
         }
     }
@@ -1483,6 +1501,201 @@ static size_t tkbc_script_menu_delete_selected(Env *env) {
 }
 
 /**
+ * @brief This function applies the click modifiers of the audio menu to the
+ * multi selection of the audio tracks. A plain click starts a new selection
+ * that only contains the clicked row, a ctrl click toggles the clicked row
+ * and a shift click marks the complete range between the anchor and the
+ * clicked row. Exactly like tkbc_script_menu_apply_click_selection().
+ *
+ * @param env The global state of the application.
+ * @param box The row of the audio menu that got clicked.
+ */
+static void tkbc_audio_menu_apply_click_selection(Env *env, size_t box) {
+    bool ctrl_down = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
+    bool shift_down = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+
+    if (shift_down) {
+        size_t first = box;
+        size_t last = box;
+        ssize_t anchor = env->audio_menu_selection_anchor;
+        if (anchor >= 0 && (size_t) anchor < env->music_tracks.count) {
+            first = (size_t) anchor < box ? (size_t) anchor : box;
+            last = (size_t) anchor < box ? box : (size_t) anchor;
+        }
+        for (size_t i = first; i <= last && i < env->music_tracks.count; ++i) {
+            env->music_tracks.elements[i].selected = true;
+        }
+        // The anchor only moves on plain and ctrl clicks, so consecutive
+        // shift clicks all extend the same range.
+        if (anchor == -1) {
+            env->audio_menu_selection_anchor = (ssize_t) box;
+        }
+        return;
+    }
+
+    // Both remaining click kinds define the origin of the next shift click.
+    env->audio_menu_selection_anchor = (ssize_t) box;
+
+    if (ctrl_down) {
+        env->music_tracks.elements[box].selected = !env->music_tracks.elements[box].selected;
+        return;
+    }
+
+    // A plain click activates exactly one row, so all previous marks go away.
+    for (size_t i = 0; i < env->music_tracks.count; ++i) {
+        env->music_tracks.elements[i].selected = false;
+    }
+}
+
+/**
+ * @brief This function checks if the audio menu has something the delete
+ * button and the delete key can remove, or the download and confirm buttons
+ * can act on. That is either a marked row of the multi selection or, as a
+ * fallback, the currently activated row.
+ *
+ * @param env The global state of the application.
+ * @return True if at least one track would get targeted, otherwise false.
+ */
+static bool tkbc_audio_menu_has_selected_target(Env *env) {
+    for (size_t i = 0; i < env->music_tracks.count; ++i) {
+        if (env->music_tracks.elements[i].selected) {
+            return true;
+        }
+    }
+    return env->audio_menu_mouse_interaction && env->audio_menu_mouse_interaction_box >= 0 &&
+           (size_t) env->audio_menu_mouse_interaction_box < env->music_tracks.count;
+}
+
+/**
+ * @brief Clears the selection flag of every track in the audio menu.
+ *
+ * @param env The global state of the application.
+ */
+static void tkbc_audio_menu_remove_all_selected_targets(Env *env) {
+    for (size_t i = 0; i < env->music_tracks.count; ++i) {
+        env->music_tracks.elements[i].selected = false;
+    }
+}
+
+/**
+ * @brief Selects the track under the mouse interaction box if no other track
+ * is currently selected.
+ *
+ * @param env The global state of the application.
+ */
+static void tkbc_audio_menu_add__audio_menu_mouse_interaction_box__to_selected_tracks_if_not_other_selection_exists(
+    Env *env) {
+    bool some_track_other_than_the_current_mouse_interaction_box_selection_is_selected = false;
+    if (env->audio_menu_mouse_interaction_box != -1) {
+        for (size_t i = 0; i < env->music_tracks.count; ++i) {
+            if (i == (size_t) env->audio_menu_mouse_interaction_box) {
+                continue;
+            }
+            if (env->music_tracks.elements[i].selected) {
+                some_track_other_than_the_current_mouse_interaction_box_selection_is_selected = true;
+                break;
+            }
+        }
+    }
+
+    if (!some_track_other_than_the_current_mouse_interaction_box_selection_is_selected &&
+        env->audio_menu_mouse_interaction_box != -1 &&
+        (size_t) env->audio_menu_mouse_interaction_box < env->music_tracks.count) {
+        env->music_tracks.elements[env->audio_menu_mouse_interaction_box].selected = true;
+    }
+}
+
+/**
+ * @brief This function deletes all tracks that are marked in the audio menu
+ * at once. When nothing is marked the activated row is the target, so the
+ * delete button and the delete key always act on a row the user can see.
+ *
+ * @param env The global state of the application.
+ * @return The number of tracks that got deleted.
+ */
+static size_t tkbc_audio_menu_delete_selected(Env *env) {
+    tkbc_audio_menu_add__audio_menu_mouse_interaction_box__to_selected_tracks_if_not_other_selection_exists(env);
+
+    size_t deleted = 0;
+    for (;;) {
+        ssize_t marked_box = -1;
+        // This way ensures that no bad behavior can happen when deleting and iterating at the same time.
+        // So first search for the next selection and then delete it.
+        for (size_t i = 0; i < env->music_tracks.count; ++i) {
+            if (env->music_tracks.elements[i].selected) {
+                marked_box = (ssize_t) i;
+                break;
+            }
+        }
+        if (marked_box == -1) {
+            break;
+        }
+
+        // tkbc_music_remove() frees the track's space and shifts the array,
+        // so the id is taken before and every further iteration searches
+        // from scratch again. The deletion is queued for the server like
+        // the delete button of a track's timeline.
+        UUID deleted_track_id = env->music_tracks.elements[marked_box].id;
+        tkbc_music_remove(env, deleted_track_id, true);
+        deleted += 1;
+    }
+
+    if (deleted > 0) {
+        env->audio_menu_mouse_interaction_box = -1;
+        env->audio_menu_mouse_interaction = false;
+        env->audio_menu_selection_anchor = -1;
+    }
+    return deleted;
+}
+
+/**
+ * @brief Adds new timelines for the selected tracks without touching the
+ * timelines that are already loaded: marked tracks (or, when nothing is
+ * marked, the activated row) get timeline_hidden cleared, so their bottom
+ * bar is newly drawn, while every track that was not selected keeps its
+ * current state exactly — already loaded timelines stay loaded and hidden
+ * ones stay hidden. The NO AUDIO button is the way to unload all timelines
+ * again. A double click instead adds exactly the double-clicked row, like
+ * the script menu's CONFIRM loads its row.
+ *
+ * @param env The global state of the application.
+ * @param only_activated True to add only the activated row (double click).
+ */
+static void tkbc_audio_menu_confirm_selected_timelines(Env *env, bool only_activated) {
+    if (!only_activated) {
+        tkbc_audio_menu_add__audio_menu_mouse_interaction_box__to_selected_tracks_if_not_other_selection_exists(env);
+    }
+    for (size_t i = 0; i < env->music_tracks.count; ++i) {
+        Music_Track *track = &env->music_tracks.elements[i];
+        bool add_timeline =
+            only_activated ? ((ssize_t) i == env->audio_menu_mouse_interaction_box) : track->selected;
+        if (add_timeline) {
+            track->timeline_hidden = false;
+        }
+    }
+    tkbc_audio_menu_remove_all_selected_targets(env);
+    env->audio_menu_mouse_interaction_box = -1;
+    env->audio_menu_mouse_interaction = false;
+    env->audio_menu_selection_anchor = -1;
+}
+
+/**
+ * @brief Hides the timeline of every loaded track, mirroring the script
+ * menu's NO SCRIPT button: the tracks stay in the list and can be loaded
+ * again with CONFIRM, only their bottom bars disappear.
+ *
+ * @param env The global state of the application.
+ */
+static void tkbc_audio_menu_hide_all_timelines(Env *env) {
+    for (size_t i = 0; i < env->music_tracks.count; ++i) {
+        Music_Track *track = &env->music_tracks.elements[i];
+        track->timeline_hidden = true;
+        track->bar_interaction = false;
+        track->volume_interaction = false;
+    }
+}
+
+/**
  * @brief Allows digits, a sign and a decimal point in the live editor's value
  * fields, so negative angles and fractional durations can be typed in.
  */
@@ -1620,11 +1833,17 @@ static void tkbc_script_menu_open_live_editor(Env *env, UUID script_id) {
 
     tkbc_live_editor_reset_current_inputs(env);
 
-    env->script_menu_interaction = false;
+    // The menus are one unit: opening the modal editor hides both, and
+    // reset both menus' transient selection state while at it.
+    tkbc_ui_close_menus(env);
     env->script_menu_mouse_interaction = false;
     env->script_menu_mouse_interaction_box = -1;
     env->script_menu_selection_anchor = -1;
     tkbc_script_menu_remove_all_selected_targets(env);
+    env->audio_menu_mouse_interaction = false;
+    env->audio_menu_mouse_interaction_box = -1;
+    env->audio_menu_selection_anchor = -1;
+    tkbc_audio_menu_remove_all_selected_targets(env);
 }
 
 /**
@@ -1651,49 +1870,82 @@ static void tkbc_script_menu_send_selected(Env *env) {
 }
 
 /**
+ * @brief Hides the script and audio menus together.
+ *
+ * The two menus share the single env->menus_interaction flag, so clearing it
+ * here hides both at once. Every button that auto-hides its menu (NO SCRIPT,
+ * NO AUDIO, CONFIRM, opening the live editor, any future button) must close
+ * through this helper instead of clearing a flag of its own — that is what
+ * keeps the menus behaving as one unit as more menus/buttons are added.
+ *
+ * @param env The global state of the application.
+ */
+void tkbc_ui_close_menus(Env *env) {
+    env->menus_interaction = false;
+}
+
+/**
+ * @brief Shows the script and audio menus together (see tkbc_ui_close_menus).
+ *
+ * @param env The global state of the application.
+ */
+void tkbc_ui_open_menus(Env *env) {
+    env->menus_interaction = true;
+}
+
+/**
+ * @brief Handles the shared visibility keys of the script and audio menus
+ * once per frame: the toggle keybind (TAB by default) flips both menus
+ * together and ESC hides both together.
+ *
+ * This runs centrally in tkbc_draw_ui() before either menu is drawn, never
+ * inside an individual menu: with one shared flag, a per-menu toggle would
+ * flip it twice in the same frame (once per menu) and cancel itself out.
+ * ESC stays consumed while a name edit is active in either menu (the text
+ * input deactivates itself in the row loops), so cancelling a rename does
+ * not also close the menus. Opening the keymaps menu force-closes the menus
+ * like it always closed the script menu. Toggling resets both menus'
+ * activated row and multi-selection anchor, like the per-menu toggles did.
+ *
+ * @param env The global state of the application.
+ */
+void tkbc_ui_menus_handle_keys(Env *env) {
+    bool esc_consumed_by_edit_field = IsKeyPressed(KEY_ESCAPE) && tkbc_script_menu_name_input_active(env);
+    if (!esc_consumed_by_edit_field &&
+        (IsKeyPressed(KEY_ESCAPE) ||
+         tkbc_check_keymaps_full(env->keymaps, KMH_CHANGE_KEY_MAPPINGS, KEY_MAP_CHECK_KEY_PRESSED))) {
+        tkbc_ui_close_menus(env);
+        return;
+    }
+
+    if (tkbc_check_keymaps_full(env->keymaps, KMH_SWITCHES_NEXT_SCRIPT, KEY_MAP_CHECK_KEY_PRESSED)) {
+        env->menus_interaction = !env->menus_interaction;
+        env->script_menu_mouse_interaction = false;
+        env->script_menu_mouse_interaction_box = -1;
+        env->script_menu_selection_anchor = -1;
+        env->audio_menu_mouse_interaction = false;
+        env->audio_menu_mouse_interaction_box = -1;
+        env->audio_menu_selection_anchor = -1;
+    }
+}
+
+/**
  * @brief This function is responsible for displaying all in memory loaded
  * scripts as a list. The user can then choose a script that should be executed.
  *
  * @param env The global state of the application.
- * @return True if menu was force closed, otherwise false.
+ * @return Always false; the shared visibility is handled centrally by
+ * tkbc_ui_menus_handle_keys()/tkbc_ui_close_menus().
  */
 bool tkbc_ui_script_menu(Env *env) {
     // The row that took part in the last double click. The value is only
     // needed while the menu is drawn, but it has to survive the frames in
     // which rows get removed, so it lives at function scope.
     static ssize_t is_the_same_box_as_last_double_click = -1;
-    // An active name input consumes ESC: tkbc_handle_text_input deactivates it
-    // in the row loop below and clears its selection. Row marks and the menu
-    // itself stay as they are, the next ESC press acts on them. This must not
-    // return early, otherwise the row loop below never runs and the field
-    // would stay active forever.
-    bool esc_consumed_by_edit_field = IsKeyPressed(KEY_ESCAPE) && tkbc_script_menu_name_input_active(env);
-    if (IsKeyPressed(KEY_ESCAPE) && !esc_consumed_by_edit_field) {
-        if (tkbc_script_menu_has_selected_target(env)) {
-            tkbc_script_menu_remove_all_selected_targets(env);
-            env->script_menu_mouse_interaction = false;
-            env->script_menu_mouse_interaction_box = -1;
-            env->script_menu_selection_anchor = -1;
-            return false;
-        }
-    }
-
-    if (!esc_consumed_by_edit_field &&
-        (IsKeyPressed(KEY_ESCAPE) ||
-         tkbc_check_keymaps_full(env->keymaps, KMH_CHANGE_KEY_MAPPINGS, KEY_MAP_CHECK_KEY_PRESSED))) {
-
-        env->script_menu_interaction = false;
-        return true;
-    }
-
-    if (tkbc_check_keymaps_full(env->keymaps, KMH_SWITCHES_NEXT_SCRIPT, KEY_MAP_CHECK_KEY_PRESSED)) {
-        env->script_menu_interaction = !env->script_menu_interaction;
-        env->script_menu_mouse_interaction = false;
-        env->script_menu_mouse_interaction_box = -1;
-        env->script_menu_selection_anchor = -1;
-    }
-
-    if (!env->script_menu_interaction) {
+    // Visibility (TAB toggle, ESC hide) is handled centrally for both menus
+    // by tkbc_ui_menus_handle_keys() before this runs; an ESC consumed by an
+    // active name input only deactivates that input in the row loop below.
+    if (!env->menus_interaction) {
         for (size_t i = 0; i < env->scripts.count; ++i) {
             env->scripts.elements[i].name_input.is_active = false;
             env->scripts.elements[i].name_input.selection_start = SIZE_MAX;
@@ -1977,7 +2229,7 @@ bool tkbc_ui_script_menu(Env *env) {
         env->script_menu_mouse_interaction_box = -1;
         env->keymaps_interaction = false;
         env->color_picker_interaction = false;
-        env->script_menu_interaction = false;
+        tkbc_ui_close_menus(env);
         env->new_script_selected = true;
     }
 
@@ -2017,7 +2269,7 @@ bool tkbc_ui_script_menu(Env *env) {
                     tkbc_load_script_id(env, target->id, true);
                 }
             }
-            env->script_menu_interaction = false;
+            tkbc_ui_close_menus(env);
             env->keymaps_interaction = false;
             env->color_picker_interaction = false;
             env->new_script_selected = true;
@@ -2130,6 +2382,369 @@ bool tkbc_ui_script_menu(Env *env) {
     }
     if (tooltip_send_scripts) {
         const char *tooltip_text = "send selected scripts";
+        const int font_size = 18;
+        const float spacing = 2;
+        Vector2 text_size = MeasureTextEx(env->font, tooltip_text, font_size, spacing);
+        tkbc_draw_tool_tip(env, env->font, mouse, text_size.x + padding, text_size.y, tooltip_text, font_size, spacing,
+                           padding / 2);
+    }
+
+    return false;
+}
+
+/**
+ * @brief This function is responsible for displaying all loaded audio tracks
+ * as a list, mirroring tkbc_ui_script_menu() exactly: same rows, same
+ * ctrl/shift multi selection, same right-click rename of the name, same
+ * delete circles and the same DELETE / DOWNLOAD / NO AUDIO / CONFIRM button
+ * row. The differences are the ones the audio domain imposes: the menu sits
+ * on the right side of the screen so it can be open together with the script
+ * menu (both are toggled by the same keybind, TAB by default), CONFIRM adds
+ * new bottom timelines for the selected tracks without unloading the ones
+ * that are already loaded, DOWNLOAD writes the encoded audio bytes to
+ * tkbc_dir and there are no live-editor/send circles because audio has
+ * neither.
+ *
+ * @param env The global state of the application.
+ * @return Always false; the shared visibility is handled centrally by
+ * tkbc_ui_menus_handle_keys()/tkbc_ui_close_menus().
+ */
+bool tkbc_ui_audio_menu(Env *env) {
+    // The row that took part in the last double click, like in the script menu.
+    static ssize_t is_the_same_box_as_last_double_click = -1;
+    // Visibility (TAB toggle, ESC hide) is handled centrally for both menus
+    // by tkbc_ui_menus_handle_keys() before this runs.
+    if (!env->menus_interaction) {
+        for (size_t i = 0; i < env->music_tracks.count; ++i) {
+            env->music_tracks.elements[i].name_input.is_active = false;
+            env->music_tracks.elements[i].name_input.selection_start = SIZE_MAX;
+            env->music_tracks.elements[i].selected = false;
+        }
+        env->audio_menu_selection_anchor = -1;
+        is_the_same_box_as_last_double_click = -1;
+        return false;
+    }
+
+    // The delete key removes the marked rows of the multi selection (or just
+    // the activated one when nothing is marked) without leaving the menu. The
+    // name inputs of both menus own their editing keys, so none of them must
+    // be active here.
+    if (!env->text_input_active && !tkbc_script_menu_name_input_active(env) &&
+        (IsKeyPressed(KEY_DELETE) || IsKeyPressed(KEY_BACKSPACE))) {
+        if (tkbc_audio_menu_delete_selected(env) > 0) {
+            is_the_same_box_as_last_double_click = -1;
+        }
+    }
+
+    // Ctrl+A marks every row of the multi selection without leaving the menu.
+    if (!env->text_input_active && !tkbc_script_menu_name_input_active(env) &&
+        (IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL)) && IsKeyPressed(KEY_A)) {
+        for (size_t i = 0; i < env->music_tracks.count; ++i) {
+            env->music_tracks.elements[i].selected = true;
+        }
+    }
+
+    // Right side of the screen, opposite of the script menu, so both menus
+    // fit next to each other when TAB opens them together.
+    env->audio_menu_base = (Rectangle){env->window_width - env->window_width * 0.4, 0, env->window_width * 0.4,
+                                       env->window_height};
+
+    size_t tracks_count = env->music_tracks.count;
+    float padding = 10;
+    Rectangle audio_box = {
+        .x = env->audio_menu_base.x + padding,
+        .y = env->audio_menu_base.y + padding / 2,
+        .width = env->audio_menu_base.width - env->audio_menu_scrollbar.base.width - 2 * padding,
+        .height = env->box_height - padding,
+    };
+    Rectangle outer_audio_box = {
+        .x = env->audio_menu_base.x,
+        .y = env->audio_menu_base.y,
+        .width = env->audio_menu_base.width - env->audio_menu_scrollbar.base.width,
+        .height = env->box_height,
+    };
+
+    env->screen_items = (env->window_height / env->box_height) - 1;
+    tkbc_scrollbar(&env->audio_menu_scrollbar, env->audio_menu_base, env->box_height, tracks_count,
+                   env->screen_items, &env->audio_menu_top_interaction_box);
+
+    BeginScissorMode(env->audio_menu_base.x, env->audio_menu_base.y,
+                     env->audio_menu_base.width - env->audio_menu_scrollbar.base.width, env->audio_menu_base.height);
+
+    int font_size = 22;
+    Vector2 text_size;
+    Vector2 mouse = GetMousePosition();
+    bool double_click_confirm = false;
+    bool tooltip_deletion_x = false;
+    for (size_t box = env->audio_menu_top_interaction_box;
+         box < env->screen_items + env->audio_menu_top_interaction_box && box < tracks_count; ++box) {
+
+        // The delete circle belongs to the row, so its geometry is needed
+        // before the click on the row itself gets handled.
+        const float delete_circle_radius = audio_box.height / 2.0;
+        const Vector2 circle_center = {
+            .x = audio_box.x + audio_box.width - delete_circle_radius,
+            .y = audio_box.y + delete_circle_radius,
+        };
+
+        if (CheckCollisionPointRec(mouse, outer_audio_box) && !env->audio_menu_mouse_interaction) {
+            DrawRectangleRec(outer_audio_box, TKBC_UI_TEAL_ALPHA);
+        }
+        if (env->audio_menu_mouse_interaction && (ssize_t) box == env->audio_menu_mouse_interaction_box) {
+            DrawRectangleRec(outer_audio_box, TKBC_UI_TEAL_ALPHA);
+        }
+        if (env->music_tracks.elements[box].selected) {
+            // The marked rows of the multi selection get a full width band so
+            // they stay recognizable independent of the activated row.
+            DrawRectangleRec(outer_audio_box, TKBC_UI_PURPLE_ALPHA);
+        }
+
+        DrawRectangleRounded(audio_box, 1, 10, TKBC_UI_GRAY_ALPHA);
+
+        if (CheckCollisionPointRec(mouse, audio_box)) {
+            if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+                env->audio_menu_mouse_interaction = true;
+                env->audio_menu_mouse_interaction_box = box;
+            }
+
+            // The delete circle is part of the row, a click on it only
+            // removes that row and must not change the multi selection.
+            if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+                !CheckCollisionPointCircle(mouse, circle_center, delete_circle_radius)) {
+                tkbc_audio_menu_apply_click_selection(env, box);
+            }
+
+            if (!env->audio_menu_mouse_interaction) {
+                DrawRectangleRounded(audio_box, 1, 10, TKBC_UI_DARKPURPLE_ALPHA);
+            }
+        }
+
+        if (env->audio_menu_mouse_interaction && (ssize_t) box == env->audio_menu_mouse_interaction_box) {
+
+            DrawRectangleRounded(audio_box, 1, 10, TKBC_UI_PURPLE_ALPHA);
+            if (is_mouse_double_click(MOUSE_LEFT_BUTTON) && (ssize_t) box == is_the_same_box_as_last_double_click &&
+                CheckCollisionPointRec(mouse, audio_box)) {
+                is_the_same_box_as_last_double_click = -1;
+                double_click_confirm = true;
+            } else if (IsMouseButtonReleased(MOUSE_LEFT_BUTTON)) {
+                is_the_same_box_as_last_double_click = box;
+            }
+        }
+
+        {
+            tkbc_draw_circle_with_x(circle_center, delete_circle_radius, TKBC_UI_GRAY_ALPHA);
+            if (CheckCollisionPointCircle(mouse, circle_center, delete_circle_radius)) {
+                tooltip_deletion_x = true;
+                if (env->audio_menu_mouse_interaction) {
+                    DrawCircleV(circle_center, delete_circle_radius, TKBC_UI_DARKPURPLE_ALPHA);
+                } else {
+                    DrawCircleV(circle_center, delete_circle_radius, TKBC_UI_PURPLE_ALPHA);
+                }
+
+                if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                    DrawCircleV(circle_center, delete_circle_radius, TKBC_UI_PURPLE_ALPHA);
+
+                    UUID deleted_track_id = env->music_tracks.elements[box].id;
+
+                    // Same deletion the timeline delete button uses: remove
+                    // the track locally and queue MESSAGE_MUSIC_DELETE for
+                    // the network layer (dropped offline).
+                    tkbc_music_remove(env, deleted_track_id, true);
+                    env->audio_menu_mouse_interaction_box = -1;
+                    env->audio_menu_mouse_interaction = false;
+                    // The rows below the deleted one moved up, so the anchor
+                    // of the multi selection would point at the wrong row.
+                    env->audio_menu_selection_anchor = -1;
+                    is_the_same_box_as_last_double_click = -1;
+                    if (env->audio_menu_top_interaction_box > 0) {
+                        env->audio_menu_top_interaction_box -= 1;
+                    }
+                    // The remove above freed the track's space and shrunk the
+                    // array. You can't modify the tracks count in place because the scrollbar is already calculated.
+                    // The menu redraws next frame.
+                    break;
+                }
+            }
+        }
+
+        const float spacing = 2;
+        Music_Track *track = &env->music_tracks.elements[box];
+        // Right-click rename like script names: the shared activate callback
+        // only accepts right clicks here (a left click selects the row for
+        // CONFIRM/DOWNLOAD and must not start editing).
+        tkbc_music_track_init_name_input(track);
+        track->name_input.activate = tkbc_activate_script_text_input;
+        track->name_input.user_data = env;
+        track->name_input.font = env->font;
+        track->name_input.text_color = TKBC_UI_BLACK;
+        track->name_input.spacing = spacing;
+        track->name_input.max_char = 255;
+        const char *name = tkbc_text_input_cstr(&track->name_input);
+        text_size = tkbc_reduce_str_to_fit_box(env->font, name, &font_size, spacing, audio_box);
+
+        {
+            Rectangle text_element_box = audio_box;
+            text_element_box.width -= delete_circle_radius * 2;
+            text_element_box.width -= 2 * padding;
+            text_element_box.x += padding;
+
+            track->name_input.box = text_element_box;
+            track->name_input.font_size = font_size;
+
+            tkbc_handle_text_input(&track->name_input, &track->space);
+            // Keep file_name (timeline label, network load, download) on the
+            // edited name, which may have been reallocated while typing.
+            tkbc_music_track_sync_file_name(track);
+            env->text_input_active |= track->name_input.is_active;
+        }
+
+        audio_box.y += audio_box.height + padding;
+        outer_audio_box.y += env->box_height;
+    }
+
+    /* ------------------------- Buttons ------------------------------------- */
+
+    const size_t interaction_buttons_count = 4;
+    outer_audio_box.width =
+        (outer_audio_box.width - (padding * interaction_buttons_count)) / interaction_buttons_count;
+    outer_audio_box.height = env->box_height * 0.5;
+    outer_audio_box.y = env->box_height * env->screen_items + env->box_height / 2.f;
+
+    const float spacing = 2;
+    Vector2 p;
+
+    // Subtract that to be consistent in the adding for all buttons this way they are easy to reorder.
+    outer_audio_box.x -= outer_audio_box.width;
+
+    /* ------------------------- Delete key ---------------------------------- */
+    outer_audio_box.x += padding + outer_audio_box.width;
+
+    // Without a delete target the button is drawn inactive, because the
+    // deletion always needs a marked row or at least an activated one.
+    bool deletable = tkbc_audio_menu_has_selected_target(env);
+    if (!deletable) {
+        DrawRectangleRounded(outer_audio_box, 1, 10, TKBC_UI_GRAY_ALPHA);
+    } else if (CheckCollisionPointRec(mouse, outer_audio_box)) {
+        DrawRectangleRounded(outer_audio_box, 1, 10, TKBC_UI_DARKPURPLE_ALPHA);
+    } else {
+        DrawRectangleRounded(outer_audio_box, 1, 10, TKBC_UI_TEAL_ALPHA);
+    }
+
+    if (deletable && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, outer_audio_box)) {
+        DrawRectangleRounded(outer_audio_box, 1, 10, TKBC_UI_PURPLE_ALPHA);
+
+        if (tkbc_audio_menu_delete_selected(env) > 0) {
+            // The rows shifted, so a remembered double click row is meaningless.
+            is_the_same_box_as_last_double_click = -1;
+        }
+    }
+
+    const char *delete_track = "DELETE";
+    text_size = tkbc_reduce_str_to_fit_box(env->font, delete_track, &font_size, spacing, outer_audio_box);
+    p.x = outer_audio_box.x + outer_audio_box.width * 0.5 - text_size.x * 0.5;
+    p.y = outer_audio_box.y + outer_audio_box.height * 0.5 - text_size.y * 0.5;
+    tkbc_BeginScissorMode(outer_audio_box);
+    DrawTextEx(env->font, delete_track, p, font_size, spacing, TKBC_UI_BLACK);
+    EndScissorMode();
+
+    /* ------------------------- Download key --------------------------------- */
+    outer_audio_box.x += padding + outer_audio_box.width;
+
+    bool downloadable = tkbc_audio_menu_has_selected_target(env);
+    if (!downloadable) {
+        DrawRectangleRounded(outer_audio_box, 1, 10, TKBC_UI_GRAY_ALPHA);
+    } else if (CheckCollisionPointRec(mouse, outer_audio_box)) {
+        DrawRectangleRounded(outer_audio_box, 1, 10, TKBC_UI_DARKPURPLE_ALPHA);
+    } else {
+        DrawRectangleRounded(outer_audio_box, 1, 10, TKBC_UI_TEAL_ALPHA);
+    }
+
+    // Gate on having a target instead of on an activated row, so a selection
+    // made without clicking a row first (Ctrl+A) can be downloaded too; the
+    // add-fallback below then simply finds nothing extra to mark.
+    if (tkbc_audio_menu_has_selected_target(env)) {
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, outer_audio_box)) {
+            DrawRectangleRounded(outer_audio_box, 1, 10, TKBC_UI_PURPLE_ALPHA);
+
+            tkbc_make_dir_recursive_if_not_existis(env->tkbc_dir);
+            tkbc_audio_menu_add__audio_menu_mouse_interaction_box__to_selected_tracks_if_not_other_selection_exists(
+                env);
+            tkbc_download_all_selected_music_tracks(env);
+
+            tkbc_audio_menu_remove_all_selected_targets(env);
+            env->audio_menu_mouse_interaction_box = -1;
+            env->audio_menu_mouse_interaction = false;
+            env->audio_menu_selection_anchor = -1;
+        }
+    }
+
+    const char *download = "DOWNLOAD";
+    text_size = tkbc_reduce_str_to_fit_box(env->font, download, &font_size, spacing, outer_audio_box);
+    p.x = outer_audio_box.x + outer_audio_box.width * 0.5 - text_size.x * 0.5;
+    p.y = outer_audio_box.y + outer_audio_box.height * 0.5 - text_size.y * 0.5;
+    tkbc_BeginScissorMode(outer_audio_box);
+    DrawTextEx(env->font, download, p, font_size, spacing, TKBC_UI_BLACK);
+    EndScissorMode();
+
+    /* ------------------------- NO AUDIO KEY --------------------------------- */
+    outer_audio_box.x += padding + outer_audio_box.width;
+
+    if (CheckCollisionPointRec(mouse, outer_audio_box)) {
+        DrawRectangleRounded(outer_audio_box, 1, 10, TKBC_UI_DARKPURPLE_ALPHA);
+    } else {
+        DrawRectangleRounded(outer_audio_box, 1, 10, TKBC_UI_TEAL_ALPHA);
+    }
+
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, outer_audio_box)) {
+        DrawRectangleRounded(outer_audio_box, 1, 10, TKBC_UI_PURPLE_ALPHA);
+
+        tkbc_audio_menu_hide_all_timelines(env);
+        env->audio_menu_mouse_interaction_box = -1;
+        tkbc_ui_close_menus(env);
+    }
+
+    const char *no_audio = "NO AUDIO";
+    text_size = tkbc_reduce_str_to_fit_box(env->font, no_audio, &font_size, spacing, outer_audio_box);
+    p.x = outer_audio_box.x + outer_audio_box.width * 0.5 - text_size.x * 0.5;
+    p.y = outer_audio_box.y + outer_audio_box.height * 0.5 - text_size.y * 0.5;
+    tkbc_BeginScissorMode(outer_audio_box);
+    DrawTextEx(env->font, no_audio, p, font_size, spacing, TKBC_UI_BLACK);
+    EndScissorMode();
+
+    /* ------------------------- Confirm key --------------------------------- */
+
+    outer_audio_box.x += padding + outer_audio_box.width;
+
+    if (CheckCollisionPointRec(mouse, outer_audio_box)) {
+        DrawRectangleRounded(outer_audio_box, 1, 10, TKBC_UI_DARKPURPLE_ALPHA);
+    } else {
+        DrawRectangleRounded(outer_audio_box, 1, 10, TKBC_UI_TEAL_ALPHA);
+    }
+
+    if (tkbc_audio_menu_has_selected_target(env) || double_click_confirm) {
+        if ((IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, outer_audio_box)) ||
+            double_click_confirm) {
+            DrawRectangleRounded(outer_audio_box, 1, 10, TKBC_UI_PURPLE_ALPHA);
+
+            // Add new audio timelines for the selected tracks. Timelines
+            // that are already loaded stay loaded; CONFIRM never unloads.
+            tkbc_audio_menu_confirm_selected_timelines(env, double_click_confirm);
+            tkbc_ui_close_menus(env);
+        }
+    }
+
+    const char *confirm = "CONFIRM";
+    text_size = tkbc_reduce_str_to_fit_box(env->font, confirm, &font_size, spacing, outer_audio_box);
+    p.x = outer_audio_box.x + outer_audio_box.width * 0.5 - text_size.x * 0.5;
+    p.y = outer_audio_box.y + outer_audio_box.height * 0.5 - text_size.y * 0.5;
+    tkbc_BeginScissorMode(outer_audio_box);
+    DrawTextEx(env->font, confirm, p, font_size, spacing, TKBC_UI_BLACK);
+    EndScissorMode();
+
+    EndScissorMode();
+
+    if (tooltip_deletion_x) {  // tooltip for the delete X circles
+        const char *tooltip_text = "delete";
         const int font_size = 18;
         const float spacing = 2;
         Vector2 text_size = MeasureTextEx(env->font, tooltip_text, font_size, spacing);
@@ -3063,7 +3678,7 @@ void tkbc_ui_live_script_editor(Env *env) {
         editor->drag_target_index = -1;
         tkbc_live_editor_clear_selection(editor);
         tkbc_live_editor_clear_kite_marks(env);
-        env->script_menu_interaction = true;
+        tkbc_ui_open_menus(env);
         return;
     }
 
@@ -3534,7 +4149,7 @@ void tkbc_ui_live_script_editor(Env *env) {
         editor->drag_target_index = -1;
         tkbc_live_editor_clear_selection(editor);
         tkbc_live_editor_clear_kite_marks(env);
-        env->script_menu_interaction = true;
+        tkbc_ui_open_menus(env);
     }
 }
 
@@ -4345,7 +4960,9 @@ static void tkbc_ui_transport_toggle_music(Env *env, Music_Track *track) {
 static bool tkbc_ui_any_music_playing(Env *env) {
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
         Music_Track *track = &env->music_tracks.elements[i];
-        if (IsMusicValid(track->music) && IsMusicStreamPlaying(track->music)) {
+        // Only tracks with a shown timeline drive the transport buttons; a
+        // hidden track can keep playing in the background without them.
+        if (!track->timeline_hidden && IsMusicValid(track->music) && IsMusicStreamPlaying(track->music)) {
             return true;
         }
     }
@@ -4357,7 +4974,7 @@ static bool tkbc_ui_any_music_playing(Env *env) {
 static void tkbc_ui_transport_set_all_music_playing(Env *env, bool playing) {
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
         Music_Track *track = &env->music_tracks.elements[i];
-        if (!IsMusicValid(track->music)) continue;
+        if (!IsMusicValid(track->music) || track->timeline_hidden) continue;
 
         if (playing) {
             // Pause every track that is still running.
@@ -4402,13 +5019,15 @@ static void tkbc_ui_transport_toggle_combined(Env *env, bool music_available, bo
 }
 
 /**
- * @brief Counts the music tracks that have a valid audio stream. Those are the
- * rows that actually get drawn.
+ * @brief Counts the music tracks that have a valid audio stream and whose
+ * timeline is not hidden by the audio menu. Those are the rows that
+ * actually get drawn (and that take up slots below the script timeline).
  */
 static size_t tkbc_ui_visible_music_count(Env *env) {
     size_t count = 0;
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
-        if (IsMusicValid(env->music_tracks.elements[i].music)) {
+        Music_Track *track = &env->music_tracks.elements[i];
+        if (!track->timeline_hidden && IsMusicValid(track->music)) {
             count += 1;
         }
     }
@@ -4432,7 +5051,7 @@ static Vector2 tkbc_ui_merged_transport_center(Vector2 first_center, Vector2 sec
  * this check is reached.
  */
 bool tkbc_ui_bottom_bars_suppressed(Env *env) {
-    return env->script_menu_interaction || env->keymaps_interaction;
+    return env->menus_interaction || env->keymaps_interaction;
 }
 
 /**
@@ -4561,7 +5180,7 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
 
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
         Music_Track *track = &env->music_tracks.elements[i];
-        if (!IsMusicValid(track->music)) continue;
+        if (!IsMusicValid(track->music) || track->timeline_hidden) continue;
 
         music_visible = true;
         any_hover = any_hover || track->bar_interaction;
@@ -4977,7 +5596,9 @@ void tkbc_ui_music_bar(Env *env) {
 
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
         Music_Track *track = &env->music_tracks.elements[i];
-        if (!IsMusicValid(track->music)) {
+        // Hidden tracks (deselected in the audio menu's CONFIRM) keep playing
+        // and syncing in the background, they just get no timeline row here.
+        if (!IsMusicValid(track->music) || track->timeline_hidden) {
             track->bar_interaction = false;
             track->volume_interaction = false;
             continue;

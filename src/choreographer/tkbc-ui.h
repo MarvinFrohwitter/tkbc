@@ -16,6 +16,10 @@ void tkbc_display_kite_information(Env *env);
 void tkbc_scrollbar(Scrollbar *scrollbar, Rectangle outer_container, size_t items_height, size_t items_count,
                     size_t screen_items, size_t *top_interaction_box);
 bool tkbc_ui_script_menu(Env *env);
+bool tkbc_ui_audio_menu(Env *env);
+void tkbc_ui_menus_handle_keys(Env *env);
+void tkbc_ui_close_menus(Env *env);
+void tkbc_ui_open_menus(Env *env);
 void tkbc_ui_live_script_editor(Env *env);
 void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count);
 void tkbc_ui_music_bar(Env *env);

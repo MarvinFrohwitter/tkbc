@@ -190,6 +190,8 @@ Env *tkbc_init_env(void) {
     // The script menu keeps the anchor of its multi selection in this field,
     // -1 denotes that no shift click has an origin yet.
     env->script_menu_selection_anchor = -1;
+    // Same for the audio menu on the right side of the screen.
+    env->audio_menu_selection_anchor = -1;
 
     env->case_insensitive_search = true;
     env->keymaps_search_input.selection_start = SIZE_MAX;

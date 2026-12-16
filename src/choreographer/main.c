@@ -131,7 +131,7 @@ int main(void) {
         tkbc_ui_post_handler(env);
 
         tkbc_file_handler(env);
-        if (env->live_editor.active || env->keymaps_interaction || env->script_menu_interaction ||
+        if (env->live_editor.active || env->keymaps_interaction || env->menus_interaction ||
             env->text_input_active || env->kite_order_popup.active) {
             continue;
         }
