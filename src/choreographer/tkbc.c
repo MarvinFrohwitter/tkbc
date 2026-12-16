@@ -776,8 +776,6 @@ void tkbc_kite_array_start_position(Env *env, Kite_States *kite_states, size_t w
  * @param env The global state of the application.
  */
 void tkbc_file_handler(Env *env) {
-    bool sound_attempted = false;
-    bool sound_loaded = false;
     bool kite_design_upload_attempted = false;
 
     if (IsFileDropped()) {
@@ -894,22 +892,12 @@ void tkbc_file_handler(Env *env) {
                 // Every valid sound file becomes its own track. Load the music
                 // into memory so the client can share it over the network and
                 // the server can distribute it to every other client.
-                sound_attempted = true;
-                if (tkbc_music_load_from_file(env, file_path)) {
-                    sound_loaded = true;
-                }
+                tkbc_music_load_from_file(env, file_path);
             }
         }
 
         if (kite_design_upload_attempted) {
             env->kite_design_upload_mode = false;
-        }
-
-        if (sound_attempted && !sound_loaded) {
-            // None of the dropped files could be decoded. Remove the existing
-            // tracks locally and on every other client instead of leaving
-            // stale tracks behind.
-            tkbc_music_remove_all(env, true);
         }
 
         UnloadDroppedFiles(file_path_list);
@@ -1183,8 +1171,7 @@ float tkbc_dual_line_pivot_height(const Kite *kite) {
     if (!tkbc_uuid_is_nil(kite->texture_id)) {
         Asset *asset = tkbc_find_asset_from_id(kite->texture_id);
         if (asset != NULL && asset->type == ASSETS_KITE_DESIGN && asset->as.kite_image.normal.width > 0) {
-            return kite->width * (float) asset->as.kite_image.normal.height /
-                   (float) asset->as.kite_image.normal.width;
+            return kite->width * (float) asset->as.kite_image.normal.height / (float) asset->as.kite_image.normal.width;
         }
     }
 

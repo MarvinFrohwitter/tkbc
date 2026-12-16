@@ -277,8 +277,8 @@ static bool tkbc_music_track_allocate(Music_Track *track, UUID track_id, const c
  * On failure the track (including its space) is released and false returned.
  */
 static bool tkbc_music_track_start_stream(Music_Track *track) {
-    track->music = LoadMusicStreamFromMemory(tkbc_music_file_ext(track->file_name), track->data,
-                                             (int) track->data_size);
+    track->music =
+        LoadMusicStreamFromMemory(tkbc_music_file_ext(track->file_name), track->data, (int) track->data_size);
     track->music.looping = false;
     if (!IsMusicValid(track->music)) {
         tkbc_music_release_track(track);
@@ -412,7 +412,6 @@ bool tkbc_music_load_from_file(Env *env, const char *file_path) {
     if (!tkbc_music_track_start_stream(&track)) {
         return false;
     }
-
     track.pending_upload = true;
     space_dap(&env->music_tracks.space, &env->music_tracks, track);
     return true;
@@ -714,13 +713,12 @@ void tkbc_client_music_send_load(Client *client, Env *env) {
             continue;
         }
 
-        size_t off = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space,
-                                              MESSAGE_MUSIC_LOAD);
+        size_t off =
+            tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, MESSAGE_MUSIC_LOAD);
         tkbc_message_write_uuid(&client->send_msg_buffer, &client->send_msg_buffer_space, track->id);
         tkbc_message_write_c_string(&client->send_msg_buffer, &client->send_msg_buffer_space,
                                     track->file_name ? track->file_name : "music.mp3");
-        tkbc_message_write_u64(&client->send_msg_buffer, &client->send_msg_buffer_space,
-                               (uint64_t) track->data_size);
+        tkbc_message_write_u64(&client->send_msg_buffer, &client->send_msg_buffer_space, (uint64_t) track->data_size);
         tkbc_message_write_bytes(&client->send_msg_buffer, &client->send_msg_buffer_space, track->data,
                                  track->data_size);
         tkbc_message_write_end(&client->send_msg_buffer, off);
@@ -733,8 +731,8 @@ void tkbc_client_music_send_pending_deletes(Client *client, Env *env) {
     if (!tkbc_music_can_send(client)) return;  // keep pending until connected
 
     for (size_t i = 0; i < env->pending_music_deletes.count; ++i) {
-        size_t off = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space,
-                                              MESSAGE_MUSIC_DELETE);
+        size_t off =
+            tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, MESSAGE_MUSIC_DELETE);
         tkbc_message_write_uuid(&client->send_msg_buffer, &client->send_msg_buffer_space,
                                 env->pending_music_deletes.elements[i]);
         tkbc_message_write_end(&client->send_msg_buffer, off);
@@ -744,8 +742,7 @@ void tkbc_client_music_send_pending_deletes(Client *client, Env *env) {
 
 void tkbc_client_music_send_play(Client *client, Music_Track *track, float position) {
     if (!client || !track || !tkbc_music_can_send(client)) return;
-    size_t off =
-        tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, MESSAGE_MUSIC_PLAY);
+    size_t off = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, MESSAGE_MUSIC_PLAY);
     tkbc_message_write_uuid(&client->send_msg_buffer, &client->send_msg_buffer_space, track->id);
     tkbc_message_write_f32(&client->send_msg_buffer, &client->send_msg_buffer_space, position);
     tkbc_message_write_end(&client->send_msg_buffer, off);
@@ -762,8 +759,7 @@ void tkbc_client_music_send_pause(Client *client, Music_Track *track, float posi
 
 void tkbc_client_music_send_seek(Client *client, Music_Track *track, float position) {
     if (!client || !track || !tkbc_music_can_send(client)) return;
-    size_t off =
-        tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, MESSAGE_MUSIC_SEEK);
+    size_t off = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, MESSAGE_MUSIC_SEEK);
     tkbc_message_write_uuid(&client->send_msg_buffer, &client->send_msg_buffer_space, track->id);
     tkbc_message_write_f32(&client->send_msg_buffer, &client->send_msg_buffer_space, position);
     tkbc_message_write_end(&client->send_msg_buffer, off);
@@ -792,8 +788,8 @@ void tkbc_client_music_send_sync_request(Client *client, Music_Track *track) {
     uint64_t token = ++track->sync_token;
     track->sync_pending_token = token;
     track->sync_pending_time = tkbc_get_time();
-    size_t off = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space,
-                                          MESSAGE_MUSIC_SYNC_REQUEST);
+    size_t off =
+        tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space, MESSAGE_MUSIC_SYNC_REQUEST);
     tkbc_message_write_uuid(&client->send_msg_buffer, &client->send_msg_buffer_space, track->id);
     tkbc_message_write_u64(&client->send_msg_buffer, &client->send_msg_buffer_space, token);
     tkbc_message_write_end(&client->send_msg_buffer, off);
