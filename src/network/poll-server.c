@@ -1390,7 +1390,7 @@ bool tkbc_received_message_handler(Client *client) {
             goto err;
         }
 
-        static_assert(MESSAGE_COUNT == 32, "NEW MESSAGE_COUNT WAS INTRODUCED");
+        static_assert(MESSAGE_COUNT == 33, "NEW MESSAGE_COUNT WAS INTRODUCED");
         switch (kind) {
         case MESSAGE_HELLO: {
             if (!tkbc_messages_hello_verification(&reader, "Hello server from client!" PROTOCOL_VERSION)) {
@@ -1455,6 +1455,13 @@ bool tkbc_received_message_handler(Client *client) {
                                                MESSAGE_MUSIC_VOLUME);
                 tkbc_message_write_uuid(&client->send_msg_buffer, &client->send_msg_buffer_space, track->id);
                 tkbc_message_write_f32(&client->send_msg_buffer, &client->send_msg_buffer_space, track->volume);
+                tkbc_message_write_end(&client->send_msg_buffer, off);
+
+                off = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space,
+                                               MESSAGE_MUSIC_TIMELINE_VISIBLE);
+                tkbc_message_write_uuid(&client->send_msg_buffer, &client->send_msg_buffer_space, track->id);
+                tkbc_message_write_bool(&client->send_msg_buffer, &client->send_msg_buffer_space,
+                                        !track->timeline_hidden);
                 tkbc_message_write_end(&client->send_msg_buffer, off);
             }
             tkbc_message_kiteadd_write_to_all_send_msg_buffers(client->kite_id);
@@ -1904,6 +1911,28 @@ bool tkbc_received_message_handler(Client *client) {
             tkbc_write_to_all_send_msg_buffers_except(t_message, client->socket_id);
             tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_DELETE\n");
+        } break;
+        case MESSAGE_MUSIC_TIMELINE_VISIBLE: {
+            UUID track_id;
+            bool timeline_visible = false;
+            if (!tkbc_message_read_uuid(&reader, &track_id) ||
+                !tkbc_message_read_bool(&reader, &timeline_visible)) {
+                goto err;
+            }
+            Music_Track *track = tkbc_server_music_track_find(env, track_id);
+            if (track) {
+                // Directly, like the volume case above: the server binary
+                // does not link tkbc-sound-handler.c.
+                track->timeline_hidden = !timeline_visible;
+                size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(),
+                                                      MESSAGE_MUSIC_TIMELINE_VISIBLE);
+                tkbc_message_write_uuid(&t_message, space_get_tspace(), track->id);
+                tkbc_message_write_bool(&t_message, space_get_tspace(), timeline_visible);
+                tkbc_message_write_end(&t_message, off);
+                tkbc_write_to_all_send_msg_buffers_except(t_message, client->socket_id);
+                tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+            }
+            tkbc_fprintf(stderr, "MESSAGEHANDLER", "MUSIC_TIMELINE_VISIBLE\n");
         } break;
         default: tkbc_fprintf(stderr, "ERROR", "Unknown KIND: %d\n", kind); goto err;
         }

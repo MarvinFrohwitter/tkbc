@@ -28,6 +28,7 @@ void tkbc_music_apply_play(Music_Track *track, float position);
 void tkbc_music_apply_pause(Music_Track *track, float position);
 void tkbc_music_apply_seek(Music_Track *track, float position);
 void tkbc_music_set_volume(Music_Track *track, float volume, bool queue_network);
+void tkbc_music_set_timeline_visible(Music_Track *track, bool visible, bool queue_network);
 void tkbc_music_toggle_playback(Music_Track *track);
 void tkbc_music_restart(Music_Track *track);
 
@@ -38,6 +39,7 @@ void tkbc_client_music_send_play(Client *client, Music_Track *track, float posit
 void tkbc_client_music_send_pause(Client *client, Music_Track *track, float position);
 void tkbc_client_music_send_seek(Client *client, Music_Track *track, float position);
 void tkbc_client_music_send_volume(Client *client, Music_Track *track, float volume);
+void tkbc_client_music_send_timeline_visible(Client *client, Music_Track *track, bool visible);
 void tkbc_client_music_send_sync_request(Client *client, Music_Track *track);
 void tkbc_client_music_send_pending_actions(Client *client, Env *env);
 

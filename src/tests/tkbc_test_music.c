@@ -209,10 +209,50 @@ static Test music_download_selected_tracks_writes_bytes(void) {
     return test;
 }
 
+static Test music_timeline_visible_apply_and_pending(void) {
+    Test test = cassert_init_test("tkbc_music_set_timeline_visible() apply + pending");
+
+    Env *env = tkbc_init_env();
+    UUID track_id = tkbc_uuid_from_number(601);
+    space_dap(&env->music_tracks.space, &env->music_tracks,
+              music_test_make_track(track_id, "timeline.mp3", NULL, 16));
+    Music_Track *track = tkbc_music_track_find(env, track_id);
+    cassert_ptr_neq(track, NULL);
+    cassert_bool_eq(track->timeline_hidden, false);
+
+    // Local change queued for the network, like a volume change.
+    tkbc_music_set_timeline_visible(track, false, true);
+    cassert_bool_eq(track->timeline_hidden, true);
+    cassert_bool_eq(track->pending_timeline_visible, true);
+    cassert_bool_eq(track->pending_timeline_value, false);
+
+    // Offline pending cleanup drops the announcement, keeps the state.
+    tkbc_music_clear_pending_network(env);
+    cassert_bool_eq(track->pending_timeline_visible, false);
+    cassert_bool_eq(track->timeline_hidden, true);
+
+    // Applying a received broadcast must not queue another announcement.
+    // Hiding/showing also cancels a running bar drag when hiding.
+    track->bar_interaction = true;
+    track->volume_interaction = true;
+    tkbc_music_set_timeline_visible(track, true, false);
+    cassert_bool_eq(track->timeline_hidden, false);
+    cassert_bool_eq(track->pending_timeline_visible, false);
+    tkbc_music_set_timeline_visible(track, false, false);
+    cassert_bool_eq(track->timeline_hidden, true);
+    cassert_bool_eq(track->bar_interaction, false);
+    cassert_bool_eq(track->volume_interaction, false);
+
+    tkbc_music_remove(env, track_id, false);
+    tkbc_destroy_env(env);
+    return test;
+}
+
 void tkbc_test_music(Tests *tests) {
     cassert_dap(tests, music_remove_releases_whole_track_space());
     cassert_dap(tests, music_destroy_env_releases_remaining_tracks());
     cassert_dap(tests, music_failed_loads_leave_no_track_behind());
     cassert_dap(tests, music_track_name_input_alias_and_rename_sync());
     cassert_dap(tests, music_download_selected_tracks_writes_bytes());
+    cassert_dap(tests, music_timeline_visible_apply_and_pending());
 }

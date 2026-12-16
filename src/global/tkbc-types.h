@@ -555,6 +555,9 @@ typedef struct {
     float seek_commit_pos;      // Position for the pending seek action.
     bool pending_volume;        // Locally changed volume still has to be announced.
     float pending_volume_value; // Volume for the pending announcement.
+    bool pending_timeline_visible; // Locally changed timeline visibility still has to be announced.
+    bool pending_timeline_value;   // Timeline visibility for the pending announcement
+                                   // (true == shown, the inverse of timeline_hidden).
 
     double last_local_action_time; // Suppress stale sync replies right after a local action.
     uint64_t sync_token;           // Last sync request token handed out.

@@ -59,6 +59,9 @@ typedef enum {
                                // per-kite start-position selection. Server -> all: the authoritative
                                // order after applying it (also sent to a joining client).
 
+    MESSAGE_MUSIC_TIMELINE_VISIBLE, // Show (confirm/double click) or hide (NO AUDIO) the addressed
+                                    // track's timeline bar on every client.
+
     MESSAGE_COUNT,
 } Message_Kind;  // Messages that are supported in the current PROTOCOL_VERSION.
 
@@ -472,6 +475,22 @@ typedef enum {
  *
  *****
  * MESSAGE_MUSIC_DELETE -> uuid track_id
+ *****
+ */
+
+/**
+ *
+ * MESSAGE_MUSIC_TIMELINE_VISIBLE:
+ * Show or hide the addressed track's timeline bar. A client sends it when
+ * the user confirms/double-clicks the track in the audio menu (visible) or
+ * presses NO AUDIO (hidden). The server stores it as the authoritative
+ * per-track state, rebroadcasts it to every other client so all sides draw
+ * the same set of timelines, and sends it to a joining client right behind
+ * the track's MUSIC_LOAD/VOLUME sync. A freshly loaded track defaults to
+ * visible on every side.
+ *
+ *****
+ * MESSAGE_MUSIC_TIMELINE_VISIBLE -> uuid track_id -> bool timeline_visible
  *****
  */
 

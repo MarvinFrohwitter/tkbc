@@ -1669,8 +1669,10 @@ static void tkbc_audio_menu_confirm_selected_timelines(Env *env, bool only_activ
         Music_Track *track = &env->music_tracks.elements[i];
         bool add_timeline =
             only_activated ? ((ssize_t) i == env->audio_menu_mouse_interaction_box) : track->selected;
-        if (add_timeline) {
-            track->timeline_hidden = false;
+        // Announce only actual changes: an already shown timeline is known
+        // to the server already, a newly shown one reaches every client.
+        if (add_timeline && track->timeline_hidden) {
+            tkbc_music_set_timeline_visible(track, true, true);
         }
     }
     tkbc_audio_menu_remove_all_selected_targets(env);
@@ -1689,9 +1691,11 @@ static void tkbc_audio_menu_confirm_selected_timelines(Env *env, bool only_activ
 static void tkbc_audio_menu_hide_all_timelines(Env *env) {
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
         Music_Track *track = &env->music_tracks.elements[i];
-        track->timeline_hidden = true;
-        track->bar_interaction = false;
-        track->volume_interaction = false;
+        // Only announce tracks that actually change to hidden; the setter
+        // also cancels any in-progress drag on the bar being hidden.
+        if (!track->timeline_hidden) {
+            tkbc_music_set_timeline_visible(track, false, true);
+        }
     }
 }
 

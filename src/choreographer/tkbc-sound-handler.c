@@ -42,6 +42,35 @@ void tkbc_music_set_volume(Music_Track *track, float volume, bool queue_network)
     }
 }
 
+/**
+ * @brief Shows or hides a track's timeline bar and stores the state, mirroring
+ * tkbc_music_set_volume() for the volume.
+ *
+ * Hiding also cancels any in-progress seek/volume drag on that bar. When
+ * queue_network is true the change is announced to the server (which stores
+ * it as authoritative and rebroadcasts it) by the next
+ * tkbc_client_music_send_pending_actions(); receivers of a broadcast apply
+ * it with queue_network false so it is not announced again.
+ *
+ * @param track The track whose timeline should be shown or hidden.
+ * @param visible True to show the timeline, false to hide it.
+ * @param queue_network When true, the change is announced to the server.
+ */
+void tkbc_music_set_timeline_visible(Music_Track *track, bool visible, bool queue_network) {
+    if (!track) return;
+
+    track->timeline_hidden = !visible;
+    if (!visible) {
+        track->bar_interaction = false;
+        track->volume_interaction = false;
+    }
+
+    if (queue_network) {
+        track->pending_timeline_visible = true;
+        track->pending_timeline_value = visible;
+    }
+}
+
 static const char *tkbc_music_file_ext(const char *name) {
     if (!name) return ".mp3";
     const char *dot = strrchr(name, '.');
@@ -537,6 +566,7 @@ void tkbc_music_clear_pending_network(Env *env) {
         track->pending_pause = false;
         track->seek_commit = false;
         track->pending_volume = false;
+        track->pending_timeline_visible = false;
     }
     env->pending_music_deletes.count = 0;
 }
@@ -748,6 +778,15 @@ void tkbc_client_music_send_volume(Client *client, Music_Track *track, float vol
     tkbc_message_write_end(&client->send_msg_buffer, off);
 }
 
+void tkbc_client_music_send_timeline_visible(Client *client, Music_Track *track, bool visible) {
+    if (!client || !track || !tkbc_music_can_send(client)) return;
+    size_t off = tkbc_message_write_begin(&client->send_msg_buffer, &client->send_msg_buffer_space,
+                                          MESSAGE_MUSIC_TIMELINE_VISIBLE);
+    tkbc_message_write_uuid(&client->send_msg_buffer, &client->send_msg_buffer_space, track->id);
+    tkbc_message_write_bool(&client->send_msg_buffer, &client->send_msg_buffer_space, visible);
+    tkbc_message_write_end(&client->send_msg_buffer, off);
+}
+
 void tkbc_client_music_send_sync_request(Client *client, Music_Track *track) {
     if (!tkbc_music_can_send(client) || !track) return;
     uint64_t token = ++track->sync_token;
@@ -787,6 +826,10 @@ void tkbc_client_music_send_pending_actions(Client *client, Env *env) {
         if (track->pending_volume) {
             tkbc_client_music_send_volume(client, track, track->pending_volume_value);
             track->pending_volume = false;
+        }
+        if (track->pending_timeline_visible) {
+            tkbc_client_music_send_timeline_visible(client, track, track->pending_timeline_value);
+            track->pending_timeline_visible = false;
         }
     }
 }
