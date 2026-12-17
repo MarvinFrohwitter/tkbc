@@ -16,8 +16,9 @@
 // bottom timeline. That timeline gets record controls (start / pause /
 // stop) instead of the volume slider while the track is a placeholder, and
 // stopping the recording finalizes the captured samples into a regular
-// playable track (WAV in memory) whose normal timeline play button then
-// plays the recording back like any other soundtrack. Any number of
+// playable track (WAV in memory) whose timeline is hidden at first — it
+// has to be activated from the audio menu again — and whose normal timeline
+// play button then plays the recording back like any other soundtrack. Any number of
 // placeholder tracks can exist, but only one recording session runs at a
 // time (one microphone capture at a time).
 
@@ -57,8 +58,9 @@ void tkbc_mic_start_recording(Env *env, Music_Track *track);
 void tkbc_mic_toggle_pause(Env *env, Music_Track *track);
 
 // Stops the session of this track and finalizes it: the captured samples
-// become a regular loaded WAV track with the same id (timeline visible,
-// queued for upload like a locally loaded file). A too-short or unloadable
+// become a regular loaded WAV track with the same id (timeline hidden — it
+// has to be activated from the audio menu again — and queued for upload
+// like a locally loaded file). A too-short or unloadable
 // recording leaves the placeholder behind in the READY state instead. This
 // replaces the track in env->music_tracks, so callers holding a Music_Track
 // pointer (the timeline drawing loop) must stop iterating right after.

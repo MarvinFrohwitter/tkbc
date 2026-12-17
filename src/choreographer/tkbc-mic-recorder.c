@@ -32,6 +32,7 @@
 // Last include on purpose: the prefix macros rename every ma_* token from
 // here on, and no other header may be seen through them.
 #include "tkbc-miniaudio-prefix.h"
+
 #include "../../external/miniaudio/miniaudio.h"
 
 // Ring capacity in bytes (power of two, ~10.9 s of mono s16 audio): the main
@@ -55,7 +56,7 @@ struct Mic_Process {
     _Atomic size_t write_total;  // Bytes ever written (audio thread only).
     _Atomic size_t read_total;   // Bytes ever drained (main thread only).
     _Atomic bool paused;
-    _Atomic int peak;            // Largest |sample| seen since the last exchange.
+    _Atomic int peak;  // Largest |sample| seen since the last exchange.
     _Atomic unsigned long dropped_chunks;
 };
 
@@ -248,8 +249,7 @@ void tkbc_mic_enumerate(Env *env) {
     ma_device_info *capture = NULL;
     ma_uint32 playback_count = 0;
     ma_uint32 capture_count = 0;
-    if (ma_context_get_devices(&tkbc_mic_context, &playback, &playback_count, &capture, &capture_count) !=
-        MA_SUCCESS) {
+    if (ma_context_get_devices(&tkbc_mic_context, &playback, &playback_count, &capture, &capture_count) != MA_SUCCESS) {
         snprintf(popup->status, sizeof(popup->status), "Could not enumerate microphones");
         return;
     }
@@ -264,8 +264,7 @@ void tkbc_mic_enumerate(Env *env) {
         char id_text[257];
         memcpy(id_text, info->id.pulse, 256);
         id_text[256] = '\0';
-        if (tkbc_mic_ends_with(id_text, ".monitor") ||
-            strncmp(info->name, "Monitor of ", strlen("Monitor of ")) == 0) {
+        if (tkbc_mic_ends_with(id_text, ".monitor") || strncmp(info->name, "Monitor of ", strlen("Monitor of ")) == 0) {
             continue;
         }
 
@@ -410,8 +409,7 @@ void tkbc_mic_start_recording(Env *env, Music_Track *track) {
     ma_uint32 capture_count = 0;
     bool found = false;
     bool use_default = track->mic_device_name[0] == '\0';
-    if (ma_context_get_devices(&tkbc_mic_context, &playback, &playback_count, &capture, &capture_count) ==
-        MA_SUCCESS) {
+    if (ma_context_get_devices(&tkbc_mic_context, &playback, &playback_count, &capture, &capture_count) == MA_SUCCESS) {
         for (ma_uint32 i = 0; i < capture_count && !found; ++i) {
             if ((use_default && capture[i].isDefault) ||
                 (!use_default && strcmp(capture[i].name, track->mic_device_name) == 0)) {
@@ -497,10 +495,13 @@ void tkbc_mic_toggle_pause(Env *env, Music_Track *track) {
 
 /**
  * @brief Turns captured samples into the finished track: loads them as a WAV
- * under the placeholder's id (which replaces the placeholder) and marks the
- * result visible/uploadable like a locally loaded file. Too-short captures
- * and load failures leave a READY placeholder behind instead of losing the
- * timeline. The caller keeps ownership of samples.
+ * under the placeholder's id (which replaces the placeholder) and queues
+ * the result for upload like a locally loaded file, but leaves its
+ * timeline hidden — the recording timeline disappears as soon as the
+ * recording stops, and the finished track's timeline has to be activated
+ * from the audio menu (CONFIRM) again like any other loaded track.
+ * Too-short captures and load failures leave a READY placeholder behind
+ * instead of losing the timeline. The caller keeps ownership of samples.
  */
 static bool tkbc_mic_finalize_track(Env *env, Music_Track *track, const unsigned char *samples, size_t size) {
     const size_t frame_bytes = sizeof(int16_t) * TKBC_MIC_CHANNELS;
@@ -534,7 +535,15 @@ static bool tkbc_mic_finalize_track(Env *env, Music_Track *track, const unsigned
     if (loaded) {
         Music_Track *finished = tkbc_music_track_find(env, track_id);
         if (finished != NULL) {
-            finished->timeline_visible = true;
+            // Explicitly hidden: the placeholder's recording timeline goes
+            // away with the stop, and this track only gets a timeline again
+            // when the user activates it from the audio menu (CONFIRM).
+            //
+            // This ensures that all clients get informed about an new loaded track that is possible playing.
+            //
+            // 17.12.2026 Marvin Frohwitter
+            //
+            finished->timeline_visible = false;
             finished->pending_upload = true;
         }
         tkbc_fprintf(stderr, "INFO", "Microphone recording '%s' finished (%zu bytes).\n", name, wav_size);
