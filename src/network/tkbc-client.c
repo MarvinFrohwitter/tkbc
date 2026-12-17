@@ -30,6 +30,7 @@
 #include "../choreographer/tkbc-ffmpeg.h"
 #include "../choreographer/tkbc-input-handler.h"
 #include "../choreographer/tkbc-keymaps.h"
+#include "../choreographer/tkbc-mic-recorder.h"
 #include "../choreographer/tkbc-script-api.h"
 #include "../choreographer/tkbc-script-handler.h"
 #include "../choreographer/tkbc-sound-handler.h"
@@ -1575,6 +1576,7 @@ int main(int argc, char *argv[]) {
 
     while (!WindowShouldClose()) {
         tkbc_update_music_stream(env);
+        tkbc_mic_recorder_update(env);
         BeginDrawing();
         ClearBackground(TKBC_UI_SKYBLUE);
 
@@ -1642,7 +1644,7 @@ int main(int argc, char *argv[]) {
         }
 
         if (env->live_editor.active || env->menus_interaction || env->text_input_active ||
-            env->keymaps_interaction || env->kite_order_popup.active) {
+            env->keymaps_interaction || env->kite_order_popup.active || env->mic_popup.active) {
             continue;
         }
 
@@ -1736,6 +1738,7 @@ int main(int argc, char *argv[]) {
 #endif
     }
 
+    tkbc_mic_recorder_shutdown(env);
     tkbc_music_destroy_all(env);
     if (env->rendering) {
         tkbc_ffmpeg_end(env, false);

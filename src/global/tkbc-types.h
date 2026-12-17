@@ -506,6 +506,21 @@ typedef struct {
 } UUIDs;              // A dynamic array collection that holds script ids (UUIDs).
 
 /**
+ * @brief Microphone recording state of a placeholder mic track.
+ *
+ * A mic placeholder is a Music_Track created by the audio menu's plus button
+ * (after picking a microphone in the mic popup) that has no audio yet. It
+ * occupies a normal bottom timeline whose transport button stays disabled
+ * until the recording is stopped and finalized; only then does the track
+ * become a regular playable track (see tkbc-mic-recorder.c).
+ */
+typedef enum {
+    MIC_REC_READY = 0,    // Created, no recording started yet (Start is enabled).
+    MIC_REC_RECORDING,    // Actively capturing from the microphone.
+    MIC_REC_PAUSED,       // Capturing paused; captured samples are kept.
+} Mic_Rec_State;
+
+/**
  * @brief One loaded sound file together with its playback and UI state.
  *
  * Every dropped sound file becomes its own track with a stable id. The id is
@@ -569,6 +584,20 @@ typedef struct {
 
     bool volume_interaction;  // The volume slider is currently being dragged.
     Rectangle volume_bar;     // The rectangle of the per-track volume slider.
+
+    // Microphone recording placeholder fields (tkbc-mic-recorder.c). They are
+    // only meaningful while is_mic_recording_track is true, i.e. from the
+    // moment the audio menu's plus button created the track until stopping
+    // the recording replaces it with a regular loaded track (same id). The
+    // device is stored by its miniaudio enumeration name and re-resolved
+    // against a fresh enumeration when recording starts, so no miniaudio
+    // types (and no device ids tied to one ma_context) live in this header.
+    bool is_mic_recording_track;     // Placeholder without audio, awaiting/finishing a recording.
+    Mic_Rec_State mic_rec_state;     // READY, RECORDING or PAUSED.
+    char mic_device_name[256];       // Miniaudio name of the selected microphone.
+    float mic_level;                 // Recent input peak in [0, 1] while recording (meter).
+    double mic_recorded_seconds;     // Captured audio so far (paused time excluded).
+    char mic_status[96];             // Last recording error/status shown on the timeline.
 } Music_Track;
 
 typedef struct {
@@ -692,6 +721,56 @@ typedef struct {
     float drag_scroll_time;     // Time spent dragging at a list edge; drives edge auto-scroll.
 } Kite_Order_Popup;
 
+/**
+ * @brief One capture (microphone) device found by miniaudio enumeration.
+ *
+ * Only the display name (and the default flag) is kept: the miniaudio device
+ * id is re-resolved by name against a fresh enumeration of the recorder's
+ * ma_context when a recording starts.
+ */
+typedef struct {
+    char name[256];       // Miniaudio device name, also its identity for re-resolution.
+    bool is_default;      // The system default capture device.
+} Mic_Device;
+
+typedef struct {
+    Mic_Device *elements;  // Heap array (malloc/realloc, freed on popup close/shutdown).
+    size_t count;
+    size_t capacity;
+} Mic_Devices;
+
+/**
+ * @brief State of the microphone selection popup, opened by the audio menu's
+ * plus button. It lists every capture device miniaudio enumerates; picking
+ * one creates a new mic placeholder track (a timeline ready to record).
+ */
+typedef struct {
+    bool active;                // The popup is currently displayed (modal).
+    Rectangle base;             // Popup rectangle, anchored at the opening click, clamped per frame.
+    Mic_Devices devices;        // Enumerated microphones (refreshed on open/REFRESH).
+    size_t top;                 // First visible row of the device list.
+    Scrollbar scrollbar;        // Scrollbar of the device list.
+    char status[128];           // Enumeration result text ("No microphone found", ...).
+} Mic_Popup;
+
+typedef struct Mic_Process Mic_Process;  // Recorder device + ring buffer (tkbc-mic-recorder.c).
+
+/**
+ * @brief The single in-progress microphone recording, if any.
+ *
+ * The miniaudio device and its callback ring buffer live in the opaque
+ * Mic_Process; the samples drained from the ring into plain memory (the
+ * future WAV payload) are owned here. At most one session can be active:
+ * starting another placeholder's recording first has to finish this one.
+ */
+typedef struct {
+    Mic_Process *process;       // NULL when no recording session is active.
+    UUID track_id;              // Placeholder track this session records into.
+    unsigned char *samples;     // Captured s16 mono PCM drained from the ring.
+    size_t samples_count;
+    size_t samples_capacity;
+} Mic_Rec_Session;
+
 typedef struct Process Process;
 
 typedef struct {
@@ -745,6 +824,8 @@ typedef struct {
                                    // already known versions on the server before sending these as new scripts.
     Live_Editor live_editor;       // State of the live script editing window.
     Kite_Order_Popup kite_order_popup;  // State of the ALT+right-click kite order popup.
+    Mic_Popup mic_popup;           // State of the microphone selection popup (audio menu plus button).
+    Mic_Rec_Session mic_recorder;  // The single active microphone recording session, if any.
     bool kite_array_order_pending;      // The kite order popup changed the local kite array order or a
                                         // start-position checkbox. The client sends the authoritative
                                         // order to the server (MESSAGE_KITE_ARRAY_ORDER) and clears this;

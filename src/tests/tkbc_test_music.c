@@ -1,5 +1,6 @@
 #include "../../external/cassert/cassert.h"
 
+#include "../choreographer/tkbc-mic-recorder.h"
 #include "../choreographer/tkbc-sound-handler.h"
 #include "../choreographer/tkbc-ui.h"
 #include "../choreographer/tkbc.h"
@@ -249,6 +250,124 @@ static Test music_timeline_visible_apply_and_pending(void) {
     return test;
 }
 
+static Test mic_create_track_makes_ready_placeholder(void) {
+    Test test = cassert_init_test("tkbc_mic_create_track() creates a ready placeholder timeline");
+
+    Env *env = tkbc_init_env();
+    cassert_bool_eq(tkbc_mic_create_track(env, "Test Microphone"), true);
+    cassert_bool_eq(tkbc_mic_create_track(env, "Second Microphone"), true);
+    cassert_size_t_eq(env->music_tracks.count, 2);
+
+    Music_Track *first = &env->music_tracks.elements[0];
+    cassert_bool_eq(first->is_mic_recording_track, true);
+    cassert_int_eq(first->mic_rec_state, MIC_REC_READY);
+    cassert_bool_eq(first->timeline_visible, true);
+    cassert_bool_eq(first->data == NULL, true);
+    cassert_string_eq(first->mic_device_name, "Test Microphone");
+    cassert_string_eq(first->file_name, "Recording 1.wav");
+
+    // The second placeholder gets the next unused Recording name.
+    cassert_string_eq(env->music_tracks.elements[1].file_name, "Recording 2.wav");
+    cassert_string_eq(env->music_tracks.elements[1].mic_device_name, "Second Microphone");
+
+    // Removing a placeholder releases its space like any other track.
+    tkbc_music_remove(env, first->id, false);
+    cassert_size_t_eq(env->music_tracks.count, 1);
+    cassert_string_eq(env->music_tracks.elements[0].file_name, "Recording 2.wav");
+
+    tkbc_destroy_env(env);
+    return test;
+}
+
+static Test mic_build_wav_wraps_samples(void) {
+    Test test = cassert_init_test("tkbc_mic_build_wav() writes a PCM WAV header + payload");
+
+    unsigned char samples[960];
+    for (size_t i = 0; i < sizeof(samples); ++i) {
+        samples[i] = (unsigned char) (i & 0xFF);
+    }
+
+    size_t wav_size = 0;
+    unsigned char *wav = tkbc_mic_build_wav(samples, sizeof(samples), &wav_size);
+    cassert_ptr_neq(wav, NULL);
+    cassert_size_t_eq(wav_size, 44 + sizeof(samples));
+    cassert_int_eq(memcmp(wav + 0, "RIFF", 4), 0);
+    cassert_int_eq(memcmp(wav + 8, "WAVE", 4), 0);
+    cassert_int_eq(memcmp(wav + 12, "fmt ", 4), 0);
+    cassert_int_eq(memcmp(wav + 36, "data", 4), 0);
+    cassert_int_eq(memcmp(wav + 44, samples, sizeof(samples)), 0);
+
+    uint32_t data_bytes = 0;
+    uint32_t sample_rate = 0;
+    uint16_t channels = 0;
+    uint16_t bits = 0;
+    memcpy(&data_bytes, wav + 40, 4);
+    memcpy(&sample_rate, wav + 24, 4);
+    memcpy(&channels, wav + 22, 2);
+    memcpy(&bits, wav + 34, 2);
+    cassert_int_eq(data_bytes, (int) sizeof(samples));
+    cassert_int_eq(sample_rate, TKBC_MIC_SAMPLE_RATE);
+    cassert_int_eq(channels, TKBC_MIC_CHANNELS);
+    cassert_int_eq(bits, 16);
+    free(wav);
+
+    cassert_ptr_eq(tkbc_mic_build_wav(samples, 0, &wav_size), NULL);
+    cassert_ptr_eq(tkbc_mic_build_wav(NULL, sizeof(samples), &wav_size), NULL);
+
+    return test;
+}
+
+static Test mic_start_with_unknown_device_stays_ready(void) {
+    Test test = cassert_init_test("tkbc_mic_start_recording() with a missing device keeps the placeholder ready");
+
+    Env *env = tkbc_init_env();
+    cassert_bool_eq(tkbc_mic_create_track(env, "definitely-not-a-microphone"), true);
+    Music_Track *track = &env->music_tracks.elements[0];
+
+    tkbc_mic_start_recording(env, track);
+    // Whatever the host offers (no backend / device not found / device
+    // busy), nothing may start and the failure must be reported on the
+    // track while staying READY for the next attempt.
+    cassert_int_eq(track->mic_rec_state, MIC_REC_READY);
+    cassert_ptr_eq(env->mic_recorder.process, NULL);
+    cassert_bool_eq(track->mic_status[0] != '\0', true);
+
+    // Pause without a session of its own is a no-op.
+    tkbc_mic_toggle_pause(env, track);
+    cassert_int_eq(track->mic_rec_state, MIC_REC_READY);
+
+    tkbc_mic_recorder_shutdown(env);
+    tkbc_destroy_env(env);
+    return test;
+}
+
+static Test mic_popup_open_close_releases_devices(void) {
+    Test test = cassert_init_test("mic popup open/close enumerates and releases the device list");
+
+    Env *env = tkbc_init_env();
+    tkbc_mic_popup_open(env);
+    cassert_bool_eq(env->mic_popup.active, true);
+
+    // On a host without capture devices the status text carries the result;
+    // either way every listed device is a usable (non-monitor) name.
+    cassert_bool_eq(env->mic_popup.devices.count > 0 || env->mic_popup.status[0] != '\0', true);
+    for (size_t i = 0; i < env->mic_popup.devices.count; ++i) {
+        const char *name = env->mic_popup.devices.elements[i].name;
+        cassert_bool_eq(name[0] != '\0', true);
+        size_t len = strlen(name);
+        cassert_bool_eq(len < 8 || strcmp(name + len - 8, ".monitor") != 0, true);
+    }
+
+    tkbc_mic_popup_close(env);
+    cassert_bool_eq(env->mic_popup.active, false);
+    cassert_size_t_eq(env->mic_popup.devices.count, 0);
+    cassert_ptr_eq(env->mic_popup.devices.elements, NULL);
+
+    tkbc_mic_recorder_shutdown(env);
+    tkbc_destroy_env(env);
+    return test;
+}
+
 void tkbc_test_music(Tests *tests) {
     cassert_dap(tests, music_remove_releases_whole_track_space());
     cassert_dap(tests, music_destroy_env_releases_remaining_tracks());
@@ -256,4 +375,8 @@ void tkbc_test_music(Tests *tests) {
     cassert_dap(tests, music_track_name_input_alias_and_rename_sync());
     cassert_dap(tests, music_download_selected_tracks_writes_bytes());
     cassert_dap(tests, music_timeline_visible_apply_and_pending());
+    cassert_dap(tests, mic_create_track_makes_ready_placeholder());
+    cassert_dap(tests, mic_build_wav_wraps_samples());
+    cassert_dap(tests, mic_start_with_unknown_device_stays_ready());
+    cassert_dap(tests, mic_popup_open_close_releases_devices());
 }

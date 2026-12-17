@@ -10,6 +10,7 @@
 #include "rlgl.h"
 #include "tkbc-input-handler.h"
 #include "tkbc-keymaps.h"
+#include "tkbc-mic-recorder.h"
 #include "tkbc-script-api.h"
 #include "tkbc-script-converter.h"
 #include "tkbc-script-handler.h"
@@ -259,6 +260,14 @@ void tkbc_draw_ui(Env *env) {
         // The kite order popup is modal too: it is the only UI drawn (and
         // the only one receiving input) until it closes.
         tkbc_ui_kite_order_popup(env);
+        return;
+    }
+
+    if (env->mic_popup.active) {
+        // The microphone selection popup (audio menu plus button) is modal
+        // as well: only it is drawn (and receives input) until a microphone
+        // is picked or it is cancelled. The menus stay open underneath.
+        tkbc_ui_mic_popup(env);
         return;
     }
 
@@ -760,6 +769,216 @@ bool tkbc_ui_kite_order_popup(Env *env) {
     Vector2 hint_size = tkbc_reduce_str_to_fit_box(env->font, hint, &hint_font_size, 1, hint_box);
     DrawTextEx(env->font, hint, (Vector2){hint_box.x, hint_box.y + hint_box.height / 2 - hint_size.y / 2},
                hint_font_size, 1, TKBC_UI_LIGHTGRAY);
+
+check:
+    EndScissorMode();
+    return ok;
+}
+
+static size_t tkbc_ui_menu_screen_items(Env *env);
+
+/**
+ * @brief Draws and handles the microphone selection popup opened by the audio
+ * menu's plus button. It lists every capture device miniaudio enumerates
+ * (the system default is marked), scrollable like the other lists. Picking
+ * a device creates a new mic placeholder track with its own timeline (ready
+ * to record into) and closes the menus so that timeline is reachable right
+ * away. ESC, the close button or a click outside cancels without creating
+ * anything; REFRESH re-enumerates the devices.
+ *
+ * @param env The global state of the application.
+ * @return True while the popup is active (modal), otherwise false.
+ */
+bool tkbc_ui_mic_popup(Env *env) {
+    bool ok = true;
+    Mic_Popup *popup = &env->mic_popup;
+    if (!popup->active) {
+        return false;
+    }
+
+    const float padding = 12.0f;
+    const float row_height = 36.0f;
+    const float header_height = 36.0f;
+    const float footer_height = 38.0f;
+    const float panel_roundness = 0.5f;
+    const float panel_corner_segments = 10.0f;
+    Vector2 mouse = GetMousePosition();
+
+    const size_t count = popup->devices.count;
+    const float width = fminf(420.0f, fmaxf((float) env->window_width - 2 * padding, 0.0f));
+    const float max_height =
+        fmaxf((float) env->window_height - 2 * padding, header_height + footer_height + row_height);
+    size_t max_rows = (size_t) ((max_height - header_height - footer_height) / row_height);
+    if (max_rows == 0) {
+        max_rows = 1;
+    }
+    size_t screen_items = count < max_rows ? count : max_rows;
+    if (screen_items == 0) {
+        screen_items = 1;  // Keep one visible row for the empty/status text.
+    }
+
+    popup->base.width = width;
+    popup->base.height = header_height + screen_items * row_height + footer_height;
+    float max_x = (float) env->window_width - width - padding;
+    if (max_x < padding) {
+        max_x = padding;
+    }
+    float max_y = (float) env->window_height - popup->base.height - padding;
+    if (max_y < padding) {
+        max_y = padding;
+    }
+    popup->base.x = tkbc_clamp(popup->base.x, padding, max_x);
+    popup->base.y = tkbc_clamp(popup->base.y, padding, max_y);
+    Rectangle base = popup->base;
+    tkbc_BeginScissorMode(base);
+
+    const float close_radius = header_height * 0.3f;
+    Vector2 close_center = {base.x + base.width - padding - close_radius, base.y + header_height / 2};
+    bool close_hovered = CheckCollisionPointCircle(mouse, close_center, close_radius);
+
+    if (IsKeyPressed(KEY_ESCAPE)) {
+        tkbc_mic_popup_close(env);
+        check_return(false);
+    }
+    if (close_hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        tkbc_mic_popup_close(env);
+        check_return(false);
+    }
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !CheckCollisionPointRec(mouse, base)) {
+        tkbc_mic_popup_close(env);
+        check_return(false);
+    }
+
+    DrawRectangleRounded(base, 0.05f, panel_corner_segments, TKBC_UI_BLACK_ALPHA);
+    DrawRectangleRoundedLinesEx(base, 0.05f, panel_corner_segments, 2, TKBC_UI_WHITE);
+
+    DrawTextEx(env->font, "SELECT MICROPHONE", (Vector2){base.x + padding, base.y + (header_height - 22.0f) / 2}, 22, 2,
+               TKBC_UI_WHITE);
+    tkbc_draw_circle_with_x(close_center, close_radius, close_hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
+
+    Rectangle list_base = {
+        base.x + padding,
+        base.y + header_height,
+        fmaxf(base.width - 2 * padding, 0.0f),
+        screen_items * row_height,
+    };
+    tkbc_scrollbar(&popup->scrollbar, list_base, row_height, count, screen_items, &popup->top);
+    Rectangle list_content = {
+        list_base.x,
+        list_base.y,
+        fmaxf(list_base.width - popup->scrollbar.base.width - padding, 0.0f),
+        list_base.height,
+    };
+
+    bool picked = false;
+    tkbc_BeginScissorMode(list_content);
+    if (count == 0) {
+        const char *text = popup->status[0] != '\0' ? popup->status : "No microphone found";
+        DrawTextEx(env->font, text, (Vector2){list_content.x + padding, list_content.y + padding}, 18, 2,
+                   TKBC_UI_WHITE);
+    }
+    for (size_t i = popup->top; i < count && i < popup->top + screen_items; ++i) {
+        Rectangle row = {
+            list_content.x,
+            list_content.y + (i - popup->top) * row_height,
+            list_content.width,
+            row_height - 4.0f,
+        };
+        bool row_hovered = CheckCollisionPointRec(mouse, row);
+        if (row_hovered) {
+            DrawRectangleRounded(row, panel_roundness, panel_corner_segments, TKBC_UI_DARKPURPLE_ALPHA);
+        } else {
+            DrawRectangleRounded(row, panel_roundness, panel_corner_segments, TKBC_UI_GRAY_ALPHA);
+        }
+
+        if (row_hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            // The placeholder copies the device name, so it can be created
+            // before the popup (and its device list) is torn down below.
+            if (tkbc_mic_create_track(env, popup->devices.elements[i].name)) {
+                picked = true;
+            }
+            DrawRectangleRounded(row, panel_roundness, panel_corner_segments, TKBC_UI_PURPLE_ALPHA);
+            break;
+        }
+
+        char label[288];
+        snprintf(label, sizeof(label), "%s%s", popup->devices.elements[i].name,
+                 popup->devices.elements[i].is_default ? " (default)" : "");
+        Rectangle label_box = {
+            row.x + padding,
+            row.y,
+            fmaxf(row.width - 2 * padding, 0.0f),
+            row.height,
+        };
+        int label_font_size = 18;
+        Vector2 label_size = tkbc_reduce_str_to_fit_box(env->font, label, &label_font_size, 2, label_box);
+        tkbc_BeginScissorMode(label_box);
+        DrawTextEx(env->font, label, (Vector2){label_box.x, row.y + row.height / 2 - label_size.y / 2}, label_font_size,
+                   2, TKBC_UI_BLACK);
+        EndScissorMode();
+    }
+    EndScissorMode();
+
+    if (picked) {
+        // The new placeholder is the last track: select it in the audio
+        // menu and scroll the list so it becomes visible there too, then
+        // close the menus (shared with the script menu) so the new
+        // timeline the recording controls live on shows immediately.
+        size_t new_index = env->music_tracks.count - 1;
+        for (size_t i = 0; i < env->music_tracks.count; ++i) {
+            env->music_tracks.elements[i].selected = false;
+        }
+        env->music_tracks.elements[new_index].selected = true;
+        env->audio_menu_mouse_interaction = true;
+        env->audio_menu_mouse_interaction_box = (long) new_index;
+        env->audio_menu_selection_anchor = -1;
+        size_t menu_items = tkbc_ui_menu_screen_items(env);
+        env->audio_menu_top_interaction_box =
+            env->music_tracks.count > menu_items ? env->music_tracks.count - menu_items : 0;
+
+        tkbc_mic_popup_close(env);
+        tkbc_ui_close_menus(env);
+        check_return(false);
+    }
+
+    {
+        Rectangle refresh = {
+            base.x + padding,
+            base.y + base.height - footer_height + 6.0f,
+            92.0f,
+            footer_height - 12.0f,
+        };
+        bool refresh_hovered = CheckCollisionPointRec(mouse, refresh);
+        if (refresh_hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            DrawRectangleRounded(refresh, panel_roundness, panel_corner_segments, TKBC_UI_PURPLE_ALPHA);
+            // Re-enumeration replaces the device list; it is only read
+            // again on the next frame.
+            tkbc_mic_enumerate(env);
+        } else if (refresh_hovered) {
+            DrawRectangleRounded(refresh, panel_roundness, panel_corner_segments, TKBC_UI_DARKPURPLE_ALPHA);
+        } else {
+            DrawRectangleRounded(refresh, panel_roundness, panel_corner_segments, TKBC_UI_TEAL_ALPHA);
+        }
+        const char *refresh_label = "REFRESH";
+        int refresh_font_size = 16;
+        Vector2 refresh_size = tkbc_reduce_str_to_fit_box(env->font, refresh_label, &refresh_font_size, 1, refresh);
+        DrawTextEx(env->font, refresh_label,
+                   (Vector2){refresh.x + refresh.width / 2 - refresh_size.x / 2,
+                             refresh.y + refresh.height / 2 - refresh_size.y / 2},
+                   refresh_font_size, 1, TKBC_UI_BLACK);
+
+        const char *hint = popup->status[0] != '\0' ? popup->status : "Click a microphone - ESC cancels";
+        Rectangle hint_box = {
+            refresh.x + refresh.width + padding,
+            refresh.y,
+            fmaxf(base.x + base.width - padding - (refresh.x + refresh.width + padding), 0.0f),
+            refresh.height,
+        };
+        int hint_font_size = 16;
+        Vector2 hint_size = tkbc_reduce_str_to_fit_box(env->font, hint, &hint_font_size, 1, hint_box);
+        DrawTextEx(env->font, hint, (Vector2){hint_box.x, hint_box.y + hint_box.height / 2 - hint_size.y / 2},
+                   hint_font_size, 1, popup->status[0] != '\0' ? TKBC_UI_RED : TKBC_UI_LIGHTGRAY);
+    }
 
 check:
     EndScissorMode();
@@ -2517,8 +2736,12 @@ bool tkbc_ui_script_menu(Env *env) {
  * menu (both are toggled by the same keybind, TAB by default), CONFIRM adds
  * new bottom timelines for the selected tracks without unloading the ones
  * that are already loaded, DOWNLOAD writes the encoded audio bytes to
- * tkbc_dir and there are no live-editor/send circles because audio has
- * neither.
+ * tkbc_dir, and the one circle below the buttons is a microphone-recording
+ * plus (like the script menu's new-script plus): it opens the microphone
+ * selection popup, and picking a device creates a new placeholder timeline
+ * that can record a fresh soundtrack (see tkbc-ui.c's tkbc_ui_mic_popup()
+ * and tkbc-mic-recorder.c). There is no live-editor/send circle because
+ * audio has neither.
  *
  * @param env The global state of the application.
  * @return Always false; the shared visibility is handled centrally by
@@ -2599,6 +2822,7 @@ bool tkbc_ui_audio_menu(Env *env) {
     Vector2 mouse = GetMousePosition();
     bool double_click_confirm = false;
     bool tooltip_deletion_x = false;
+    bool tooltip_new_mic_recording = false;
 
     tkbc_ui_draw_menu_title(env, env->audio_menu_base, env->audio_menu_scrollbar.base.width, padding, "Music Menu");
 
@@ -2723,6 +2947,23 @@ bool tkbc_ui_audio_menu(Env *env) {
             // edited name, which may have been reallocated while typing.
             tkbc_music_track_sync_file_name(track);
             env->text_input_active |= track->name_input.is_active;
+        }
+
+        // A mic placeholder has no audio yet: mark its row with a small dot
+        // (red while recording, teal while paused, gray before the first
+        // take) so it is recognizable as a recording timeline in the list.
+        if (track->is_mic_recording_track) {
+            Vector2 dot_center = {
+                audio_box.x + audio_box.width - delete_circle_radius * 2 - padding,
+                audio_box.y + audio_box.height / 2,
+            };
+            Color dot_color = TKBC_UI_GRAY;
+            if (track->mic_rec_state == MIC_REC_RECORDING) {
+                dot_color = TKBC_UI_RED;
+            } else if (track->mic_rec_state == MIC_REC_PAUSED) {
+                dot_color = TKBC_UI_TEAL;
+            }
+            DrawCircleV(dot_center, 4.0f, dot_color);
         }
 
         audio_box.y += audio_box.height + padding;
@@ -2871,8 +3112,37 @@ bool tkbc_ui_audio_menu(Env *env) {
 
     EndScissorMode();
 
+    /* --------- Plus button: new microphone recording ---------------------- */
+
+    // Same circle geometry and anchor as the script menu's new-script plus
+    // button, centered on the audio menu: clicking it opens the small
+    // microphone selection popup instead of creating the track right away.
+    const float circle_radius = fminf(env->box_height * 0.2f, 18.0f);
+    const float circle_center_y = env->box_height * (float) (env->screen_items + 1) + env->box_height * 0.25f;
+    const Vector2 plus_center = {env->audio_menu_base.x + env->audio_menu_base.width / 2, circle_center_y};
+
+    tkbc_draw_circle_with_plus(plus_center, circle_radius,
+                               CheckCollisionPointCircle(mouse, plus_center, circle_radius) ? TKBC_UI_PURPLE_ALPHA
+                                                                                            : TKBC_UI_TEAL_ALPHA);
+    if (CheckCollisionPointCircle(mouse, plus_center, circle_radius)) {
+        tooltip_new_mic_recording = true;
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            DrawCircleV(plus_center, circle_radius, TKBC_UI_PURPLE_ALPHA);
+            tkbc_draw_circle_with_plus(plus_center, circle_radius, TKBC_UI_PURPLE_ALPHA);
+            tkbc_mic_popup_open(env);
+        }
+    }
+
     if (tooltip_deletion_x) {  // tooltip for the delete X circles
         const char *tooltip_text = "delete";
+        const int font_size = 18;
+        const float spacing = 2;
+        Vector2 text_size = MeasureTextEx(env->font, tooltip_text, font_size, spacing);
+        tkbc_draw_tool_tip(env, env->font, mouse, text_size.x + padding, text_size.y, tooltip_text, font_size, spacing,
+                           padding / 2);
+    }
+    if (tooltip_new_mic_recording) {
+        const char *tooltip_text = "record microphone";
         const int font_size = 18;
         const float spacing = 2;
         Vector2 text_size = MeasureTextEx(env->font, tooltip_text, font_size, spacing);
@@ -5147,15 +5417,17 @@ static void tkbc_ui_transport_toggle_combined(Env *env, bool music_available, bo
 }
 
 /**
- * @brief Counts the music tracks that have a valid audio stream and whose
- * timeline is not hidden by the audio menu. Those are the rows that
- * actually get drawn (and that take up slots below the script timeline).
+ * @brief Counts the music tracks that have a valid audio stream (or are mic
+ * recording placeholders, which get their timeline before any audio exists)
+ * and whose timeline is not hidden by the audio menu. Those are the rows
+ * that actually get drawn (and that take up slots below the script
+ * timeline).
  */
 static size_t tkbc_ui_visible_music_count(Env *env) {
     size_t count = 0;
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
         Music_Track *track = &env->music_tracks.elements[i];
-        if (track->timeline_visible && IsMusicValid(track->music)) {
+        if (track->timeline_visible && (IsMusicValid(track->music) || track->is_mic_recording_track)) {
             count += 1;
         }
     }
@@ -5342,11 +5614,16 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
 
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
         Music_Track *track = &env->music_tracks.elements[i];
-        if (!IsMusicValid(track->music) || !track->timeline_visible) continue;
+        if ((!IsMusicValid(track->music) && !track->is_mic_recording_track) || !track->timeline_visible) continue;
 
         music_visible = true;
         any_hover = any_hover || track->bar_interaction;
         any_hover = any_hover || track->volume_interaction;
+        // A mic placeholder timeline is where the recording controls live:
+        // keep the bottom bars up while one is shown, so the recording can
+        // be started/paused/stopped without first hunting for the hover
+        // grace period to surface the bar again.
+        any_hover = any_hover || track->is_mic_recording_track;
 
         Rectangle music_bar = {0};
         Vector2 music_center = {0};
@@ -5782,8 +6059,10 @@ void tkbc_ui_music_bar(Env *env) {
         Music_Track *track = &env->music_tracks.elements[i];
         // Hidden tracks (via NO AUDIO, this bar's X button, or a synced
         // remote state) keep playing and syncing in the background, they
-        // just get no timeline row here.
-        if (!IsMusicValid(track->music) || !track->timeline_visible) {
+        // just get no timeline row here. Mic placeholders have no stream
+        // yet but still get their recording timeline row.
+        bool is_mic_track = track->is_mic_recording_track;
+        if ((!IsMusicValid(track->music) && !is_mic_track) || !track->timeline_visible) {
             track->bar_interaction = false;
             track->volume_interaction = false;
             continue;
@@ -5807,8 +6086,10 @@ void tkbc_ui_music_bar(Env *env) {
         track->volume_bar = volume_rect;
         Vector2 delete_center = tkbc_ui_bottom_bar_right_button_center(bar, radius);
 
-        float length = GetMusicTimeLength(track->music);
-        float played = GetMusicTimePlayed(track->music);
+        // A placeholder has no stream: its "played" time is the already
+        // captured recording time and there is no total length yet.
+        float length = is_mic_track ? 0.0f : GetMusicTimeLength(track->music);
+        float played = is_mic_track ? (float) track->mic_recorded_seconds : GetMusicTimePlayed(track->music);
         float progress = length > 0 ? tkbc_clamp(played / length, 0, 1) : 0;
 
         track->bar_front.x = seek_rect.x;
@@ -5817,15 +6098,15 @@ void tkbc_ui_music_bar(Env *env) {
         track->bar_front.width = progress * seek_rect.width;
 
         bool bar_hovered = CheckCollisionPointRec(mouse_pos, seek_rect);
-        bool volume_hovered = CheckCollisionPointRec(mouse_pos, volume_hit_rect);
+        bool volume_hovered = !is_mic_track && CheckCollisionPointRec(mouse_pos, volume_hit_rect);
         bool x_button_hovered = tkbc_ui_circle_button_hit(delete_center, radius, mouse_pos);
         bool music_button_hovered = !linked && !audio_linked && tkbc_ui_circle_button_hit(center, radius, mouse_pos);
 
         // Volume: apply locally while dragging and announce the final value to
         // the server on release. This keeps the live playback smooth and still
         // syncs every other client in online mode.
-        if ((IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && volume_hovered) ||
-            (track->volume_interaction && IsMouseButtonDown(MOUSE_BUTTON_LEFT))) {
+        if (!is_mic_track && ((IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && volume_hovered) ||
+                              (track->volume_interaction && IsMouseButtonDown(MOUSE_BUTTON_LEFT)))) {
             if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
                 for (size_t j = 0; j < env->music_tracks.count; ++j) {
                     env->music_tracks.elements[j].volume_interaction = (j == i);
@@ -5836,7 +6117,7 @@ void tkbc_ui_music_bar(Env *env) {
             tkbc_music_set_volume(track, volume, false);
             track->last_local_action_time = tkbc_get_time();
         }
-        if (track->volume_interaction && IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
+        if (!is_mic_track && track->volume_interaction && IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
             float volume = tkbc_ui_music_volume_from_mouse(volume_rect);
             tkbc_music_set_volume(track, volume, true);
             track->volume_interaction = false;
@@ -5856,9 +6137,10 @@ void tkbc_ui_music_bar(Env *env) {
             tkbc_music_set_timeline_visible(track, false, true);
             continue;
         }
-        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && music_button_hovered) {
+        if (!is_mic_track && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && music_button_hovered) {
             tkbc_ui_transport_toggle_music(env, track);
-        } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && bar_hovered && !track->volume_interaction) {
+        } else if (!is_mic_track && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && bar_hovered &&
+                   !track->volume_interaction) {
             // Arm seeking only on the initial press inside the bar, like the
             // script timeline: with IsMouseButtonDown a drag that started
             // elsewhere would start seeking as soon as it passes over the
@@ -5873,10 +6155,84 @@ void tkbc_ui_music_bar(Env *env) {
             }
         }
 
-        bool music_playing = IsMusicStreamPlaying(track->music);
+        bool music_playing = !is_mic_track && IsMusicStreamPlaying(track->music);
 
         DrawRectangleRec(bar, TKBC_UI_GRAY);
         DrawRectangleRec(track->bar_front, DARKPURPLE);
+
+        // Mic placeholder controls in place of the volume slider: start
+        // (red dot), pause/resume and stop. The normal transport play
+        // button on the left stays disabled (gray) until stopping the
+        // recording finalizes this track into a regular playable one.
+        // Stopping replaces the track in the array, so the loop must break
+        // right after it without touching the track again.
+        if (is_mic_track) {
+            Rectangle rec_area = {seek_rect.x + seek_rect.width, bar.y, bar.width - seek_rect.width, bar.height};
+            float btn_w = rec_area.width / 3.0f;
+            float btn_r = fminf(btn_w * 0.30f, bar.height * 0.34f);
+            Vector2 start_center = {rec_area.x + btn_w * 0.5f, bar.y + bar.height / 2.0f};
+            Vector2 pause_center = {rec_area.x + btn_w * 1.5f, bar.y + bar.height / 2.0f};
+            Vector2 stop_center = {rec_area.x + btn_w * 2.5f, bar.y + bar.height / 2.0f};
+
+            Mic_Rec_State rec_state = track->mic_rec_state;
+            bool busy_other =
+                env->mic_recorder.process != NULL && !tkbc_uuid_equals(env->mic_recorder.track_id, track->id);
+            bool can_start = rec_state == MIC_REC_READY && !busy_other;
+            bool can_pause = rec_state == MIC_REC_RECORDING || rec_state == MIC_REC_PAUSED;
+            bool can_stop = can_pause;
+
+            bool start_hovered = tkbc_ui_circle_button_hit(start_center, btn_r, mouse_pos);
+            bool pause_hovered = tkbc_ui_circle_button_hit(pause_center, btn_r, mouse_pos);
+            bool stop_hovered = tkbc_ui_circle_button_hit(stop_center, btn_r, mouse_pos);
+
+            DrawCircleV(start_center, btn_r,
+                        !can_start ? TKBC_UI_GRAY_ALPHA
+                                   : (start_hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA));
+            DrawCircleV(start_center, btn_r * 0.45f, can_start ? TKBC_UI_RED : TKBC_UI_GRAY);
+
+            Color pause_color =
+                !can_pause ? TKBC_UI_GRAY_ALPHA : (pause_hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
+            if (rec_state == MIC_REC_PAUSED) {
+                tkbc_draw_circle_with_play(pause_center, btn_r, pause_color);
+            } else {
+                tkbc_draw_circle_with_pause(pause_center, btn_r, pause_color);
+            }
+
+            DrawCircleV(stop_center, btn_r,
+                        !can_stop ? TKBC_UI_GRAY_ALPHA
+                                  : (stop_hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA));
+            float stop_side = btn_r * 0.8f;
+            DrawRectangleRec(
+                (Rectangle){stop_center.x - stop_side / 2.0f, stop_center.y - stop_side / 2.0f, stop_side, stop_side},
+                TKBC_UI_BLACK);
+
+            const char *rec_tooltip = NULL;
+            if (start_hovered) {
+                rec_tooltip = can_start ? "start recording" : "recording not available";
+            } else if (pause_hovered) {
+                rec_tooltip = rec_state == MIC_REC_PAUSED      ? "resume recording"
+                              : rec_state == MIC_REC_RECORDING ? "pause recording"
+                                                               : "recording not available";
+            } else if (stop_hovered) {
+                rec_tooltip = can_stop ? "stop recording" : "recording not available";
+            }
+            if (rec_tooltip != NULL) {
+                Vector2 tooltip_size = MeasureTextEx(env->font, rec_tooltip, 18, 2);
+                tkbc_draw_tool_tip(env, env->font, mouse_pos, tooltip_size.x + 6.0f, tooltip_size.y, rec_tooltip, 18, 2,
+                                   3.0f);
+            }
+
+            if (can_start && start_hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                tkbc_mic_start_recording(env, track);
+            }
+            if (can_pause && pause_hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                tkbc_mic_toggle_pause(env, track);
+            }
+            if (can_stop && stop_hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                tkbc_mic_stop_recording(env, track);
+                break;
+            }
+        }
 
         // Current position at the beginning and total duration at the end of
         // the seek area. The file name is centered in the seek area.
@@ -5884,6 +6240,12 @@ void tkbc_ui_music_bar(Env *env) {
         char total_time_text[32] = {0};
         tkbc_ui_format_time(played, current_time_text, sizeof(current_time_text));
         tkbc_ui_format_time(length, total_time_text, sizeof(total_time_text));
+        if (is_mic_track) {
+            // No total yet: show the last recording status, or the
+            // placeholder for one while everything is fine.
+            snprintf(total_time_text, sizeof(total_time_text), "%.*s", (int) sizeof(total_time_text) - 1,
+                     track->mic_status[0] != '\0' ? track->mic_status : "--:--");
+        }
 
         int time_font_size = (int) fmaxf(10.0f, floorf(bar.height * 0.62f));
         const float time_spacing = 1.0f;
@@ -5911,7 +6273,19 @@ void tkbc_ui_music_bar(Env *env) {
         tkbc_ui_draw_time(env, total_time_text, total_position, time_font_size, time_spacing);
         tkbc_ui_draw_time(env, file_name, file_name_position, time_font_size, time_spacing);
 
-        tkbc_ui_draw_music_volume(track, bar);
+        if (is_mic_track) {
+            // Input level meter along the bottom of the seek area, so a
+            // silent/wrong microphone is visible while recording.
+            float meter_h = fmaxf(2.0f, bar.height * 0.10f);
+            Rectangle meter = {seek_rect.x + time_padding, bar.y + bar.height - meter_h - 2.0f,
+                               fmaxf(seek_rect.width - 2 * time_padding, 0.0f), meter_h};
+            DrawRectangleRec(meter, TKBC_UI_GRAY_ALPHA);
+            Rectangle meter_fill = meter;
+            meter_fill.width *= tkbc_clamp(track->mic_level, 0.0f, 1.0f);
+            DrawRectangleRec(meter_fill, track->mic_rec_state == MIC_REC_RECORDING ? TKBC_UI_RED : TKBC_UI_TEAL);
+        } else {
+            tkbc_ui_draw_music_volume(track, bar);
+        }
 
         // While hovering or dragging, preview the position the mouse would
         // seek to.
@@ -5943,7 +6317,13 @@ void tkbc_ui_music_bar(Env *env) {
         // The merged transport buttons are drawn by the timeline (all
         // timelines) and after the rows (all audio rows) when linked.
         if (!linked && !audio_linked) {
-            tkbc_ui_draw_transport_button(center, radius, music_playing, music_button_hovered);
+            if (is_mic_track) {
+                // Nothing to play yet: the normal play button is shown
+                // disabled until the recording is stopped/finalized.
+                tkbc_draw_circle_with_play(center, radius, TKBC_UI_GRAY_ALPHA);
+            } else {
+                tkbc_ui_draw_transport_button(center, radius, music_playing, music_button_hovered);
+            }
         }
 
         // X button on the right side of the bar, mirroring the padding of

@@ -34,6 +34,7 @@
 #include "tkbc-ffmpeg.h"
 #include "tkbc-input-handler.h"
 #include "tkbc-keymaps.h"
+#include "tkbc-mic-recorder.h"
 #include "tkbc-script-api.h"
 #include "tkbc-script-handler.h"
 #include "tkbc-sound-handler.h"
@@ -92,6 +93,7 @@ int main(void) {
 
     while (!WindowShouldClose()) {
         tkbc_update_music_stream(env);
+        tkbc_mic_recorder_update(env);
         BeginDrawing();
         ClearBackground(SKYBLUE);
 
@@ -132,7 +134,7 @@ int main(void) {
 
         tkbc_file_handler(env);
         if (env->live_editor.active || env->keymaps_interaction || env->menus_interaction ||
-            env->text_input_active || env->kite_order_popup.active) {
+            env->text_input_active || env->kite_order_popup.active || env->mic_popup.active) {
             continue;
         }
 
@@ -158,6 +160,7 @@ int main(void) {
         tkbc_ffmpeg_handler(env);
     };
 
+    tkbc_mic_recorder_shutdown(env);
     tkbc_music_destroy_all(env);
     if (env->rendering) {
         tkbc_ffmpeg_end(env, false);

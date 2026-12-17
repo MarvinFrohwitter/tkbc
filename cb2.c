@@ -289,6 +289,8 @@ void win_resource(Cmd *cmd, const char *out_path) {
 
 void files_for_test(Cmd *cmd) {
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-sound-handler.c");
+    cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-mic-recorder.c");
+    cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-miniaudio.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-libtcc-runtime.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-script-api.c");
@@ -322,6 +324,8 @@ void files_for_tkbc(Cmd *cmd) {
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-ui.c");
 
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-sound-handler.c");
+    cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-mic-recorder.c");
+    cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-miniaudio.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-ffmpeg.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-input-handler.c");
 
@@ -333,6 +337,8 @@ void files_for_client(Cmd *cmd) {
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-ui.c");
 
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-sound-handler.c");
+    cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-mic-recorder.c");
+    cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-miniaudio.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-ffmpeg.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-input-handler.c");
 
@@ -559,8 +565,161 @@ void first_o_opt(Cmd *cmd, OS_Opts os) {
     if (!cb_run_sync(cmd)) exit(EXIT_FAILURE);
 }
 
+typedef struct {
+    char **elements;
+    size_t count;
+    size_t capacity;
+} Ma_Ident_List;
+
+static bool ma_ident_char(char c) {
+    return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+}
+
+static void ma_ident_push(Ma_Ident_List *list, const char *start, size_t len) {
+    if (len <= 3 || strncmp(start, "ma_", 3) != 0) return;
+    if (list->count == list->capacity) {
+        size_t capacity = list->capacity != 0 ? list->capacity * 2 : 4096;
+        list->elements = realloc(list->elements, capacity * sizeof(*list->elements));
+        if (list->elements == NULL) {
+            fprintf(stderr, "[ERROR] Out of memory while generating the miniaudio prefix header.\n");
+            exit(EXIT_FAILURE);
+        }
+        list->capacity = capacity;
+    }
+    char *ident = malloc(len + 1);
+    if (ident == NULL) {
+        fprintf(stderr, "[ERROR] Out of memory while generating the miniaudio prefix header.\n");
+        exit(EXIT_FAILURE);
+    }
+    memcpy(ident, start, len);
+    ident[len] = '\0';
+    list->elements[list->count++] = ident;
+}
+
+static int ma_ident_cmp(const void *a, const void *b) {
+    return strcmp(*(char *const *) a, *(char *const *) b);
+}
+
+static void ma_ident_sort_unique(Ma_Ident_List *list) {
+    if (list->count == 0) return;
+    qsort(list->elements, list->count, sizeof(*list->elements), ma_ident_cmp);
+    size_t kept = 1;
+    for (size_t i = 1; i < list->count; ++i) {
+        if (strcmp(list->elements[i], list->elements[kept - 1]) != 0) {
+            list->elements[kept++] = list->elements[i];
+        } else {
+            free(list->elements[i]);
+        }
+    }
+    list->count = kept;
+}
+
+static void ma_ident_free(Ma_Ident_List *list) {
+    for (size_t i = 0; i < list->count; ++i) free(list->elements[i]);
+    free(list->elements);
+    list->elements = NULL;
+    list->count = 0;
+    list->capacity = 0;
+}
+
+// Generates build/tkbc-miniaudio-prefix.h from external/miniaudio/miniaudio.h:
+// one `#define <id> tkbc_<id>` per ma_* identifier in the header, except the
+// identifiers miniaudio itself defines as macros (ma_min, the atomic
+// aliases, ma_va_copy, ...), which expand in terms of other identifiers and
+// must keep their names. Including the prefix before miniaudio.h renames the
+// vendored implementation (tkbc-miniaudio.c) and its only consumer
+// (tkbc-mic-recorder.c) into the tkbc_ma_* namespace, so the vendored
+// miniaudio in external/miniaudio/ can be updated independently of the
+// miniaudio copy embedded in raylib — both then coexist in the binary.
+void miniaudio_prefix(Cmd *cmd) {
+    cb_cmd_push(cmd, "mkdir", "-p", "build");
+    if (!cb_run_sync(cmd)) exit(EXIT_FAILURE);
+
+    FILE *input = fopen("external/miniaudio/miniaudio.h", "rb");
+    if (input == NULL) {
+        fprintf(stderr, "[ERROR] Could not open external/miniaudio/miniaudio.h to generate the prefix header.\n");
+        exit(EXIT_FAILURE);
+    }
+    if (fseek(input, 0, SEEK_END) != 0) exit(EXIT_FAILURE);
+    long size_long = ftell(input);
+    if (size_long < 0 || fseek(input, 0, SEEK_SET) != 0) exit(EXIT_FAILURE);
+    size_t size = (size_t) size_long;
+    char *buffer = malloc(size + 1);
+    if (buffer == NULL) exit(EXIT_FAILURE);
+    if (fread(buffer, 1, size, input) != size) exit(EXIT_FAILURE);
+    fclose(input);
+    buffer[size] = '\0';
+
+    // Identifiers defined as macros by miniaudio itself (indented defines
+    // included, e.g. the atomic aliases and ma_va_copy).
+    Ma_Ident_List excluded = {0};
+    for (size_t i = 0; i < size;) {
+        size_t j = i;
+        while (j < size && (buffer[j] == ' ' || buffer[j] == '\t' || buffer[j] == '\r')) ++j;
+        if (j < size && buffer[j] == '#') {
+            size_t k = j + 1;
+            while (k < size && (buffer[k] == ' ' || buffer[k] == '\t')) ++k;
+            if (k + 6 <= size && memcmp(buffer + k, "define", 6) == 0 &&
+                (k + 6 >= size || !ma_ident_char(buffer[k + 6]))) {
+                k += 6;
+                while (k < size && (buffer[k] == ' ' || buffer[k] == '\t')) ++k;
+                size_t start = k;
+                while (k < size && ma_ident_char(buffer[k])) ++k;
+                if (k > start) ma_ident_push(&excluded, buffer + start, k - start);
+            }
+        }
+        while (i < size && buffer[i] != '\n') ++i;
+        if (i < size) ++i;
+    }
+
+    // Every ma_* identifier occurring in the header.
+    Ma_Ident_List all = {0};
+    for (size_t i = 0; i < size;) {
+        char c = buffer[i];
+        if (c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+            size_t start = i;
+            while (i < size && ma_ident_char(buffer[i])) ++i;
+            ma_ident_push(&all, buffer + start, i - start);
+        } else {
+            ++i;
+        }
+    }
+    free(buffer);
+
+    ma_ident_sort_unique(&all);
+    ma_ident_sort_unique(&excluded);
+
+    FILE *out = fopen("build/tkbc-miniaudio-prefix.h", "w");
+    if (out == NULL) {
+        fprintf(stderr, "[ERROR] Could not write build/tkbc-miniaudio-prefix.h.\n");
+        exit(EXIT_FAILURE);
+    }
+    fprintf(out,
+            "/* Generated by cb (miniaudio_prefix) from external/miniaudio/miniaudio.h.\n"
+            "   Do not edit: regenerated on every build so the vendored miniaudio can be\n"
+            "   updated independently of raylib. Renames every ma_* identifier (except\n"
+            "   ones miniaudio itself defines as macros) to tkbc_ma_* so the vendored\n"
+            "   implementation can coexist with the copy embedded in raylib. */\n");
+    fprintf(out, "#ifndef TKBC_MINIAUDIO_PREFIX_H_\n#define TKBC_MINIAUDIO_PREFIX_H_\n\n");
+    size_t written = 0;
+    size_t e = 0;
+    for (size_t i = 0; i < all.count; ++i) {
+        while (e < excluded.count && strcmp(excluded.elements[e], all.elements[i]) < 0) ++e;
+        if (e < excluded.count && strcmp(excluded.elements[e], all.elements[i]) == 0) continue;
+        fprintf(out, "#define %s tkbc_%s\n", all.elements[i], all.elements[i]);
+        ++written;
+    }
+    fprintf(out, "\n#endif  // TKBC_MINIAUDIO_PREFIX_H_\n");
+    fclose(out);
+
+    fprintf(stderr, "[INFO] Generated build/tkbc-miniaudio-prefix.h (%zu renames)\n", written);
+    ma_ident_free(&all);
+    ma_ident_free(&excluded);
+}
+
 #define tkbc(cmd, ...) tkbc_opt(cmd, ((OS_Opts){__VA_ARGS__}))
 void tkbc_opt(Cmd *cmd, OS_Opts os) {
+    miniaudio_prefix(cmd);
 
     if (0) {
     } else if (os.LINUX) {
@@ -602,6 +761,7 @@ void tkbc_opt(Cmd *cmd, OS_Opts os) {
 
 #define client(cmd, ...) client_opt(cmd, ((OS_Opts){__VA_ARGS__}))
 void client_opt(Cmd *cmd, OS_Opts os) {
+    miniaudio_prefix(cmd);
     if (0) {
     } else if (os.LINUX) {
         first_o(cmd, .LINUX = true);
@@ -686,6 +846,7 @@ typedef struct {
 
 #define tests(cmd, ...) tests_opt((cmd), ((Tests_Opts){__VA_ARGS__}))
 void tests_opt(Cmd *cmd, Tests_Opts opts) {
+    miniaudio_prefix(cmd);
     cb_cmd_push(cmd, CC);
     include(cmd, .tcc = true, .raylib = true, .LINUX = true);
     cflags(cmd, .sanitize = true);
