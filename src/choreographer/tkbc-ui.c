@@ -638,7 +638,7 @@ bool tkbc_ui_kite_order_popup(Env *env) {
 
     DrawTextEx(env->font, "KITE ORDER", (Vector2){base.x + padding, base.y + (header_height - 22.0f) / 2}, 22, 2,
                TKBC_UI_WHITE);
-    tkbc_draw_circle_with_x(close_center, close_radius, close_hovered ? TKBC_UI_PURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
+    tkbc_draw_circle_with_x(close_center, close_radius, close_hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
 
     Rectangle list_base = {
         base.x + padding,
@@ -3790,7 +3790,7 @@ void tkbc_ui_live_script_editor(Env *env) {
         return;
     }
     bool close_hovered = CheckCollisionPointCircle(mouse, close_center, close_radius);
-    tkbc_draw_circle_with_x(close_center, close_radius, close_hovered ? TKBC_UI_PURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
+    tkbc_draw_circle_with_x(close_center, close_radius, close_hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
     if (close_hovered && !editor->action_drag_active) {
         tkbc_live_editor_control_tooltip(env, mouse, padding, "close live editor");
     }
@@ -5741,7 +5741,7 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
     // and keeps the bars visible while hovered.
     if (!tkbc_uuid_is_nil(script_unload_id)) {
         tkbc_draw_circle_with_x(delete_center, script_radius,
-                                x_button_hovered ? TKBC_UI_PURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
+                                x_button_hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
     }
 }
 
@@ -5949,7 +5949,8 @@ void tkbc_ui_music_bar(Env *env) {
         // X button on the right side of the bar, mirroring the padding of
         // the transport button on the left. It shares the bottom-bar
         // visibility and keeps the bars visible while hovered.
-        tkbc_draw_circle_with_x(delete_center, radius, x_button_hovered ? TKBC_UI_PURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
+        tkbc_draw_circle_with_x(delete_center, radius,
+                                x_button_hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
     }
 
     // Inner audio bracket spanning only the music rows, plus the merged
