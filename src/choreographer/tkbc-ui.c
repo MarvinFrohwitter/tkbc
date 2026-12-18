@@ -6038,7 +6038,13 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
     // While hovering or dragging, preview the script time at the mouse like
     // the music seek bars preview their seek position. The mouse fraction is
     // mapped onto the timeline index first, because blocks of different
-    // durations make the fraction alone meaningless as a time.
+    // durations make the fraction alone meaningless as a time. The tooltip
+    // itself is only drawn at the end of this function, after the X button,
+    // so the button cannot paint over it; its text is kept here because
+    // seek_time_text is scoped to the hover block.
+    char seek_tooltip_text[32] = {0};
+    Vector2 seek_tooltip_size = {0};
+    bool has_seek_tooltip = false;
     if (has_script_times && env->timeline_base.width > 0 && (bar_hovered || env->timeline_interaction)) {
         float seek_progress = tkbc_clamp((mouse_pos.x - env->timeline_base.x) / env->timeline_base.width, 0.0f, 1.0f);
         size_t hover_index =
@@ -6054,10 +6060,9 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
             DrawLineEx((Vector2){seek_x, env->timeline_base.y},
                        (Vector2){seek_x, env->timeline_base.y + env->timeline_base.height}, 1.0f, TKBC_UI_WHITE_ALPHA);
 
-            Vector2 seek_size = MeasureTextEx(env->font, seek_time_text, (float) time_font_size, time_spacing);
-            float tooltip_padding = 6.0f;
-            tkbc_draw_tool_tip(env, env->font, mouse_pos, seek_size.x + tooltip_padding, seek_size.y, seek_time_text,
-                               time_font_size, time_spacing, tooltip_padding / 2);
+            seek_tooltip_size = MeasureTextEx(env->font, seek_time_text, (float) time_font_size, time_spacing);
+            snprintf(seek_tooltip_text, sizeof(seek_tooltip_text), "%s", seek_time_text);
+            has_seek_tooltip = true;
         }
     }
 
@@ -6067,6 +6072,14 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
     if (!tkbc_uuid_is_nil(script_unload_id)) {
         tkbc_draw_circle_with_x(delete_center, script_radius,
                                 x_button_hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
+    }
+
+    // Drawn last, after every timeline element above, so the tooltip is
+    // always in the foreground.
+    if (has_seek_tooltip) {
+        float tooltip_padding = 6.0f;
+        tkbc_draw_tool_tip(env, env->font, mouse_pos, seek_tooltip_size.x + tooltip_padding, seek_tooltip_size.y,
+                           seek_tooltip_text, time_font_size, time_spacing, tooltip_padding / 2);
     }
 }
 
@@ -6102,6 +6115,21 @@ void tkbc_ui_music_bar(Env *env) {
     Vector2 bottom_music_center = {0};
     Vector2 top_music_center = {0};
     float music_radius = 0;
+
+    // The hover tooltip (mic recording buttons, seek preview, volume) is
+    // only drawn at the very end of this function, after every row, its
+    // transport/X buttons and the merged audio button, so none of them can
+    // paint over it -- the rows above the hovered one are drawn after it in
+    // the loop. Its text is copied here because the seek/volume text
+    // buffers are scoped to their blocks below. If more than one tooltip
+    // triggers in a frame (e.g. a seek drag passing another row), the last
+    // one wins, like the later draw calls did before.
+    char tooltip_text[32] = {0};
+    Vector2 tooltip_size = {0};
+    int tooltip_font_size = 0;
+    float tooltip_spacing = 0.0f;
+    float tooltip_padding = 0.0f;
+    bool has_tooltip = false;
 
     for (size_t i = 0; i < env->music_tracks.count; ++i) {
         Music_Track *track = &env->music_tracks.elements[i];
@@ -6265,9 +6293,14 @@ void tkbc_ui_music_bar(Env *env) {
                 rec_tooltip = can_stop ? "stop recording" : "recording not available";
             }
             if (rec_tooltip != NULL) {
-                Vector2 tooltip_size = MeasureTextEx(env->font, rec_tooltip, 18, 2);
-                tkbc_draw_tool_tip(env, env->font, mouse_pos, tooltip_size.x + 6.0f, tooltip_size.y, rec_tooltip, 18, 2,
-                                   3.0f);
+                // Deferred to the end of the function, like the other
+                // tooltips (see has_tooltip above).
+                tooltip_size = MeasureTextEx(env->font, rec_tooltip, 18, 2);
+                snprintf(tooltip_text, sizeof(tooltip_text), "%s", rec_tooltip);
+                tooltip_font_size = 18;
+                tooltip_spacing = 2;
+                tooltip_padding = 3.0f;
+                has_tooltip = true;
             }
 
             if (can_start && start_hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
@@ -6347,19 +6380,25 @@ void tkbc_ui_music_bar(Env *env) {
             float seek_x = seek_rect.x + seek_progress * seek_rect.width;
             DrawLineEx((Vector2){seek_x, bar.y}, (Vector2){seek_x, bar.y + bar.height}, 1.0f, TKBC_UI_WHITE_ALPHA);
 
-            Vector2 seek_size = MeasureTextEx(env->font, seek_time_text, (float) time_font_size, time_spacing);
-            float tooltip_padding = 6.0f;
-            tkbc_draw_tool_tip(env, env->font, mouse_pos, seek_size.x + tooltip_padding, seek_size.y, seek_time_text,
-                               time_font_size, time_spacing, tooltip_padding / 2);
+            tooltip_size = MeasureTextEx(env->font, seek_time_text, (float) time_font_size, time_spacing);
+            float seek_tooltip_padding = 6.0f;
+            snprintf(tooltip_text, sizeof(tooltip_text), "%s", seek_time_text);
+            tooltip_font_size = time_font_size;
+            tooltip_spacing = time_spacing;
+            tooltip_padding = seek_tooltip_padding / 2;
+            has_tooltip = true;
         }
 
         if (volume_hovered || track->volume_interaction) {
             char volume_text[32] = {0};
             snprintf(volume_text, sizeof(volume_text), "Volume %d%%", (int) lroundf(track->volume * 100.0f));
-            Vector2 volume_size = MeasureTextEx(env->font, volume_text, 18, 2);
-            float tooltip_padding = 6.0f;
-            tkbc_draw_tool_tip(env, env->font, mouse_pos, volume_size.x + tooltip_padding, volume_size.y, volume_text,
-                               18, 2, tooltip_padding / 2);
+            tooltip_size = MeasureTextEx(env->font, volume_text, 18, 2);
+            float volume_tooltip_padding = 6.0f;
+            snprintf(tooltip_text, sizeof(tooltip_text), "%s", volume_text);
+            tooltip_font_size = 18;
+            tooltip_spacing = 2;
+            tooltip_padding = volume_tooltip_padding / 2;
+            has_tooltip = true;
         }
 
         // The merged transport buttons are drawn by the timeline (all
@@ -6409,6 +6448,15 @@ void tkbc_ui_music_bar(Env *env) {
             tkbc_ui_draw_transport_button(merged_audio_center, music_radius, tkbc_ui_any_music_playing(env),
                                           audio_button_hovered);
         }
+    }
+
+    // Drawn last, after every row, button and bracket above, so the
+    // tooltip is always in the foreground. Every deferred tooltip above
+    // measured its text with a padding of twice its tooltip_padding, so
+    // the box width is tooltip_size.x + 2 * tooltip_padding in all cases.
+    if (has_tooltip) {
+        tkbc_draw_tool_tip(env, env->font, mouse_pos, tooltip_size.x + 2 * tooltip_padding, tooltip_size.y,
+                           tooltip_text, tooltip_font_size, tooltip_spacing, tooltip_padding);
     }
 }
 
