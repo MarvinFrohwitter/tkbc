@@ -595,8 +595,7 @@ Script tkbc_deep_copy_script(Space *space, Space *upscale_space, Script *script)
 
     // Owned kite ids live in the script's space and must travel with it.
     if (script->owned_kite_ids.count) {
-        space_dapc(space, &new_script.owned_kite_ids, script->owned_kite_ids.elements,
-                   script->owned_kite_ids.count);
+        space_dapc(space, &new_script.owned_kite_ids, script->owned_kite_ids.elements, script->owned_kite_ids.count);
     }
 
     // Deep copy the name buffer into the new allocation. The name is stored
@@ -764,8 +763,7 @@ static bool tkbc_active_has_move(const Frames *node, Id kite_id) {
             return tkbc_active_has_move(element->as.frames, kite_id);
         }
         const Frame *f = &element->as.frame;
-        return (f->kind == ACTION_KITE_MOVE || f->kind == ACTION_KITE_MOVE_ADD) &&
-               tkbc_frame_contains_kite(f, kite_id);
+        return (f->kind == ACTION_KITE_MOVE || f->kind == ACTION_KITE_MOVE_ADD) && tkbc_frame_contains_kite(f, kite_id);
     }
     for (size_t i = 0; i < node->count; ++i) {
         const Frame_Element *element = &node->elements[i];
@@ -1224,8 +1222,7 @@ void tkbc_render_frames_with_dt(Env *env, Frames *frames, float dt) {
     }
 
     if (frames->mode == FRAMES_SEQUENTIAL) {
-        while (frames->active_child < frames->count &&
-               tkbc_element_finished(&frames->elements[frames->active_child])) {
+        while (frames->active_child < frames->count && tkbc_element_finished(&frames->elements[frames->active_child])) {
             frames->active_child += 1;
         }
         if (frames->active_child >= frames->count) {
@@ -1250,8 +1247,7 @@ void tkbc_render_frames_with_dt(Env *env, Frames *frames, float dt) {
             }
             tkbc_render_frame_with_dt(env, &element->as.frame, dt);
         }
-        while (frames->active_child < frames->count &&
-               tkbc_element_finished(&frames->elements[frames->active_child])) {
+        while (frames->active_child < frames->count && tkbc_element_finished(&frames->elements[frames->active_child])) {
             frames->active_child += 1;
         }
         frames->finished = frames->active_child >= frames->count;
@@ -1994,8 +1990,7 @@ bool tkbc_load_script_id(Env *env, UUID script_id, bool fresh) {
     // Real originals only exist when they point at a different block array.
     // After an editor change both pointers alias the freshly authored blocks,
     // so the next execution upscales them again.
-    bool needs_upscale =
-        !env->script->original_elements || env->script->original_elements == env->script->elements;
+    bool needs_upscale = !env->script->original_elements || env->script->original_elements == env->script->elements;
     if (needs_upscale) {
         // Upscale long blocks into per-tick slices so the timeline can scrub
         // continuously at the animation fps, like a video. Already upscaled
@@ -2783,8 +2778,7 @@ int tkbc_unload_script_from_memory(Env *env, UUID script_id) {
                 tkbc_remove_script_execution(env, script_id);
             } else if (env->script && tkbc_uuid_equals(script_id, env->script->id)) {
                 tkbc_unload_script(env);
-                tkbc_change_visibility_to_script_executions(env, &env->scratch_buf_script.space,
-                                                            tkbc_uuid_nil());
+                tkbc_change_visibility_to_script_executions(env, &env->scratch_buf_script.space, tkbc_uuid_nil());
             }
             {  // Remove kites owned by this script that are not referenced by any other script.
                 Kite_Ids current_kite_ids = {0};
@@ -3498,7 +3492,7 @@ static void add_upscale_kite_with_current_frame_position(Env *env, Space *space,
     Kite *live_kite = tkbc_get_kite_by_id(env, id);
     Upscale_Kite slot = {
         .id = id,
-        .kite = live_kite ? *live_kite : (env->vanilla_kite ? *env->vanilla_kite : (Kite){0}),
+        .kite = live_kite ? *live_kite : (env->vanilla_kite ? *env->vanilla_kite : ((Kite){0})),
     };
     slot.kite.old_center = slot.kite.center;
     slot.kite.old_angle = slot.kite.angle;
@@ -3785,34 +3779,32 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
                         Cursor *cu = NULL;
                         Id kid = f->kite_id_array.elements[j];
                         for (size_t k = 0; k < involved_kids.count; ++k) {
-                            if (cursors[k].id == kid) { cu = &cursors[k]; break; }
+                            if (cursors[k].id == kid) {
+                                cu = &cursors[k];
+                                break;
+                            }
                         }
                         if (!cu) continue;
                         Vector2 snap_pos = cu->start_pos;
                         float snap_angle = cu->start_angle;
                         upscale_find_snapshot(&snapshots, li, kid, &snap_pos, &snap_angle);
                         switch (f->kind) {
-                        case ACTION_KITE_MOVE:
-                            cu->current_position = f->action.as_move.position;
-                            break;
+                        case ACTION_KITE_MOVE: cu->current_position = f->action.as_move.position; break;
                         case ACTION_KITE_MOVE_ADD:
                             cu->current_position = Vector2Add(cu->current_position, f->action.as_move_add.position);
-                            cu->slice_emitted_offset = Vector2Add(cu->slice_emitted_offset, f->action.as_move_add.position);
+                            cu->slice_emitted_offset =
+                                Vector2Add(cu->slice_emitted_offset, f->action.as_move_add.position);
                             break;
-                        case ACTION_KITE_ROTATION:
-                            cu->current_angle = f->action.as_rotation.angle;
-                            break;
-                        case ACTION_KITE_ROTATION_ADD:
-                            cu->current_angle += f->action.as_rotation_add.angle;
-                            break;
+                        case ACTION_KITE_ROTATION: cu->current_angle = f->action.as_rotation.angle; break;
+                        case ACTION_KITE_ROTATION_ADD: cu->current_angle += f->action.as_rotation_add.angle; break;
                         case ACTION_KITE_TIP_ROTATION: {
                             float orig_angle = f->action.as_tip_rotation.angle;
                             TIP tip = f->action.as_tip_rotation.tip;
                             if (upscale_has_overlapping_move(&leaves, li, kid, false)) {
                                 cu->current_angle = orig_angle;
                             } else {
-                                cu->current_position = upscale_tip_center_at_angle(&cu->kite, snap_pos, snap_angle,
-                                                                                    orig_angle, tip);
+                                cu->current_position =
+                                    upscale_tip_center_at_angle(&cu->kite, snap_pos, snap_angle, orig_angle, tip);
                                 cu->current_angle = orig_angle;
                             }
                         } break;
@@ -3823,8 +3815,8 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
                                 cu->current_angle += angle;
                             } else {
                                 float tip_angle = cu->current_angle + angle;
-                                cu->current_position = upscale_tip_center_at_angle(&cu->kite, snap_pos, snap_angle,
-                                                                                    tip_angle, tip);
+                                cu->current_position =
+                                    upscale_tip_center_at_angle(&cu->kite, snap_pos, snap_angle, tip_angle, tip);
                                 cu->current_angle = tip_angle;
                             }
                         } break;
@@ -3892,14 +3884,13 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
                             if (tip_index >= 0) {
                                 const Frame *tip_frame = leaves.elements[tip_index].frame;
                                 end_center = upscale_tip_center_at_angle(
-                                    &cu->kite, start_pos, start_angle,
-                                    upscale_tip_final_angle(tip_frame, start_angle),
+                                    &cu->kite, start_pos, start_angle, upscale_tip_final_angle(tip_frame, start_angle),
                                     tip_frame->action.as_tip_rotation.tip);
                             }
                             ssize_t move_add_index = upscale_find_last_move_add_leaf(&leaves, li, kid);
                             if (move_add_index >= 0) {
-                                end_center = Vector2Add(end_center,
-                                                        leaves.elements[move_add_index].frame->action.as_move_add.position);
+                                end_center = Vector2Add(
+                                    end_center, leaves.elements[move_add_index].frame->action.as_move_add.position);
                             }
                             float t_prev = tkbc_clamp(elapsed_prev / frame_duration, 0, 1);
                             float t_next = tkbc_clamp(elapsed_next / frame_duration, 0, 1);
@@ -3950,8 +3941,7 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
                             }
                             float angle = delta * (new_duration / frame_duration);
                             Action a = {.as_rotation_add.angle = angle};
-                            tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION_ADD, a, new_duration,
-                                                   kid);
+                            tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION_ADD, a, new_duration, kid);
                             cu->current_angle += angle;
                         } else {
                             Action action = {.as_rotation.angle = orig_angle};
@@ -3965,8 +3955,8 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
                         TIP tip = f->action.as_tip_rotation_add.tip;
                         if (upscale_has_overlapping_move(&leaves, li, kid, false)) {
                             Action action = {.as_rotation_add.angle = angle};
-                            tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION_ADD, action,
-                                                   new_duration, kid);
+                            tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION_ADD, action, new_duration,
+                                                   kid);
                             cu->current_angle += angle;
                         } else {
                             Action action = {
@@ -3977,7 +3967,7 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
                                                    new_duration, kid);
                             float tip_angle = cu->current_angle + angle;
                             cu->current_position = upscale_tip_center_at_angle(&cu->kite, cu->slice_start_pos,
-                                                                                cu->slice_start_angle, tip_angle, tip);
+                                                                               cu->slice_start_angle, tip_angle, tip);
                             cu->current_angle = tip_angle;
                         }
                     } break;
@@ -3988,16 +3978,15 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
                         if (single) {
                             if (angle_only) {
                                 Action a = {.as_rotation.angle = orig_angle};
-                                tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION, a, new_duration,
-                                                       kid);
+                                tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION, a, new_duration, kid);
                                 cu->current_angle = orig_angle;
                             } else {
                                 Action a = {
                                     .as_tip_rotation.angle = orig_angle,
                                     .as_tip_rotation.tip = tip,
                                 };
-                                tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_TIP_ROTATION, a,
-                                                       new_duration, kid);
+                                tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_TIP_ROTATION, a, new_duration,
+                                                       kid);
                                 cu->current_position = upscale_tip_center_at_angle(
                                     &cu->kite, cu->slice_start_pos, cu->slice_start_angle, orig_angle, tip);
                                 cu->current_angle = orig_angle;
@@ -4018,8 +4007,8 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
                             float angle = delta * (new_duration / frame_duration);
                             if (angle_only) {
                                 Action a = {.as_rotation_add.angle = angle};
-                                tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION_ADD, a,
-                                                       new_duration, kid);
+                                tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION_ADD, a, new_duration,
+                                                       kid);
                                 cu->current_angle += angle;
                             } else {
                                 Action action = {
@@ -4036,8 +4025,8 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
                         } else {
                             if (angle_only) {
                                 Action action = {.as_rotation.angle = orig_angle};
-                                tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION, action,
-                                                       new_duration, kid);
+                                tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION, action, new_duration,
+                                                       kid);
                                 cu->current_angle = orig_angle;
                             } else {
                                 Action action = {
@@ -4528,9 +4517,7 @@ static void live_load_collection(Env *env, Live_Editor *editor, const Frames *no
                 action.y = frame->action.as_move.position.y;
                 break;
             case ACTION_KITE_ROTATION:
-            case ACTION_KITE_ROTATION_ADD:
-                action.angle = frame->action.as_rotation.angle;
-                break;
+            case ACTION_KITE_ROTATION_ADD: action.angle = frame->action.as_rotation.angle; break;
             case ACTION_KITE_TIP_ROTATION:
             case ACTION_KITE_TIP_ROTATION_ADD:
                 action.angle = frame->action.as_tip_rotation.angle;
@@ -4557,7 +4544,8 @@ static void live_load_collection(Env *env, Live_Editor *editor, const Frames *no
                 // this group's depth, not one level deeper.
                 live_load_collection(env, editor, child, depth, 0, depth, i > 0, next_sequence_group);
             } else {
-                live_load_collection(env, editor, child, child_depth, sequence_group, seq_depth, i > 0, next_sequence_group);
+                live_load_collection(env, editor, child, child_depth, sequence_group, seq_depth, i > 0,
+                                     next_sequence_group);
             }
             continue;
         }
@@ -4582,9 +4570,7 @@ static void live_load_collection(Env *env, Live_Editor *editor, const Frames *no
             action.y = frame->action.as_move.position.y;
             break;
         case ACTION_KITE_ROTATION:
-        case ACTION_KITE_ROTATION_ADD:
-            action.angle = frame->action.as_rotation.angle;
-            break;
+        case ACTION_KITE_ROTATION_ADD: action.angle = frame->action.as_rotation.angle; break;
         case ACTION_KITE_TIP_ROTATION:
         case ACTION_KITE_TIP_ROTATION_ADD:
             action.angle = frame->action.as_tip_rotation.angle;
@@ -4626,8 +4612,8 @@ void tkbc_live_editor_load_actions(Env *env) {
     size_t block_count = script->original_elements ? script->original_count : script->count;
     int next_sequence_group = 1;
     for (size_t bi = 0; bi < block_count; ++bi) {
-        bool single_leaf = blocks[bi].count == 1 && blocks[bi].elements &&
-                           blocks[bi].elements[0].kind == FRAME_NODE_FRAME;
+        bool single_leaf =
+            blocks[bi].count == 1 && blocks[bi].elements && blocks[bi].elements[0].kind == FRAME_NODE_FRAME;
         live_load_collection(env, editor, &blocks[bi], single_leaf ? 0 : 1, 0, 0, false, &next_sequence_group);
     }
     // No row is active right after loading, so the first action supplies the
@@ -4644,13 +4630,9 @@ static Frame *live_create_frame(Env *env, const Live_Action *source) {
     Action action = {0};
     switch (source->kind) {
     case ACTION_KITE_MOVE:
-    case ACTION_KITE_MOVE_ADD:
-        action.as_move.position = (Vector2){source->x, source->y};
-        break;
+    case ACTION_KITE_MOVE_ADD: action.as_move.position = (Vector2){source->x, source->y}; break;
     case ACTION_KITE_ROTATION:
-    case ACTION_KITE_ROTATION_ADD:
-        action.as_rotation.angle = source->angle;
-        break;
+    case ACTION_KITE_ROTATION_ADD: action.as_rotation.angle = source->angle; break;
     case ACTION_KITE_TIP_ROTATION:
     case ACTION_KITE_TIP_ROTATION_ADD:
         action.as_tip_rotation.angle = source->angle;
@@ -4730,7 +4712,6 @@ void tkbc_live_editor_normalize_set_flags(Live_Editor *editor) {
     }
     editor->actions.elements[0].same_set_as_previous = false;
 }
-
 
 /**
  * @brief Reloads a script that was executing before a live-editor rebuild and
@@ -4999,8 +4980,8 @@ void tkbc_live_editor_apply_actions(Env *env) {
 
     if (was_executing_edited_script) {
         live_restore_executing_script(env, loaded_script_id, had_frames, frames_index, script_finished, script_loading,
-                                      server_script_id, server_frames_count, server_frames_index,
-                                      server_script_elapsed, server_script_duration, server_script_times_valid);
+                                      server_script_id, server_frames_count, server_frames_index, server_script_elapsed,
+                                      server_script_duration, server_script_times_valid);
     }
 }
 
@@ -5472,8 +5453,7 @@ void tkbc_scrub_to_index(Env *env, size_t target_index) {
 void tkbc_toggle_script_execution(Env *env) {
     // Allow toggle even when frames pointer isn't set locally (network UI state),
     // but ignore when there is no script context at all.
-    if (!env->frames && !env->script && tkbc_uuid_is_nil(env->server_script_id) &&
-        env->script_executions.count == 0) {
+    if (!env->frames && !env->script && tkbc_uuid_is_nil(env->server_script_id) && env->script_executions.count == 0) {
         return;
     }
     env->script_finished = !env->script_finished;

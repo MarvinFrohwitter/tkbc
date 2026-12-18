@@ -133,6 +133,7 @@ void tkbc_camera_sync_viewport(Camera2D *camera, size_t width, size_t height);
 void tkbc_draw_kite(Kite_State *state, const Camera2D *camera);
 void tkbc_draw_kite_array(Kite_States kite_states, const Camera2D *camera);
 void tkbc_draw_ghost_kites(Env *env);
+void tkbc_set_kite_texture_id(Kite *kite, UUID texture_id);
 void tkbc_update_kites_for_resize_window(Env *env);
 
 Color tkbc_get_random_color(void);

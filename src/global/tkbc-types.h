@@ -262,18 +262,6 @@ typedef struct {
     float turn_speed;  // Kite turn speed set from 0 to 100.
 } Kite;                // The kite internal geometric design.
 
-/**
- * @brief Assigns a texture to a kite and keeps the kite's is_dual_line flag in
- * sync with the referenced asset.
- *
- * Every write to Kite.texture_id has to go through this function so that
- * Kite.is_dual_line always describes the texture that is currently assigned.
- *
- * @param kite The kite that receives the texture.
- * @param texture_id The uuid of the kite design asset to assign.
- */
-void tkbc_set_kite_texture_id(Kite *kite, UUID texture_id);
-
 typedef struct {
     Kite *kite;      // The kite that holds its geometric and positioning stats.
     size_t kite_id;  // The unique universal identifier for the kite.
@@ -495,26 +483,6 @@ struct Frame_Element {
     } as;
     Index index;  // The element index inside the parent collection.
 };
-
-static inline Frame *tkbc_element_frame(Frame_Element *element) {
-    return (element && element->kind == FRAME_NODE_FRAME) ? &element->as.frame : NULL;
-}
-
-static inline const Frame *tkbc_element_frame_const(const Frame_Element *element) {
-    return (element && element->kind == FRAME_NODE_FRAME) ? &element->as.frame : NULL;
-}
-
-static inline Frames *tkbc_element_frames(Frame_Element *element) {
-    return (element && element->kind == FRAME_NODE_FRAMES) ? element->as.frames : NULL;
-}
-
-static inline const Frames *tkbc_element_frames_const(const Frame_Element *element) {
-    return (element && element->kind == FRAME_NODE_FRAMES) ? element->as.frames : NULL;
-}
-
-static inline bool tkbc_element_is_frame(const Frame_Element *element) {
-    return element && element->kind == FRAME_NODE_FRAME;
-}
 
 typedef struct {
     Frames *elements;           // The dynamic array collection for all combined frames as a
