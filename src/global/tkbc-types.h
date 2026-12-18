@@ -811,14 +811,16 @@ typedef struct {
 /**
  * @brief State of the kite order popup (ALT + right click on a kite). The
  * popup lists every kite of env->kite_array in array order: rows can be
- * dragged to reorder the array and each row's checkbox decides whether its
- * kite is respected by tkbc_kite_array_start_position() (ENTER). The list is
+ * dragged to reorder the array, each row's checkbox decides whether its
+ * kite is respected by tkbc_kite_array_start_position() (ENTER) and each
+ * row's eye toggles its kite's visibility (is_active). The list is
  * scrollable like the other UI lists.
  */
 typedef struct {
     bool active;                // The popup is currently displayed (modal).
     Rectangle base;             // Popup rectangle, recomputed (window-clamped) every frame.
-    size_t anchor_kite_id;      // Kite that was clicked to open the popup; its row is outlined.
+    size_t anchor_kite_id;      // Highlighted kite: the one clicked to open the popup, moved to
+                                // whichever row is clicked inside the popup; its row stays highlighted.
     size_t top;                 // First visible row of the kite list.
     Scrollbar scrollbar;        // Scrollbar of the kite list.
     ssize_t drag_index;         // Row held for reordering, -1 when no drag is in progress.
@@ -943,9 +945,9 @@ typedef struct {
     Kite_Order_Popup kite_order_popup;  // State of the ALT+right-click kite order popup.
     Mic_Popup mic_popup;           // State of the microphone selection popup (audio menu plus button).
     Mic_Rec_Session mic_recorder;  // The single active microphone recording session, if any.
-    bool kite_array_order_pending;      // The kite order popup changed the local kite array order or a
-                                        // start-position checkbox. The client sends the authoritative
-                                        // order to the server (MESSAGE_KITE_ARRAY_ORDER) and clears this;
+    bool kite_array_order_pending;      // The kite order popup changed the local kite array order, a
+                                        // start-position checkbox or a visibility eye. The client sends
+                                        // the authoritative order to the server (MESSAGE_KITE_ARRAY_ORDER) and clears this;
                                         // offline the flag is simply ignored.
 
     bool script_setup;              // The indication if the initial setup run is executed.

@@ -514,20 +514,21 @@ bool tkbc_kite_array_move(Kite_States *kite_array, size_t from_index, size_t to_
  * @brief Applies a complete kite order (as sent over the network or built
  * from the kite order popup) to the given kite array. The kites named in
  * kite_ids end up in exactly that order and receive the matching
- * is_start_position_selected flags. Kites that are not named keep their
- * relative order behind the named ones and keep their current flag, so a
- * slightly outdated list only loses the named order, never a kite. Unknown
- * or duplicated ids in the list are ignored.
+ * is_start_position_selected and is_active (visibility) flags. Kites that
+ * are not named keep their relative order behind the named ones and keep
+ * their current flags, so a slightly outdated list only loses the named
+ * order, never a kite. Unknown or duplicated ids in the list are ignored.
  *
  * @param kite_array The kite array that should be reordered.
  * @param kite_ids The kite ids in the new order.
  * @param is_start_position_selected The start-position flag per kite id.
- * @param count The amount of entries in kite_ids/is_start_position_selected.
+ * @param is_active The visibility flag per kite id.
+ * @param count The amount of entries in kite_ids/is_start_position_selected/is_active.
  */
 void tkbc_kite_array_apply_order(Kite_States *kite_array, const size_t *kite_ids,
-                                 const bool *is_start_position_selected, size_t count) {
+                                 const bool *is_start_position_selected, const bool *is_active, size_t count) {
     if (kite_array == NULL || kite_array->count == 0 || count == 0 || kite_ids == NULL ||
-        is_start_position_selected == NULL) {
+        is_start_position_selected == NULL || is_active == NULL) {
         return;
     }
 
@@ -549,6 +550,7 @@ void tkbc_kite_array_apply_order(Kite_States *kite_array, const size_t *kite_ids
                 placed[k] = true;
                 reordered[out] = kite_array->elements[k];
                 reordered[out].is_start_position_selected = is_start_position_selected[i];
+                reordered[out].is_active = is_active[i];
                 out += 1;
                 break;
             }

@@ -65,8 +65,9 @@ typedef enum {
     MESSAGE_MUSIC_DELETE,       // Client -> server: remove the addressed track. Server -> clients: remove it.
 
     MESSAGE_KITE_ARRAY_ORDER,  // Client -> server: the client's kite array order together with the
-                               // per-kite start-position selection. Server -> all: the authoritative
-                               // order after applying it (also sent to a joining client).
+                               // per-kite start-position selection and visibility (is_active).
+                               // Server -> all: the authoritative order after applying it (also
+                               // sent to a joining client).
 
     MESSAGE_MUSIC_TIMELINE_VISIBLE, // Show (confirm/double click) or hide (NO AUDIO) the addressed
                                     // track's timeline bar on every client.
@@ -547,17 +548,20 @@ typedef enum {
  *
  * MESSAGE_KITE_ARRAY_ORDER: The order of the kites in the internal kite
  * array plus, per kite, whether tkbc_kite_array_start_position() (ENTER)
- * respects it. A client sends its full local order after the user reordered
- * the array or toggled a start-position checkbox in the kite order popup.
+ * respects it and whether the kite is visible (is_active). A client sends
+ * its full local order after the user reordered the array or toggled a
+ * start-position checkbox or the visibility eye in the kite order popup.
  * The server applies the order to its own array and broadcasts its
  * authoritative order to every client, so all sides space their start
- * positions over exactly the same kites in exactly the same order. The
- * server also sends it to a joining client right after MESSAGE_CLIENTKITES
- * so the newcomer learns the current selections.
+ * positions over exactly the same kites in exactly the same order and show
+ * exactly the same kites. The server also sends it to a joining client
+ * right after MESSAGE_CLIENTKITES so the newcomer learns the current
+ * selections and visibilities.
  *
  *****
  * MESSAGE_KITE_ARRAY_ORDER -> uint64 count
- *                          -> [ uint64 kite_id -> bool is_start_position_selected ] ^ * count
+ *                          -> [ uint64 kite_id -> bool is_start_position_selected
+ *                                             -> bool is_active ] ^ * count
  *****
  */
 #endif  // TKBC_INTERFACE_H

@@ -99,7 +99,7 @@ void tkbc_clear_ghost_kites_for_source(Env *env, int64_t source_kite_id);
 void tkbc_clear_ghost_kites_for_target_and_source(Env *env, size_t target_kite_id, int64_t source_kite_id);
 bool tkbc_kite_array_move(Kite_States *kite_array, size_t from_index, size_t to_index);
 void tkbc_kite_array_apply_order(Kite_States *kite_array, const size_t *kite_ids,
-                                 const bool *is_start_position_selected, size_t count);
+                                 const bool *is_start_position_selected, const bool *is_active, size_t count);
 size_t tkbc_get_start_position_kite_count(const Kite_States *kite_states);
 Vector2 tkbc_calculate_start_position(Env *env, Kite_States *kite_states, size_t window_width, size_t window_height);
 void tkbc_kite_array_start_position(Env *env, Kite_States *kite_states, size_t window_width, size_t window_height,

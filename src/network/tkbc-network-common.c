@@ -171,10 +171,9 @@ void tkbc_assign_values_to_kitestate_from_source(Kite_State *state, float x, flo
     // rejected the same way: snapshots generated before a removal can
     // still be in flight when the local client already removed the script
     // (X button), and must not revive its kites.
-    bool stale_script_edit =
-        is_script_kite && !tkbc_uuid_is_nil(state->owner_script_id) &&
-        !tkbc_script_id_is_executing(env, state->owner_script_id) &&
-        (source_kite_id >= 0 || !tkbc_uuid_is_nil(owner_script_id));
+    bool stale_script_edit = is_script_kite && !tkbc_uuid_is_nil(state->owner_script_id) &&
+                             !tkbc_script_id_is_executing(env, state->owner_script_id) &&
+                             (source_kite_id >= 0 || !tkbc_uuid_is_nil(owner_script_id));
     if (stale_script_edit) {
         // Record the script-kite flag even on this rejection path: a freshly
         // registered snapshot kite of a not-yet-executing script lands here,
@@ -355,7 +354,8 @@ check:
 
 /**
  * @brief Writes one MESSAGE_KITE_ARRAY_ORDER message carrying the given kite
- * array order and, per kite, its is_start_position_selected flag.
+ * array order and, per kite, its is_start_position_selected and is_active
+ * (visibility) flags.
  *
  * @param message The message buffer that should receive the message.
  * @param space The allocator used to grow the message buffer.
@@ -368,6 +368,7 @@ void tkbc_message_write_kite_array_order(Message *message, Space *space, const K
         for (size_t i = 0; i < kite_array->count; ++i) {
             tkbc_message_write_u64(message, space, (uint64_t) kite_array->elements[i].kite_id);
             tkbc_message_write_bool(message, space, kite_array->elements[i].is_start_position_selected);
+            tkbc_message_write_bool(message, space, kite_array->elements[i].is_active);
         }
     }
     tkbc_message_write_end(message, offset);
@@ -383,43 +384,40 @@ void tkbc_message_write_kite_array_order(Message *message, Space *space, const K
  * @return True if the order was read and applied, otherwise false.
  */
 bool tkbc_message_read_and_apply_kite_array_order(Message *reader, Kite_States *kite_array) {
-    // A legit order names every kite of the sender once, so it can never be
-    // anywhere near this many entries. The cap keeps a corrupt count from
-    // turning into a giant allocation before the first read fails.
-    const uint64_t max_count = 1024 * 1024;
-
-    uint64_t count = 0;
-    if (!tkbc_message_read_u64(reader, &count) || count > max_count) {
+    bool ok = true;
+    size_t count = 0;
+    if (!tkbc_message_read_u64(reader, &count)) {
         return false;
     }
 
     size_t *kite_ids = NULL;
     bool *is_start_position_selected = NULL;
+    bool *is_active = NULL;
     if (count > 0) {
-        kite_ids = malloc((size_t) count * sizeof(*kite_ids));
-        is_start_position_selected = malloc((size_t) count * sizeof(*is_start_position_selected));
-        if (kite_ids == NULL || is_start_position_selected == NULL) {
-            free(kite_ids);
-            free(is_start_position_selected);
-            return false;
+        kite_ids = malloc(count * sizeof(*kite_ids));
+        is_start_position_selected = malloc(count * sizeof(*is_start_position_selected));
+        is_active = malloc(count * sizeof(*is_active));
+        if (kite_ids == NULL || is_start_position_selected == NULL || is_active == NULL) {
+            check_return(false);
         }
     }
 
-    for (uint64_t i = 0; i < count; ++i) {
-        uint64_t kite_id = 0;
+    for (size_t i = 0; i < count; ++i) {
+        size_t kite_id = 0;
         if (!tkbc_message_read_u64(reader, &kite_id) ||
-            !tkbc_message_read_bool(reader, &is_start_position_selected[i])) {
-            free(kite_ids);
-            free(is_start_position_selected);
-            return false;
+            !tkbc_message_read_bool(reader, &is_start_position_selected[i]) ||
+            !tkbc_message_read_bool(reader, &is_active[i])) {
+            check_return(false);
         }
-        kite_ids[i] = (size_t) kite_id;
+        kite_ids[i] = kite_id;
     }
 
-    tkbc_kite_array_apply_order(kite_array, kite_ids, is_start_position_selected, (size_t) count);
+    tkbc_kite_array_apply_order(kite_array, kite_ids, is_start_position_selected, is_active, count);
+check:
     free(kite_ids);
     free(is_start_position_selected);
-    return true;
+    free(is_active);
+    return ok;
 }
 
 /**

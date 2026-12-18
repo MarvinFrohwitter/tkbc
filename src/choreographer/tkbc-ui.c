@@ -575,6 +575,45 @@ static void tkbc_kite_order_popup_update_drag(Env *env, Rectangle list, float ro
 }
 
 /**
+ * @brief Draws a small eye icon used as the per-kite visibility toggle in the
+ * kite order popup.
+ *
+ * @param center The center of the icon circle.
+ * @param radius The radius of the icon circle.
+ * @param visible Whether the kite is currently visible (open eye vs slashed).
+ * @param color The fill color of the circle.
+ */
+static void tkbc_draw_circle_with_eye(Vector2 center, float radius, bool visible, Color color) {
+    DrawCircleV(center, radius, color);
+
+    const float w = radius * 0.55f;
+    const float h = radius * 0.30f;
+    const int segments = 12;
+    for (int i = 0; i < segments; ++i) {
+        float t0 = (float) i / (float) segments;
+        float t1 = (float) (i + 1) / (float) segments;
+        float x0 = -w + 2.0f * w * t0;
+        float x1 = -w + 2.0f * w * t1;
+        // Parabolic eyelids: y = h * (1 - (x/w)^2)
+        float y0 = h * (1.0f - (x0 * x0) / (w * w));
+        float y1 = h * (1.0f - (x1 * x1) / (w * w));
+        DrawLineEx((Vector2){center.x + x0, center.y - y0}, (Vector2){center.x + x1, center.y - y1}, 1.5f,
+                   TKBC_UI_BLACK);
+        DrawLineEx((Vector2){center.x + x0, center.y + y0}, (Vector2){center.x + x1, center.y + y1}, 1.5f,
+                   TKBC_UI_BLACK);
+    }
+
+    if (visible) {
+        DrawCircleV(center, radius * 0.16f, TKBC_UI_BLACK);
+    } else {
+        // Hidden: draw a pupil and a slash through the eye.
+        DrawCircleLines((int) center.x, (int) center.y, radius * 0.16f, TKBC_UI_BLACK);
+        DrawLineEx((Vector2){center.x - w * 0.75f, center.y + h * 1.15f},
+                   (Vector2){center.x + w * 0.75f, center.y - h * 1.15f}, 1.5f, TKBC_UI_BLACK);
+    }
+}
+
+/**
  * @brief Draws a kite's texture as an icon in the row's swatch area.
  *
  * Only texture kites get an icon: a kite whose body color is BLANK is drawn
@@ -624,10 +663,13 @@ static bool tkbc_kite_order_popup_draw_texture_swatch(Kite *kite, Rectangle box)
  * opens it at the mouse; it lists every kite of the internal kite array in
  * array order. Rows can be dragged (left mouse button) to reorder the
  * array, each row's checkbox toggles whether the kite is respected by
- * tkbc_kite_array_start_position() when ENTER is pressed, and the list
- * scrolls with the mouse wheel and its scrollbar. ESC, the close button or
- * a click outside closes it. Every change is applied to the local array
- * immediately (see env->kite_array_order_pending for the online sync).
+ * tkbc_kite_array_start_position() when ENTER is pressed, the eye toggle
+ * before the swatch shows/hides the kite (is_active), and the list scrolls
+ * with the mouse wheel and its scrollbar. Clicking a row highlights it (and
+ * the kite clicked in the scene to open the popup is highlighted on open).
+ * ESC, the close button or a click outside closes it. Every change is
+ * applied to the local array immediately (see env->kite_array_order_pending
+ * for the online sync).
  *
  * @param env The global state of the application.
  * @return True while the popup is active (modal), otherwise false.
@@ -664,7 +706,7 @@ bool tkbc_ui_kite_order_popup(Env *env) {
     }
 
     const size_t count = env->kite_array.count;
-    const float width = fminf(400.0f, fmaxf((float) env->window_width - 2 * padding, 0.0f));
+    const float width = fminf(430.0f, fmaxf((float) env->window_width - 2 * padding, 0.0f));
     const float max_height =
         fmaxf((float) env->window_height - 2 * padding, header_height + footer_height + row_height);
     size_t max_rows = (size_t) ((max_height - header_height - footer_height) / row_height);
@@ -751,9 +793,13 @@ bool tkbc_ui_kite_order_popup(Env *env) {
         bool row_hovered = CheckCollisionPointRec(mouse, row);
         bool anchored = state->kite_id == popup->anchor_kite_id;
 
-        if (drop_target && !popup->drag_insert_before) {
+        if (drag_source) {
+            DrawRectangleRounded(row, panel_roundness, panel_corner_segments, TKBC_UI_DARKPURPLE_ALPHA);
+        } else if (drop_target && !popup->drag_insert_before) {
             DrawRectangleRounded(row, panel_roundness, panel_corner_segments, TKBC_UI_TEAL_ALPHA);
-        } else if (drag_source || row_hovered) {
+        } else if (anchored) {
+            DrawRectangleRounded(row, panel_roundness, panel_corner_segments, TKBC_UI_TEAL_ALPHA);
+        } else if (row_hovered) {
             DrawRectangleRounded(row, panel_roundness, panel_corner_segments, TKBC_UI_DARKPURPLE_ALPHA);
         } else {
             DrawRectangleRounded(row, panel_roundness, panel_corner_segments, TKBC_UI_GRAY_ALPHA);
@@ -778,18 +824,10 @@ bool tkbc_ui_kite_order_popup(Env *env) {
             state->is_start_position_selected = !state->is_start_position_selected;
             env->kite_array_order_pending = true;
         }
-        if (!popup->drag_active && row_hovered && !check_hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-            popup->drag_index = (ssize_t) i;
-            popup->drag_active = false;
-            popup->drag_target_index = -1;
-            popup->drag_insert_before = false;
-            popup->drag_start = mouse;
-            popup->drag_scroll_time = 0.0f;
-        }
 
         char label[96];
         snprintf(label, sizeof(label), "%zu. Kite %zu%s%s", i + 1, state->kite_id,
-                 state->is_script_kite ? " (script)" : "", state->is_active ? "" : " (inactive)");
+                 state->is_script_kite ? " (script)" : "", state->is_active ? "" : " (hidden)");
 
         // The swatch area at the right end of the row: wide/high enough for a
         // readable texture icon, but kept inside the row with a small inset
@@ -802,10 +840,38 @@ bool tkbc_ui_kite_order_popup(Env *env) {
             row.height - 6.0f,
         };
         Vector2 swatch_center = {swatch_box.x + swatch_box.width / 2, row.y + row.height / 2};
+
+        // Visibility toggle sits between the label and the swatch.
+        float vis_radius = row.height * 0.32f;
+        Vector2 vis_center = {swatch_box.x - padding - vis_radius, row.y + row.height / 2};
+        bool vis_hovered = CheckCollisionPointCircle(mouse, vis_center, vis_radius);
+        tkbc_draw_circle_with_eye(vis_center, vis_radius, state->is_active,
+                                  vis_hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
+        if (vis_hovered && !popup->drag_active && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            state->is_active = !state->is_active;
+            state->is_kite_input_handler_active = false;
+
+            if (state->is_active && !state->is_script_kite) {
+                state->is_kite_input_handler_active = true;
+            }
+            env->kite_array_order_pending = true;
+        }
+
+        if (!popup->drag_active && row_hovered && !check_hovered && !vis_hovered &&
+            IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            popup->anchor_kite_id = state->kite_id;
+            popup->drag_index = (ssize_t) i;
+            popup->drag_active = false;
+            popup->drag_target_index = -1;
+            popup->drag_insert_before = false;
+            popup->drag_start = mouse;
+            popup->drag_scroll_time = 0.0f;
+        }
+
         Rectangle label_box = {
             check_center.x + check_radius + padding,
             row.y,
-            fmaxf(swatch_box.x - padding - (check_center.x + check_radius + padding), 0.0f),
+            fmaxf(vis_center.x - vis_radius - padding - (check_center.x + check_radius + padding), 0.0f),
             row.height,
         };
         int label_font_size = 18;
@@ -827,7 +893,7 @@ bool tkbc_ui_kite_order_popup(Env *env) {
     }
     EndScissorMode();
 
-    const char *hint = "Drag to reorder - checkbox: ENTER start position";
+    const char *hint = "Drag to reorder - checkbox: ENTER - eye: visible";
     Rectangle hint_box = {
         base.x + padding,
         base.y + base.height - footer_height + 2.0f,
@@ -5167,9 +5233,9 @@ void tkbc_set_colorizer_texture_insted_of_texture_id(Kite_States *kite_array, UU
 }
 
 static bool tkbc_ui_script_timeline_visible(Env *env) {
-    return !env->script_setup && (env->script_executions.count > 0 ||
-                                   (env->frames && env->script && env->script->count > 0) ||
-                                   (!tkbc_uuid_is_nil(env->server_script_id) && env->server_script_frames_count > 0));
+    return !env->script_setup &&
+           (env->script_executions.count > 0 || (env->frames && env->script && env->script->count > 0) ||
+            (!tkbc_uuid_is_nil(env->server_script_id) && env->server_script_frames_count > 0));
 }
 
 /**
@@ -5807,7 +5873,7 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
     }
     if (script_visible) {
         Rectangle script_bracket = tkbc_ui_transport_bracket_rect_columns(first_script_center, last_script_center,
-                                                                           script_radius, TKBC_UI_BRACKET_INNER_COLUMN);
+                                                                          script_radius, TKBC_UI_BRACKET_INNER_COLUMN);
         any_hover = any_hover || tkbc_ui_transport_bracket_hit(script_bracket, mouse_pos);
     }
 
@@ -5950,12 +6016,11 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
 
     // Whether this execution is a real list entry (vs. the caller's legacy
     // mirror) decides where pending toggles/drags go.
-    bool in_list = env->script_executions.count > 0 &&
-                   execution >= &env->script_executions.elements[0] &&
+    bool in_list = env->script_executions.count > 0 && execution >= &env->script_executions.elements[0] &&
                    execution < &env->script_executions.elements[env->script_executions.count];
     Script_Execution *focused_execution = tkbc_focused_script_execution(env);
-    bool is_focused = in_list && focused_execution &&
-                      tkbc_uuid_equals(focused_execution->script_id, execution->script_id);
+    bool is_focused =
+        in_list && focused_execution && tkbc_uuid_equals(focused_execution->script_id, execution->script_id);
 
     size_t music_slots = tkbc_ui_visible_music_count(env);
     bool music_visible = music_slots > 0;
@@ -6023,9 +6088,8 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
     // script timeline; while effective (and no outer link merges the
     // scripts with the music) one merged script button replaces the
     // per-execution buttons.
-    Rectangle script_bracket =
-        tkbc_ui_transport_bracket_rect_columns(first_script_center, last_script_center, first_radius,
-                                               TKBC_UI_BRACKET_INNER_COLUMN);
+    Rectangle script_bracket = tkbc_ui_transport_bracket_rect_columns(first_script_center, last_script_center,
+                                                                      first_radius, TKBC_UI_BRACKET_INNER_COLUMN);
     bool script_bracket_hovered = tkbc_ui_transport_bracket_hit(script_bracket, mouse_pos);
     bool script_bracket_linked = tkbc_ui_transport_script_effective(env);
 
@@ -6227,8 +6291,8 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
         }
     } else if (script_merged) {
         if (first_timeline) {
-            tkbc_ui_draw_transport_button(merged_script_center, first_radius,
-                                          tkbc_any_script_execution_playing(env), merged_script_hovered);
+            tkbc_ui_draw_transport_button(merged_script_center, first_radius, tkbc_any_script_execution_playing(env),
+                                          merged_script_hovered);
         }
     } else {
         tkbc_ui_draw_transport_button(script_center, script_radius, script_playing, script_button_hovered);
@@ -6257,7 +6321,8 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
 
             float seek_x = execution->bar_base.x + seek_progress * execution->bar_base.width;
             DrawLineEx((Vector2){seek_x, execution->bar_base.y},
-                       (Vector2){seek_x, execution->bar_base.y + execution->bar_base.height}, 1.0f, TKBC_UI_WHITE_ALPHA);
+                       (Vector2){seek_x, execution->bar_base.y + execution->bar_base.height}, 1.0f,
+                       TKBC_UI_WHITE_ALPHA);
 
             seek_tooltip_size = MeasureTextEx(env->font, seek_time_text, (float) time_font_size, time_spacing);
             snprintf(seek_tooltip_text, sizeof(seek_tooltip_text), "%s", seek_time_text);

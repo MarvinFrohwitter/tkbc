@@ -759,20 +759,29 @@ Test kite_array_apply_order_reorders_and_sets_flags(void) {
     kite_array_setup(&kite_array, is_script_kites, 4);
     kite_array.elements[1].is_start_position_selected = false;  // kite 2
     kite_array.elements[3].is_start_position_selected = false;  // kite 4
+    kite_array.elements[0].is_active = true;  // kite 1
+    kite_array.elements[1].is_active = true;  // kite 2
+    kite_array.elements[2].is_active = true;  // kite 3
+    kite_array.elements[3].is_active = true;  // kite 4
 
     // Only kites 3 and 1 are named (99 is unknown, the second 3 a duplicate):
     // they come first in the given order with the given flags, the unnamed
     // kites 2 and 4 follow in their old relative order with their old flags.
     size_t kite_ids[] = {3, 99, 1, 3};
     bool selected[] = {false, true, true, true};
-    tkbc_kite_array_apply_order(&kite_array, kite_ids, selected, 4);
+    bool active[] = {false, true, true, false};
+    tkbc_kite_array_apply_order(&kite_array, kite_ids, selected, active, 4);
 
     size_t expected_ids[] = {3, 1, 2, 4};
     cassert_bool_eq(kite_array_holds_ids(kite_array, expected_ids, 4), true);
     cassert_bool_eq(kite_array.elements[0].is_start_position_selected, false);  // kite 3
+    cassert_bool_eq(kite_array.elements[0].is_active, false);                   // kite 3
     cassert_bool_eq(kite_array.elements[1].is_start_position_selected, true);   // kite 1
+    cassert_bool_eq(kite_array.elements[1].is_active, true);                    // kite 1
     cassert_bool_eq(kite_array.elements[2].is_start_position_selected, false);  // kite 2, untouched
+    cassert_bool_eq(kite_array.elements[2].is_active, true);                    // kite 2, untouched
     cassert_bool_eq(kite_array.elements[3].is_start_position_selected, false);  // kite 4, untouched
+    cassert_bool_eq(kite_array.elements[3].is_active, true);                    // kite 4, untouched
 
     tkbc_destroy_kite_array(&kite_array);
     return test;
@@ -788,9 +797,10 @@ Test kite_array_apply_order_handles_empty_input(void) {
 
     size_t kite_ids[] = {3, 2, 1};
     bool selected[] = {true, true, true};
-    tkbc_kite_array_apply_order(&kite_array, kite_ids, selected, 0);
-    tkbc_kite_array_apply_order(&kite_array, NULL, NULL, 3);
-    tkbc_kite_array_apply_order(NULL, kite_ids, selected, 3);
+    bool active[] = {false, false, false};
+    tkbc_kite_array_apply_order(&kite_array, kite_ids, selected, active, 0);
+    tkbc_kite_array_apply_order(&kite_array, NULL, NULL, NULL, 3);
+    tkbc_kite_array_apply_order(NULL, kite_ids, selected, active, 3);
 
     size_t expected_ids[] = {1, 2, 3};
     cassert_bool_eq(kite_array_holds_ids(kite_array, expected_ids, 3), true);
@@ -855,7 +865,8 @@ Test kite_array_order_message_roundtrip(void) {
     kite_array_setup(&source, is_script_kites, 3);
     size_t source_order[] = {3, 1, 2};
     bool source_selected[] = {true, false, true};
-    tkbc_kite_array_apply_order(&source, source_order, source_selected, 3);
+    bool source_active[] = {false, true, false};
+    tkbc_kite_array_apply_order(&source, source_order, source_selected, source_active, 3);
 
     Kite_States target = {0};
     kite_array_setup(&target, is_script_kites, 3);
@@ -875,8 +886,11 @@ Test kite_array_order_message_roundtrip(void) {
 
     cassert_bool_eq(kite_array_holds_ids(target, source_order, 3), true);
     cassert_bool_eq(target.elements[0].is_start_position_selected, true);
+    cassert_bool_eq(target.elements[0].is_active, false);
     cassert_bool_eq(target.elements[1].is_start_position_selected, false);
+    cassert_bool_eq(target.elements[1].is_active, true);
     cassert_bool_eq(target.elements[2].is_start_position_selected, true);
+    cassert_bool_eq(target.elements[2].is_active, false);
 
     space_free_space(&space);
     tkbc_destroy_kite_array(&source);
