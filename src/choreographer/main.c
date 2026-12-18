@@ -118,9 +118,7 @@ int main(void) {
 #endif  // RELEASE
         }
 
-        if (!tkbc_script_finished(env)) {
-            tkbc_script_update_frames(env);
-        }
+        tkbc_update_all_script_executions(env);
 
         tkbc_update_kites_for_resize_window(env);
         tkbc_camera_sync_viewport(&env->camera, tkbc_get_screen_width(), tkbc_get_screen_height());

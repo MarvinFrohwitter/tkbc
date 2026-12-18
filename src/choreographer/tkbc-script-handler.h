@@ -54,6 +54,28 @@ void tkbc_change_visibility_to_non_script_kites(Env *env);
 void tkbc_change_visibility_to_script_kites(Env *env, Space *tspace, Script *script);
 
 bool tkbc_load_script_id(Env *env, UUID script_id, bool fresh);
+void tkbc_change_visibility_to_script_executions(Env *env, Space *tspace, UUID changed_script_id);
+
+Script_Execution *tkbc_find_script_execution(Env *env, UUID script_id);
+Script_Execution *tkbc_focused_script_execution(Env *env);
+bool tkbc_script_id_is_executing(Env *env, UUID script_id);
+bool tkbc_has_active_script_execution(Env *env);
+bool tkbc_any_script_execution_playing(Env *env);
+UUID tkbc_find_script_owner_for_kite(Env *env, size_t kite_id);
+bool tkbc_add_script_execution(Env *env, UUID script_id, bool fresh);
+bool tkbc_remove_script_execution(Env *env, UUID script_id);
+void tkbc_clear_script_executions(Env *env);
+void tkbc_focus_script_execution(Env *env, UUID script_id);
+void tkbc_sync_legacy_view_to_focused_execution(Env *env);
+void tkbc_capture_legacy_view_to_execution(Env *env);
+bool tkbc_toggle_script_execution_by_id(Env *env, UUID script_id);
+void tkbc_toggle_all_script_executions(Env *env);
+bool tkbc_tick_script_execution(Env *env, Script_Execution *execution);
+void tkbc_update_all_script_executions(Env *env);
+void tkbc_queue_script_execution_add(Env *env, UUID script_id);
+void tkbc_queue_script_execution_remove(Env *env, UUID script_id);
+void tkbc_queue_script_execution_clear(Env *env);
+void tkbc_clear_pending_script_executions(Env *env);
 void tkbc_unload_script(Env *env);
 int tkbc_unload_script_from_memory(Env *env, UUID script_id);
 bool tkbc_delete_script(Env *env, UUID script_id);

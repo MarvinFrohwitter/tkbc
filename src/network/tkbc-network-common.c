@@ -48,19 +48,24 @@ void tkbc_reset_space_and_null_message(Space *space, Message *message) {
 void tkbc_assign_values_to_kitestate(Kite_State *state, float x, float y, float angle, Color color, UUID texture_id,
                                      bool is_reversed, bool is_active, bool is_script_kite) {
     tkbc_assign_values_to_kitestate_from_source(state, x, y, angle, color, texture_id, is_reversed, is_active,
-                                                is_script_kite, -1, 0);
+                                                is_script_kite, -1, 0, tkbc_uuid_nil());
 }
 
 /**
- * @brief Returns the id of the script whose view is currently active.
+ * @brief Returns a representative executing script id (the focused one).
  *
- * On the server env->script is authoritative; on the client the script id
- * received with SCRIPT_META_DATA is. Either way a nil id means no script is
- * active.
+ * Several scripts can execute at once; the full membership test is
+ * tkbc_script_id_is_executing(). This helper only tags ownerless snapshot
+ * kites and reports whether any script view is active, so the focused
+ * execution (falling back to the legacy single views) is enough.
  */
 static UUID tkbc_active_script_id(void) {
     if (!env) {
         return tkbc_uuid_nil();
+    }
+    Script_Execution *focused = tkbc_focused_script_execution(env);
+    if (focused) {
+        return focused->script_id;
     }
     if (!tkbc_uuid_is_nil(env->server_script_id)) {
         return env->server_script_id;
@@ -91,10 +96,17 @@ static UUID tkbc_active_script_id(void) {
  * at the time the update was produced. A value of 2 or more turns a direct
  * remote edit into a ghost, because the original kite then belongs to another
  * local controller.
+ * @param owner_script_id The owner script uuid carried by the wire kite
+ *                        value, or the nil uuid when the sender supplied
+ *                        none. A non-nil value is authoritative for the
+ *                        stale-edit check: kite ids are per-side, so with
+ *                        several scripts executing the owner often cannot
+ *                        be derived from the local scripts/focused script.
  */
 void tkbc_assign_values_to_kitestate_from_source(Kite_State *state, float x, float y, float angle, Color color,
                                                  UUID texture_id, bool is_reversed, bool is_active, bool is_script_kite,
-                                                 ssize_t source_kite_id, size_t controller_count) {
+                                                 ssize_t source_kite_id, size_t controller_count,
+                                                 UUID owner_script_id) {
     // There should not be a single missing texture in here.
     // The nil uuid is reserved for the state where the pixel data is still
     // transferred inline, so it must never end up stored on a kite.
@@ -135,21 +147,42 @@ void tkbc_assign_values_to_kitestate_from_source(Kite_State *state, float x, flo
     UUID active_script_id = tkbc_active_script_id();
     bool script_active = !tkbc_uuid_is_nil(active_script_id);
 
-    // Kites created from a snapshot have no explicit owner yet. Tag them with
-    // the script that is currently active so later direct edits can be checked
-    // against it.
-    if (is_script_kite && tkbc_uuid_is_nil(state->owner_script_id)) {
-        state->owner_script_id = active_script_id;
+    // Kites created from a snapshot have no explicit owner yet. The wire
+    // owner (when sent) is authoritative: kite ids are per-side, so local
+    // membership usually cannot identify the owner of a snapshot kite, and
+    // falling back to the focused script tags it wrongly whenever several
+    // scripts execute at once. Only without a wire owner fall back to local
+    // membership, then to the focused executing script.
+    if (is_script_kite) {
+        if (!tkbc_uuid_is_nil(owner_script_id)) {
+            state->owner_script_id = owner_script_id;
+        } else if (tkbc_uuid_is_nil(state->owner_script_id)) {
+            UUID owner = tkbc_find_script_owner_for_kite(env, state->kite_id);
+            state->owner_script_id = tkbc_uuid_is_nil(owner) ? active_script_id : owner;
+        }
     }
 
-    // A ghost keeps remote SINGLE_KITE_UPDATE messages in flight. When the view
-    // switches to another script those messages can still arrive and would
-    // otherwise reactivate a kite of the previous script. Reject them using
-    // the ownership recorded when the kite was generated.
+    // A ghost keeps remote SINGLE_KITE_UPDATE messages in flight. When the
+    // owning script stops executing those messages can still arrive and
+    // would otherwise reactivate a kite of the removed script. Reject them
+    // using the ownership recorded when the kite was generated: the edit is
+    // stale exactly when its owner is not in the execution list anymore.
+    // Snapshot (CLIENTKITES) assigns carry a wire owner too and are
+    // rejected the same way: snapshots generated before a removal can
+    // still be in flight when the local client already removed the script
+    // (X button), and must not revive its kites.
     bool stale_script_edit =
-        is_script_kite && source_kite_id >= 0 && !tkbc_uuid_is_nil(state->owner_script_id) &&
-        (tkbc_uuid_is_nil(active_script_id) || !tkbc_uuid_equals(state->owner_script_id, active_script_id));
+        is_script_kite && !tkbc_uuid_is_nil(state->owner_script_id) &&
+        !tkbc_script_id_is_executing(env, state->owner_script_id) &&
+        (source_kite_id >= 0 || !tkbc_uuid_is_nil(owner_script_id));
     if (stale_script_edit) {
+        // Record the script-kite flag even on this rejection path: a freshly
+        // registered snapshot kite of a not-yet-executing script lands here,
+        // and leaving the flag false would make the free-fly visibility
+        // (tkbc_change_visibility_to_non_script_kites) treat it as a client
+        // kite and show it after NO SCRIPT / last-timeline removal. The stale
+        // check above already required the wire flag to be true.
+        state->is_script_kite = true;
         state->is_active = false;
         state->is_kite_input_handler_active = false;
         tkbc_clear_ghost_kites_for_target(env, state->kite_id);
@@ -232,6 +265,7 @@ int tkbc_parse_single_kite_value(Message *reader, ssize_t kite_id, size_t *parse
 
     UUID texture_id;
     UUID inline_texture_id;
+    UUID parsed_owner_script_id = tkbc_uuid_nil();
     int texture_width, texture_height, texture_format, texture_data_size = 0;
     Space *data_space = space_get_tspace();
     unsigned char *texture_data = NULL;
@@ -240,7 +274,8 @@ int tkbc_parse_single_kite_value(Message *reader, ssize_t kite_id, size_t *parse
 
     if (!tkbc_parse_message_kite_value(reader, parsed_id, &x, &y, &angle, &color, &texture_id, &texture_width,
                                        &texture_height, &texture_format, data_space, &texture_data, &texture_data_size,
-                                       &inline_texture_id, &is_reversed, &is_active, &is_script_kite, &is_dual_line)) {
+                                       &inline_texture_id, &is_reversed, &is_active, &is_script_kite, &is_dual_line,
+                                       &parsed_owner_script_id)) {
 
         check_return(0);
     }
@@ -285,7 +320,7 @@ int tkbc_parse_single_kite_value(Message *reader, ssize_t kite_id, size_t *parse
     if (state) {
         tkbc_assign_values_to_kitestate_from_source(state, x, y, angle, color, texture_id, is_reversed, is_active,
                                                     is_script_kite, (ssize_t) parsed_source_kite_id,
-                                                    (size_t) parsed_controller_count);
+                                                    (size_t) parsed_controller_count, parsed_owner_script_id);
     } else {
         // In the client the missing kite should be handled because the server expects the client to have it so the
         // client lost it or hasn't registered one jet.
@@ -307,6 +342,9 @@ int tkbc_parse_single_kite_value(Message *reader, ssize_t kite_id, size_t *parse
             is_active = false;
         }
         tkbc_assign_values_to_kitestate(&state, x, y, angle, color, texture_id, is_reversed, is_active, is_script_kite);
+        if (!tkbc_uuid_is_nil(parsed_owner_script_id)) {
+            state.owner_script_id = parsed_owner_script_id;
+        }
         tkbc_dap(&env->kite_array, state);
     }
 
@@ -676,6 +714,8 @@ bool tkbc_parse_image(Message *reader, Space *data_space, unsigned char **data, 
  * @param is_reversed If the kite should fly reverse by default.
  * @param is_active If the kite should be displayed on the screen.
  * @param is_script_kite If the kite is part of a script.
+ * @param owner_script_id Receives the owner script uuid carried by the wire
+ *                        value (nil for free-fly kites).
  * @return True if all values have been parsed correctly and are assigned,
  * otherwise false.
  */
@@ -683,7 +723,7 @@ bool tkbc_parse_message_kite_value(Message *reader, size_t *kite_id, float *x, f
                                    UUID *texture_id, int *texture_width, int *texture_height, int *texture_format,
                                    Space *data_space, unsigned char **texture_data, int *texture_data_size,
                                    UUID *inline_texture_id, bool *is_reversed, bool *is_active, bool *is_script_kite,
-                                   bool *is_dual_line) {
+                                   bool *is_dual_line, UUID *owner_script_id) {
     uint64_t kid;
     if (!tkbc_message_read_u64(reader, &kid)) {
         return false;
@@ -728,7 +768,17 @@ bool tkbc_parse_message_kite_value(Message *reader, size_t *kite_id, float *x, f
     if (!tkbc_message_read_bool(reader, is_active)) {
         return false;
     }
-    return tkbc_message_read_bool(reader, is_script_kite);
+    if (!tkbc_message_read_bool(reader, is_script_kite)) {
+        return false;
+    }
+    UUID parsed_owner_script_id;
+    if (!tkbc_message_read_uuid(reader, &parsed_owner_script_id)) {
+        return false;
+    }
+    if (owner_script_id) {
+        *owner_script_id = parsed_owner_script_id;
+    }
+    return true;
 }
 
 /**
@@ -736,5 +786,25 @@ bool tkbc_parse_message_kite_value(Message *reader, size_t *kite_id, float *x, f
  */
 void tkbc_message_append_script_toggle(Message *message_buffer, Space *space) {
     size_t offset = tkbc_message_write_begin(message_buffer, space, MESSAGE_SCRIPT_TOGGLE);
+    tkbc_message_write_end(message_buffer, offset);
+}
+
+/**
+ * @brief Appends a MESSAGE_SCRIPT_TOGGLE for one specific execution.
+ */
+void tkbc_message_append_script_toggle_for(Message *message_buffer, Space *space, UUID script_id) {
+    size_t offset = tkbc_message_write_begin(message_buffer, space, MESSAGE_SCRIPT_TOGGLE);
+    tkbc_message_write_uuid(message_buffer, space, script_id);
+    tkbc_message_write_end(message_buffer, offset);
+}
+
+/**
+ * @brief Appends a MESSAGE_SCRIPT_NEXT execution-list change (add, remove
+ * or clear) for the server.
+ */
+void tkbc_message_append_script_next(Message *message_buffer, Space *space, uint8_t action, UUID script_id) {
+    size_t offset = tkbc_message_write_begin(message_buffer, space, MESSAGE_SCRIPT_NEXT);
+    tkbc_message_write_u8(message_buffer, space, action);
+    tkbc_message_write_uuid(message_buffer, space, script_id);
     tkbc_message_write_end(message_buffer, offset);
 }

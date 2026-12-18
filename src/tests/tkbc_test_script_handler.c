@@ -4,6 +4,7 @@
 #include "../choreographer/tkbc-script-converter.h"
 #include "../choreographer/tkbc-script-handler.h"
 #include "../choreographer/tkbc.h"
+#include "../network/messages/tkbc-messages.h"
 #include "../network/tkbc-network-common.h"
 #include "../global/tkbc-types.h"
 #include "../global/tkbc-utils.h"
@@ -2108,6 +2109,449 @@ Test render_sequential_chain_advances_segments(void) {
     return test;
 }
 
+static UUID executions_test_add_script(Env *env, Id kite_id, Vector2 target, unsigned seq) {
+    Script *scratch = &env->scratch_buf_script;
+    scratch->id = tkbc_uuid_from_number(seq);
+    space_dap(&scratch->space, &scratch->owned_kite_ids, kite_id);
+
+    Frames block = {0};
+    Frame move = {0};
+    move.kind = ACTION_KITE_MOVE;
+    move.action.as_move.position = target;
+    move.duration = 1.0f;
+    move.original_duration = 1.0f;
+    move.index = 0;
+    space_dap(&scratch->space, &move.kite_id_array, kite_id);
+    space_dap(&scratch->space, &block, tkbc_frame_element_from_frame(move));
+    space_dap(&scratch->space, &block.kite_frame_positions,
+              ((Kite_Position){.kite_id = kite_id, .position = {.x = 0.0f, .y = 0.0f}, .angle = 0}));
+    block.frames_index = 0;
+    space_dap(&scratch->space, scratch, block);
+
+    tkbc_add_script(env, *scratch, false);
+    return tkbc_uuid_from_number(seq);
+}
+
+static Env *executions_test_setup_env(UUID *script_a, UUID *script_b) {
+    Env *env = tkbc_init_env();
+    for (Id id = 0; id < 2; ++id) {
+        Kite_State kite = tkbc_init_kite();
+        kite.kite_id = id;
+        kite.is_active = true;
+        kite.is_script_kite = true;
+        Vector2 start = {0};
+        tkbc_center_rotation(kite.kite, &start, 0);
+        kite.kite->old_center = kite.kite->center;
+        kite.kite->old_angle = kite.kite->angle;
+        tkbc_dap(&env->kite_array, kite);
+    }
+    *script_a = executions_test_add_script(env, 0, (Vector2){.x = 60.0f, .y = 0.0f}, 101);
+    *script_b = executions_test_add_script(env, 1, (Vector2){.x = 0.0f, .y = 120.0f}, 102);
+    return env;
+}
+
+Test multiple_script_executions_run_concurrently(void) {
+    Test test = cassert_init_test("script executions(run concurrently, toggle/scrub/remove independently)");
+    UUID id_a, id_b;
+    Env *env = executions_test_setup_env(&id_a, &id_b);
+
+    // Adding a second script while the first executes appends it to the
+    // execution list instead of replacing the first.
+    cassert_bool_eq(tkbc_add_script_execution(env, id_a, true), true);
+    cassert_size_t_eq(env->script_executions.count, (size_t) 1);
+    cassert_bool_eq(tkbc_add_script_execution(env, id_b, true), true);
+    cassert_size_t_eq(env->script_executions.count, (size_t) 2);
+
+    Script_Execution *exec_a = tkbc_find_script_execution(env, id_a);
+    Script_Execution *exec_b = tkbc_find_script_execution(env, id_b);
+    cassert_ptr_neq(exec_a, NULL);
+    cassert_ptr_neq(exec_b, NULL);
+    cassert_bool_eq(exec_a->finished, false);
+    cassert_bool_eq(exec_b->finished, false);
+
+    // Both kite groups stay visible (union visibility), the newest
+    // execution is focused.
+    cassert_bool_eq(tkbc_get_kite_state_by_id(env, 0)->is_active, true);
+    cassert_bool_eq(tkbc_get_kite_state_by_id(env, 1)->is_active, true);
+    cassert_ptr_eq(tkbc_focused_script_execution(env), exec_b);
+
+    // Both advance together, each on its own kite.
+    for (int i = 0; i < 30; ++i) {
+        tkbc_make_frame_time(TARGET_DT);
+        tkbc_update_all_script_executions(env);
+    }
+    cassert_bool_eq(tkbc_get_kite_by_id(env, 0)->center.x > 20.0f && tkbc_get_kite_by_id(env, 0)->center.x < 40.0f,
+                    true);
+    cassert_bool_eq(tkbc_get_kite_by_id(env, 1)->center.y > 40.0f && tkbc_get_kite_by_id(env, 1)->center.y < 80.0f,
+                    true);
+    cassert_bool_eq(exec_a->frames_index > 20 && exec_a->frames_index < 40, true);
+    cassert_bool_eq(exec_b->frames_index > 20 && exec_b->frames_index < 40, true);
+    cassert_bool_eq(env->script_finished, false);
+
+    // Toggling one execution leaves the other playing.
+    cassert_bool_eq(tkbc_toggle_script_execution_by_id(env, id_b), true);
+    cassert_bool_eq(exec_b->finished, true);
+    cassert_bool_eq(exec_a->finished, false);
+    size_t b_index = exec_b->frames_index;
+    float b_y = tkbc_get_kite_by_id(env, 1)->center.y;
+    for (int i = 0; i < 10; ++i) {
+        tkbc_make_frame_time(TARGET_DT);
+        tkbc_update_all_script_executions(env);
+    }
+    cassert_size_t_eq(exec_b->frames_index, b_index);
+    cassert_float_eq(tkbc_get_kite_by_id(env, 1)->center.y, b_y);
+    cassert_bool_eq(exec_a->frames_index > b_index, true);
+
+    // Toggle-all pauses everything when any execution plays, then resumes
+    // everything.
+    tkbc_toggle_all_script_executions(env);
+    cassert_bool_eq(exec_a->finished, true);
+    cassert_bool_eq(exec_b->finished, true);
+    tkbc_toggle_all_script_executions(env);
+    cassert_bool_eq(exec_a->finished, false);
+    cassert_bool_eq(exec_b->finished, false);
+
+    // Scrubbing one execution pauses and rewinds only that one.
+    size_t b_index_before_scrub = exec_b->frames_index;
+    tkbc_focus_script_execution(env, id_a);
+    tkbc_scrub_to_index(env, 0);
+    cassert_size_t_eq(exec_a->frames_index, (size_t) 0);
+    cassert_bool_eq(exec_a->finished, true);
+    cassert_float_eq(tkbc_get_kite_by_id(env, 0)->center.x, 0.0f);
+    cassert_bool_eq(exec_b->finished, false);
+    cassert_size_t_eq(exec_b->frames_index, b_index_before_scrub);
+
+    // Removing one execution keeps the other visible/loaded; removing the
+    // last one unloads the script view completely.
+    cassert_bool_eq(tkbc_remove_script_execution(env, id_b), true);
+    cassert_size_t_eq(env->script_executions.count, (size_t) 1);
+    cassert_bool_eq(tkbc_get_kite_state_by_id(env, 1)->is_active, false);
+    cassert_bool_eq(tkbc_get_kite_state_by_id(env, 0)->is_active, true);
+    cassert_bool_eq(tkbc_uuid_equals(env->script->id, id_a), true);
+
+    cassert_bool_eq(tkbc_remove_script_execution(env, id_a), true);
+    cassert_size_t_eq(env->script_executions.count, (size_t) 0);
+    cassert_ptr_eq(env->script, NULL);
+    cassert_bool_eq(tkbc_get_kite_state_by_id(env, 0)->is_active, false);
+
+    tkbc_destroy_env(env);
+    return test;
+}
+
+Test delete_executing_script_keeps_other_execution(void) {
+    Test test = cassert_init_test("tkbc_delete_script(executing script stops, other execution keeps running)");
+    UUID id_a, id_b;
+    Env *env = executions_test_setup_env(&id_a, &id_b);
+
+    cassert_bool_eq(tkbc_add_script_execution(env, id_a, true), true);
+    cassert_bool_eq(tkbc_add_script_execution(env, id_b, true), true);
+    cassert_size_t_eq(env->script_executions.count, (size_t) 2);
+
+    // The focused (newest) script gets deleted: its execution stops, the
+    // other one keeps running and becomes the focused view.
+    cassert_bool_eq(tkbc_delete_script(env, id_b), true);
+    cassert_size_t_eq(env->scripts.count, (size_t) 1);
+    cassert_size_t_eq(env->script_executions.count, (size_t) 1);
+    cassert_ptr_neq(tkbc_find_script_execution(env, id_a), NULL);
+    cassert_ptr_eq(tkbc_find_script_execution(env, id_b), NULL);
+    cassert_ptr_neq(env->script, NULL);
+    cassert_bool_eq(tkbc_uuid_equals(env->script->id, id_a), true);
+    cassert_bool_eq(env->new_script_selected, true);
+    cassert_size_t_eq(env->pending_script_deletes.count, (size_t) 1);
+    cassert_bool_eq(tkbc_uuid_equals(env->pending_script_deletes.elements[0], id_b), true);
+
+    tkbc_destroy_env(env);
+    return test;
+}
+
+Test pending_script_execution_queue_dedupes_and_cancels(void) {
+    Test test = cassert_init_test("pending script execution queue(add/remove/clear)");
+    Env *env = tkbc_init_env();
+    UUID id = tkbc_uuid_from_number(201);
+
+    tkbc_queue_script_execution_add(env, id);
+    tkbc_queue_script_execution_add(env, id);
+    cassert_size_t_eq(env->pending_script_execution_adds.count, (size_t) 1);
+    cassert_bool_eq(env->new_script_selected, true);
+
+    // Add followed by remove cancels out to just the removal, and vice versa.
+    tkbc_queue_script_execution_remove(env, id);
+    cassert_size_t_eq(env->pending_script_execution_adds.count, (size_t) 0);
+    cassert_size_t_eq(env->pending_script_execution_removes.count, (size_t) 1);
+    tkbc_queue_script_execution_add(env, id);
+    cassert_size_t_eq(env->pending_script_execution_removes.count, (size_t) 0);
+    cassert_size_t_eq(env->pending_script_execution_adds.count, (size_t) 1);
+
+    // Clear replaces everything queued so far.
+    tkbc_queue_script_execution_clear(env);
+    cassert_bool_eq(env->pending_script_execution_clear, true);
+    cassert_size_t_eq(env->pending_script_execution_adds.count, (size_t) 0);
+    cassert_size_t_eq(env->pending_script_execution_removes.count, (size_t) 0);
+
+    tkbc_clear_pending_script_executions(env);
+    cassert_bool_eq(env->pending_script_execution_clear, false);
+    cassert_bool_eq(env->new_script_selected, false);
+
+    tkbc_destroy_env(env);
+    return test;
+}
+
+extern Client client;
+
+static bool meta_mirror_test_send(UUID script_id, uint64_t count, uint64_t index, bool finished, bool executing) {
+    Space space = {0};
+    space_init_capacity(&space, 256);
+    Message message = {0};
+    size_t offset = tkbc_message_write_begin(&message, &space, MESSAGE_SCRIPT_META_DATA);
+    tkbc_message_write_uuid(&message, &space, script_id);
+    tkbc_message_write_u64(&message, &space, count);
+    tkbc_message_write_u64(&message, &space, index);
+    tkbc_message_write_bool(&message, &space, finished);
+    tkbc_message_write_f32(&message, &space, (float) index * 0.5f);
+    tkbc_message_write_f32(&message, &space, (float) count * 0.5f);
+    tkbc_message_write_bool(&message, &space, executing);
+    tkbc_message_write_end(&message, offset);
+
+    Message reader = tkbc_message_reader(&message, 0);
+    uint8_t kind = 0;
+    bool ok = tkbc_message_read_u8(&reader, &kind) && kind == MESSAGE_SCRIPT_META_DATA &&
+              tkbc_messages_script_meta_data(&reader);
+    space_free_space(&space);
+    return ok;
+}
+
+Test script_meta_data_mirrors_multiple_executions(void) {
+    Test test = cassert_init_test("tkbc_messages_script_meta_data(multiple execution timelines)");
+    Env *saved_env = env;
+    Env test_env = {0};
+    env = &test_env;
+
+    UUID id_a = tkbc_uuid_from_number(301);
+    UUID id_b = tkbc_uuid_from_number(302);
+    // The local scripts own this side's generated ids (8 and 9), while the
+    // visible snapshot kites below carry the server's ids (0 and 1). Mirror
+    // visibility must key on the recorded wire owner, not on these local
+    // owned sets — collecting them (the old union) hid the snapshot kites
+    // and showed the local duplicates instead.
+    Script script_a = {0};
+    script_a.id = id_a;
+    tkbc_dap(&script_a.owned_kite_ids, (Id) 8);
+    tkbc_dap(&test_env.scripts, script_a);
+    Script script_b = {0};
+    script_b.id = id_b;
+    tkbc_dap(&script_b.owned_kite_ids, (Id) 9);
+    tkbc_dap(&test_env.scripts, script_b);
+
+    for (Id id = 0; id < 2; ++id) {
+        Kite_State kite = tkbc_init_kite();
+        kite.kite_id = id;
+        kite.is_active = true;
+        kite.is_script_kite = true;
+        // Snapshot-registered kites carry their wire owner (server ids).
+        kite.owner_script_id = id == 0 ? id_a : id_b;
+        tkbc_dap(&test_env.kite_array, kite);
+    }
+    // The hidden local duplicate of B's kite: generated on this side when
+    // script B was received (local id 9, same owner). Mirror visibility
+    // must never activate it — only the snapshot kite (id 1) is shown.
+    {
+        Kite_State local_copy = tkbc_init_kite();
+        local_copy.kite_id = 9;
+        local_copy.is_active = false;
+        local_copy.is_script_kite = true;
+        local_copy.owner_script_id = id_b;
+        tkbc_dap(&test_env.kite_array, local_copy);
+    }
+    // The local client's own free-fly kite: removing the last execution
+    // must hand control back to it (no-script mode).
+    {
+        Kite_State own_kite = tkbc_init_kite();
+        own_kite.kite_id = 5;
+        own_kite.is_active = false;
+        own_kite.is_script_kite = false;
+        tkbc_dap(&test_env.kite_array, own_kite);
+    }
+    ssize_t saved_client_kite_id = client.kite_id;
+    client.kite_id = 5;
+
+    // First execution: the view blanks and the legacy mirror follows it.
+    cassert_bool_eq(meta_mirror_test_send(id_a, 60, 5, false, true), true);
+    cassert_size_t_eq(test_env.script_executions.count, (size_t) 1);
+    cassert_bool_eq(tkbc_uuid_equals(test_env.server_script_id, id_a), true);
+    cassert_size_t_eq(test_env.server_script_frames_index, (size_t) 5);
+    cassert_bool_eq(test_env.kite_array.elements[0].is_active, false);
+
+    // Second execution alongside: both timelines exist now, the newest is
+    // focused, nothing of the first execution is blanked.
+    test_env.kite_array.elements[0].is_active = true;
+    test_env.kite_array.elements[1].is_active = true;
+    cassert_bool_eq(meta_mirror_test_send(id_b, 120, 7, true, true), true);
+    cassert_size_t_eq(test_env.script_executions.count, (size_t) 2);
+    cassert_bool_eq(tkbc_uuid_equals(test_env.server_script_id, id_b), true);
+    cassert_bool_eq(test_env.script_finished, true);
+    cassert_bool_eq(test_env.kite_array.elements[0].is_active, true);
+
+    // Stopping one execution removes only its timeline and hides only its
+    // kites; the focused other execution keeps the legacy mirror.
+    cassert_bool_eq(meta_mirror_test_send(id_a, 0, 0, true, false), true);
+    cassert_size_t_eq(test_env.script_executions.count, (size_t) 1);
+    cassert_ptr_eq(tkbc_find_script_execution(&test_env, id_a), NULL);
+    cassert_bool_eq(tkbc_uuid_equals(test_env.server_script_id, id_b), true);
+    cassert_bool_eq(test_env.kite_array.elements[0].is_active, false);
+    cassert_bool_eq(test_env.kite_array.elements[1].is_active, true);
+    // B's hidden local duplicate must NOT have been activated by the
+    // removal visibility recompute (mirror mode is snapshot-driven).
+    cassert_bool_eq(test_env.kite_array.elements[2].is_active, false);
+
+    // The originating client already removed its entry on the X click, so
+    // the server's executing=false arrives for a script with no local
+    // entry anymore. Tick snapshots generated before the removal may have
+    // revived its kites in between; the removal meta must hide them again.
+    test_env.kite_array.elements[0].is_active = true;
+    cassert_bool_eq(meta_mirror_test_send(id_a, 0, 0, true, false), true);
+    cassert_size_t_eq(test_env.script_executions.count, (size_t) 1);
+    cassert_bool_eq(test_env.kite_array.elements[0].is_active, false);
+    cassert_bool_eq(test_env.kite_array.elements[1].is_active, true);
+    cassert_bool_eq(test_env.kite_array.elements[2].is_active, false);
+
+    // Removing the last execution switches back to the free-fly no-script
+    // view and re-selects the local client's own kite.
+    cassert_bool_eq(meta_mirror_test_send(id_b, 0, 0, true, false), true);
+    cassert_size_t_eq(test_env.script_executions.count, (size_t) 0);
+    cassert_bool_eq(tkbc_uuid_is_nil(test_env.server_script_id), true);
+    cassert_bool_eq(test_env.kite_array.elements[3].is_active, true);
+    cassert_bool_eq(test_env.kite_array.elements[3].is_kite_input_handler_active, true);
+
+    // The nil broadcast clears the whole execution list.
+    cassert_bool_eq(meta_mirror_test_send(tkbc_uuid_nil(), 0, 0, true, true), true);
+    cassert_size_t_eq(test_env.script_executions.count, (size_t) 0);
+    cassert_bool_eq(tkbc_uuid_is_nil(test_env.server_script_id), true);
+
+    free(test_env.scripts.elements[0].owned_kite_ids.elements);
+    free(test_env.scripts.elements[1].owned_kite_ids.elements);
+    free(test_env.scripts.elements);
+    free(test_env.script_executions.elements);
+    tkbc_destroy_kite_array(&test_env.kite_array);
+    tkbc_destroy_kite_array(&test_env.ghost_kites);
+    client.kite_id = saved_client_kite_id;
+    env = saved_env;
+    return test;
+}
+
+Test no_script_clear_shows_only_connected_client_kites(void) {
+    Test test = cassert_init_test("no-script/last-removal shows only connected client kites");
+    Env *saved_env = env;
+    Env test_env = {0};
+    env = &test_env;
+
+    UUID id_a = tkbc_uuid_from_number(401);
+    Script script_a = {0};
+    script_a.id = id_a;
+    tkbc_dap(&script_a.owned_kite_ids, (Id) 8);
+    tkbc_dap(&test_env.scripts, script_a);
+    // A second known script that never executes on this client. Its snapshot
+    // kite (server id 1, local duplicate id 9) is registered fresh below and
+    // must never show up in the free-fly view.
+    UUID id_b = tkbc_uuid_from_number(402);
+    Script script_b = {0};
+    script_b.id = id_b;
+    tkbc_dap(&script_b.owned_kite_ids, (Id) 9);
+    tkbc_dap(&test_env.scripts, script_b);
+
+    ssize_t saved_client_kite_id = client.kite_id;
+    client.kite_id = 10000000;
+
+    // Own + other connected client kites (free-fly).
+    for (size_t ci = 0; ci < 2; ++ci) {
+        Kite_State ck = tkbc_init_kite();
+        ck.kite_id = 10000000 + ci;
+        ck.is_active = false;
+        ck.is_script_kite = false;
+        tkbc_dap(&test_env.kite_array, ck);
+    }
+    // Local duplicate of A's kite (this side's generated id 8).
+    {
+        Kite_State local_copy = tkbc_init_kite();
+        local_copy.kite_id = 8;
+        local_copy.is_active = false;
+        local_copy.is_script_kite = true;
+        local_copy.owner_script_id = id_a;
+        tkbc_dap(&test_env.kite_array, local_copy);
+    }
+    // Snapshot kite (server id 0) registered fresh while A is NOT executing,
+    // like the generated-kite burst a client gets when the script arrives or
+    // on join. Wire: is_script_kite=true, owner=A, is_active=false.
+    {
+        // tkbc_register_kite_from_values() body (client TU is not linked here).
+        Kite_State state = tkbc_init_kite();
+        state.kite_id = 0;
+        tkbc_assign_values_to_kitestate_from_source(&state, 100.0f, 100.0f, 0.0f, (Color){255, 0, 0, 255},
+                                                    tkbc_uuid_from_number(999), false, false, true, -1, 0, id_a);
+        tkbc_dap(&test_env.kite_array, state);
+    }
+    // Same fresh registration for the never-executing script B (server id 1).
+    {
+        Kite_State state = tkbc_init_kite();
+        state.kite_id = 1;
+        tkbc_assign_values_to_kitestate_from_source(&state, 400.0f, 400.0f, 0.0f, (Color){0, 255, 0, 255},
+                                                    tkbc_uuid_from_number(998), false, false, true, -1, 0, id_b);
+        tkbc_dap(&test_env.kite_array, state);
+    }
+    cassert_size_t_eq(test_env.kite_array.count, (size_t) 5);
+    cassert_set_last_cassert_description(&test, "fresh snapshot kite must be tagged as script kite");
+    cassert_bool_eq(test_env.kite_array.elements[3].is_script_kite, true);
+    cassert_bool_eq(test_env.kite_array.elements[3].is_active, false);
+    cassert_bool_eq(test_env.kite_array.elements[4].is_script_kite, true);
+    cassert_bool_eq(test_env.kite_array.elements[4].is_active, false);
+
+    // A starts executing (mirror META), then a tick snapshot activates kite 0.
+    cassert_bool_eq(meta_mirror_test_send(id_a, 60, 5, false, true), true);
+    Kite_State *snap = tkbc_get_kite_state_by_id(&test_env, 0);
+    cassert_ptr_neq(snap, NULL);
+    tkbc_assign_values_to_kitestate_from_source(snap, 200.0f, 200.0f, 10.0f, snap->kite->body_color,
+                                                snap->kite->texture_id, false, true, true, -1, 0, id_a);
+    cassert_bool_eq(snap->is_active, true);
+    cassert_bool_eq(snap->is_script_kite, true);
+
+    // Removing the last timeline (META executing=false) -> only client kites.
+    cassert_bool_eq(meta_mirror_test_send(id_a, 0, 0, true, false), true);
+    cassert_size_t_eq(test_env.script_executions.count, (size_t) 0);
+    snap = tkbc_get_kite_state_by_id(&test_env, 0);
+    cassert_set_last_cassert_description(&test, "snapshot kite must be hidden after last removal");
+    cassert_bool_eq(snap->is_active, false);
+    cassert_bool_eq(test_env.kite_array.elements[2].is_active, false);
+    cassert_set_last_cassert_description(&test, "never-executed script kite must stay hidden");
+    cassert_bool_eq(test_env.kite_array.elements[4].is_active, false);
+    cassert_bool_eq(test_env.kite_array.elements[0].is_active, true);
+    cassert_bool_eq(test_env.kite_array.elements[1].is_active, true);
+
+    // NO SCRIPT path (clear) after re-executing: only client kites again.
+    cassert_bool_eq(meta_mirror_test_send(id_a, 60, 5, false, true), true);
+    snap = tkbc_get_kite_state_by_id(&test_env, 0);
+    tkbc_assign_values_to_kitestate_from_source(snap, 300.0f, 300.0f, 0.0f, snap->kite->body_color,
+                                                snap->kite->texture_id, false, true, true, -1, 0, id_a);
+    cassert_bool_eq(snap->is_active, true);
+    tkbc_clear_script_executions(&test_env);
+    snap = tkbc_get_kite_state_by_id(&test_env, 0);
+    cassert_set_last_cassert_description(&test, "snapshot kite must be hidden after NO SCRIPT clear");
+    cassert_bool_eq(snap->is_active, false);
+    cassert_bool_eq(test_env.kite_array.elements[2].is_active, false);
+    cassert_set_last_cassert_description(&test, "never-executed script kite must stay hidden after clear");
+    cassert_bool_eq(test_env.kite_array.elements[4].is_active, false);
+    cassert_bool_eq(test_env.kite_array.elements[0].is_active, true);
+    cassert_bool_eq(test_env.kite_array.elements[1].is_active, true);
+
+    free(test_env.scripts.elements[0].owned_kite_ids.elements);
+    free(test_env.scripts.elements[1].owned_kite_ids.elements);
+    free(test_env.scripts.elements);
+    free(test_env.script_executions.elements);
+    tkbc_destroy_kite_array(&test_env.kite_array);
+    tkbc_destroy_kite_array(&test_env.ghost_kites);
+    client.kite_id = saved_client_kite_id;
+    env = saved_env;
+    return test;
+}
+
 void tkbc_test_script_handler(Tests *tests) {
     cassert_dap(tests, init_frame());
     cassert_dap(tests, get_kite_by_id());
@@ -2142,6 +2586,11 @@ void tkbc_test_script_handler(Tests *tests) {
     cassert_dap(tests, script_upscaled_timeline_times_maps_server_index());
     cassert_dap(tests, script_upscaled_timeline_times_caps_block_steps());
     cassert_dap(tests, delete_script_deletes_locally_and_queues_for_server());
+    cassert_dap(tests, multiple_script_executions_run_concurrently());
+    cassert_dap(tests, delete_executing_script_keeps_other_execution());
+    cassert_dap(tests, pending_script_execution_queue_dedupes_and_cancels());
+    cassert_dap(tests, script_meta_data_mirrors_multiple_executions());
+    cassert_dap(tests, no_script_clear_shows_only_connected_client_kites());
     cassert_dap(tests, nested_frames_duration_and_deep_copy());
     cassert_dap(tests, upscale_script_nested_sequential_chain());
     cassert_dap(tests, message_append_script_writes_nested_frames());

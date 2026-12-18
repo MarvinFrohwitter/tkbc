@@ -23,6 +23,7 @@ void tkbc_server_broadcast_kite_selection(size_t kite_id, int64_t source_kite_id
                                           size_t controller_count, int except_fd);
 void tkbc_server_clear_client_kite_selections(int fd, bool broadcast, int except_fd);
 void tkbc_server_clear_all_kite_selections(bool broadcast, int except_fd);
+void tkbc_server_clear_kite_selections_for_script(UUID script_id);
 void tkbc_server_clear_missing_kite_selections(bool broadcast, int except_fd);
 void tkbc_server_broadcast_kite_array_order(void);
 void tkbc_server_send_kite_array_order_to_client(Client *client);
@@ -51,11 +52,16 @@ bool tkbc_base_execution(void);
 void tkbc_message_clientkites(Message *t_message, Space *tspace, bool overwrite_is_active);
 void tkbc_message_clientkites_write_to_all_send_msg_buffers(bool overwrite_is_active);
 void tkbc_message_script_meta_data(Message *message, UUID script_id, size_t script_count, size_t frames_index,
-                                   bool script_finished);
+                                   bool script_finished, float script_elapsed, float script_duration,
+                                   bool times_valid, bool executing);
 void tkbc_message_script_meta_data_write_to_all_send_msg_buffers(UUID script_id, size_t script_count,
                                                                  size_t frames_index, bool script_finished);
 void tkbc_message_script_meta_data_write_to_send_msg_buffer(Client *client, UUID script_id, size_t script_count,
                                                             size_t frames_index, bool script_finished);
+void tkbc_message_script_meta_data_write_to_all_send_msg_buffers_for_execution(Script_Execution *execution);
+void tkbc_message_script_meta_data_write_to_send_msg_buffer_for_execution(Client *client,
+                                                                           Script_Execution *execution);
+void tkbc_message_script_meta_data_write_to_all_send_msg_buffers_for_removed(UUID script_id);
 bool tkbc_message_kite_value_write_to_all_send_msg_buffers_except(size_t client_id, size_t source_kite_id, int fd);
 void tkbc_message_kites_write_to_all_send_msg_buffers(void);
 bool tkbc_received_message_handler(Client *client);

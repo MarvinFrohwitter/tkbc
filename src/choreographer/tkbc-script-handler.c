@@ -1732,6 +1732,17 @@ void tkbc_change_visibility_to_non_script_kites(Env *env) {
             kite_state->is_script_kite = true;
             continue;
         }
+        // Snapshot-registered script kites carry server ids that no local
+        // script references, so the id check above cannot catch them. Their
+        // recorded owner is the only link back to their script: a non-nil
+        // owner means this is a script kite, never a free-fly client kite,
+        // even if its is_script_kite flag was left false by a stale snapshot
+        // registration. Without this, NO SCRIPT / removing the last timeline
+        // would show such kites next to the connected clients' kites.
+        if (!tkbc_uuid_is_nil(kite_state->owner_script_id)) {
+            kite_state->is_script_kite = true;
+            continue;
+        }
         if (!kite_state->is_script_kite) {
             kite_state->is_active = true;
         }
@@ -1768,6 +1779,107 @@ void tkbc_change_visibility_to_script_kites(Env *env, Space *tspace, Script *scr
                 kite_state->is_script_kite = true;
                 break;
             }
+        }
+    }
+}
+
+/**
+ * @brief Recomputes kite visibility from the set of executing scripts: the
+ * kites of every execution (plus the legacy loaded script when it has no
+ * execution entry yet) are shown, everything else is hidden. With no
+ * execution at all this falls back to the free-fly (non-script) view.
+ *
+ * On an online (mirror) client the visible kites carry server ids while
+ * the local scripts reference this side's generated ids, so collecting the
+ * visible set from the local scripts would show the hidden local
+ * duplicates and hide the real snapshot kites. Mirror mode therefore only
+ * hides kites whose recorded owner stopped executing and leaves the
+ * snapshot-driven visibility of everything else untouched.
+ *
+ * Local control (is_kite_input_handler_active) is dropped for hidden kites
+ * and for the kites of changed_script_id (its kites were just (re)loaded and
+ * teleported), but kept for the kites of the other running executions.
+ *
+ * @param env The global state of the application.
+ * @param tspace A space where temporary allocations can stay.
+ * @param changed_script_id The script whose kites just got (re)loaded, or the
+ * nil uuid when only the membership changed.
+ */
+void tkbc_change_visibility_to_script_executions(Env *env, Space *tspace, UUID changed_script_id) {
+    if (!env) {
+        return;
+    }
+
+    bool has_legacy_only = env->script_executions.count == 0 && env->script != NULL && env->script->count > 0;
+
+    // Mirror mode (online client): the visible kites are the
+    // snapshot-registered ones carrying SERVER ids, while the local scripts
+    // reference this side's own generated ids. Collecting the visible set
+    // from the local scripts would deactivate the remaining executions'
+    // real kites and activate their hidden local duplicates instead.
+    // Visibility here is snapshot-driven, so never force is_active on: only
+    // hide kites whose recorded owner is not executing anymore.
+    bool mirror_mode = env->script_executions.count == 0 && !tkbc_uuid_is_nil(env->server_script_id);
+    for (size_t i = 0; i < env->script_executions.count; ++i) {
+        if (env->script_executions.elements[i].mirror_only) {
+            mirror_mode = true;
+            break;
+        }
+    }
+    if (mirror_mode) {
+        for (size_t i = 0; i < env->kite_array.count; ++i) {
+            Kite_State *kite_state = &env->kite_array.elements[i];
+            UUID owner = kite_state->owner_script_id;
+            if (tkbc_uuid_is_nil(owner)) {
+                continue;
+            }
+            if (!tkbc_script_id_is_executing(env, owner)) {
+                kite_state->is_active = false;
+                kite_state->is_kite_input_handler_active = false;
+            }
+            if (!tkbc_uuid_is_nil(changed_script_id) && tkbc_uuid_equals(owner, changed_script_id)) {
+                kite_state->is_kite_input_handler_active = false;
+            }
+        }
+        return;
+    }
+
+    if (env->script_executions.count == 0 && !has_legacy_only) {
+        tkbc_change_visibility_to_non_script_kites(env);
+        return;
+    }
+
+    Kite_Ids visible_kite_ids = {0};
+    Kite_Ids changed_kite_ids = {0};
+
+    for (size_t i = 0; i < env->script_executions.count; ++i) {
+        Script *script = tkbc_find_script_by_id(env, env->script_executions.elements[i].script_id);
+        if (script) {
+            tkbc_collect_script_kite_ids(tspace, script, &visible_kite_ids);
+        }
+    }
+    if (has_legacy_only) {
+        tkbc_collect_script_kite_ids(tspace, env->script, &visible_kite_ids);
+    }
+
+    if (!tkbc_uuid_is_nil(changed_script_id)) {
+        Script *changed = tkbc_find_script_by_id(env, changed_script_id);
+        if (changed) {
+            tkbc_collect_script_kite_ids(tspace, changed, &changed_kite_ids);
+        }
+    }
+
+    for (size_t i = 0; i < env->kite_array.count; ++i) {
+        Kite_State *kite_state = &env->kite_array.elements[i];
+        bool visible = tkbc_contains_id(visible_kite_ids, kite_state->kite_id);
+        kite_state->is_active = visible;
+        if (visible) {
+            kite_state->is_script_kite = true;
+        } else {
+            kite_state->is_kite_input_handler_active = false;
+        }
+        if (tkbc_contains_id(changed_kite_ids, kite_state->kite_id)) {
+            kite_state->is_kite_input_handler_active = false;
         }
     }
 }
@@ -1954,7 +2066,9 @@ bool tkbc_load_script_id(Env *env, UUID script_id, bool fresh) {
     env->script_finished = false;
     env->script_loading = true;
 
-    tkbc_change_visibility_to_script_kites(env, &env->scratch_buf_script.space, env->script);
+    // Show the union of all executing scripts (this script included), so
+    // loading one script never hides the kites of another running one.
+    tkbc_change_visibility_to_script_executions(env, &env->scratch_buf_script.space, env->script->id);
     tkbc_reset_script_scratch_creation(env);
     return true;
 }
@@ -1975,6 +2089,654 @@ void tkbc_unload_script(Env *env) {
     env->script_finished = true;
     env->frames = NULL;
     env->script = NULL;
+}
+
+// ===========================================================================
+// ========================== SCRIPT EXECUTIONS ==============================
+// ===========================================================================
+//
+// Several scripts execute at the same time. env->script_executions is the
+// execution list: authoritative on the server and in offline mode, a mirror
+// of the server list on an online client. The legacy single-script views
+// (env->script/env->frames/env->script_finished and the server_script_*
+// mirror fields) always reflect the focused execution, so the existing
+// single-script helpers keep working: they are applied to one execution at
+// a time and their results are captured back into that execution's entry.
+
+/**
+ * @brief Finds the execution entry of a script.
+ *
+ * @param env The global state of the application.
+ * @param script_id The script to look up.
+ * @return The entry, or NULL when the script is not executing.
+ */
+Script_Execution *tkbc_find_script_execution(Env *env, UUID script_id) {
+    if (!env || tkbc_uuid_is_nil(script_id)) {
+        return NULL;
+    }
+    for (size_t i = 0; i < env->script_executions.count; ++i) {
+        if (tkbc_uuid_equals(env->script_executions.elements[i].script_id, script_id)) {
+            return &env->script_executions.elements[i];
+        }
+    }
+    return NULL;
+}
+
+/**
+ * @brief Returns the focused execution the legacy views mirror.
+ *
+ * @param env The global state of the application.
+ * @return The focused entry, or NULL when nothing is executing.
+ */
+Script_Execution *tkbc_focused_script_execution(Env *env) {
+    if (!env || env->focused_execution >= env->script_executions.count) {
+        return NULL;
+    }
+    return &env->script_executions.elements[env->focused_execution];
+}
+
+/**
+ * @brief Checks whether a script is in the execution list or is the legacy
+ * loaded/server script (paths that load a script directly without an entry).
+ *
+ * @param env The global state of the application.
+ * @param script_id The script to look up.
+ * @return True when the script counts as executing.
+ */
+bool tkbc_script_id_is_executing(Env *env, UUID script_id) {
+    if (!env || tkbc_uuid_is_nil(script_id)) {
+        return false;
+    }
+    if (tkbc_find_script_execution(env, script_id)) {
+        return true;
+    }
+    if (env->script && tkbc_uuid_equals(env->script->id, script_id)) {
+        return true;
+    }
+    return tkbc_uuid_equals(env->server_script_id, script_id);
+}
+
+/**
+ * @brief Checks whether any script execution view is active at all.
+ *
+ * @param env The global state of the application.
+ * @return True when at least one execution (or legacy loaded script) exists.
+ */
+bool tkbc_has_active_script_execution(Env *env) {
+    if (!env) {
+        return false;
+    }
+    return env->script_executions.count > 0 || env->script != NULL || !tkbc_uuid_is_nil(env->server_script_id);
+}
+
+/**
+ * @brief Checks whether any execution is currently playing (not paused).
+ *
+ * @param env The global state of the application.
+ * @return True when at least one execution wants to advance.
+ */
+bool tkbc_any_script_execution_playing(Env *env) {
+    if (!env) {
+        return false;
+    }
+    for (size_t i = 0; i < env->script_executions.count; ++i) {
+        if (!env->script_executions.elements[i].finished) {
+            return true;
+        }
+    }
+    if (env->script_executions.count == 0 && env->script && env->frames) {
+        return !env->script_finished;
+    }
+    return false;
+}
+
+/**
+ * @brief Finds the first known script that owns/references a kite.
+ *
+ * @param env The global state of the application.
+ * @param kite_id The kite to attribute.
+ * @return The owning script id, or the nil uuid when no script contains it.
+ */
+UUID tkbc_find_script_owner_for_kite(Env *env, size_t kite_id) {
+    if (!env) {
+        return tkbc_uuid_nil();
+    }
+    Space temp_space = {0};
+    Kite_Ids kite_ids = {0};
+    UUID owner = tkbc_uuid_nil();
+    for (size_t i = 0; i < env->scripts.count; ++i) {
+        kite_ids.count = 0;
+        tkbc_collect_script_kite_ids(&temp_space, &env->scripts.elements[i], &kite_ids);
+        if (tkbc_contains_id(kite_ids, kite_id)) {
+            owner = env->scripts.elements[i].id;
+            break;
+        }
+    }
+    space_free_space(&temp_space);
+    return owner;
+}
+
+/**
+ * @brief Captures the legacy views (env->script/env->frames/script_finished/
+ * global_quit and the server_script_* mirror) into the execution entries
+ * they currently show. Creates an entry for a directly loaded script that
+ * has none yet, unless its id is nil (test-built scripts).
+ *
+ * @param env The global state of the application.
+ */
+void tkbc_capture_legacy_view_to_execution(Env *env) {
+    if (!env) {
+        return;
+    }
+
+    if (env->script && !tkbc_uuid_is_nil(env->script->id)) {
+        Script_Execution *execution = tkbc_find_script_execution(env, env->script->id);
+        if (!execution) {
+            // A script loaded directly (live-editor restore, reloads after
+            // array moves) still gets its timeline entry here.
+            Script_Execution created = {0};
+            created.script_id = env->script->id;
+            created.frames_count = env->script->count;
+            tkbc_dap(&env->script_executions, created);
+            execution = &env->script_executions.elements[env->script_executions.count - 1];
+            if (env->script_executions.count == 1) {
+                env->focused_execution = 0;
+            }
+        }
+        if (execution && !execution->mirror_only) {
+            if (env->frames) {
+                execution->frames_index = env->frames->frames_index;
+            }
+            execution->finished = env->script_finished;
+            execution->frames_count = env->script->count;
+            execution->quit_active = env->global_quit.is_script_quit;
+            execution->quit_duration = env->global_quit.script_quit_duration;
+        }
+    }
+
+    if (!tkbc_uuid_is_nil(env->server_script_id)) {
+        Script_Execution *execution = tkbc_find_script_execution(env, env->server_script_id);
+        if (execution) {
+            execution->frames_count = env->server_script_frames_count;
+            execution->frames_index = env->server_script_frames_index;
+            execution->elapsed = env->server_script_elapsed;
+            execution->duration = env->server_script_duration;
+            execution->times_valid = env->server_script_times_valid;
+            if (execution->mirror_only) {
+                execution->finished = env->script_finished;
+            }
+        }
+    }
+}
+
+/**
+ * @brief Applies the focused execution to the legacy views: locally executed
+ * scripts go to env->script/env->frames, server-mirrored ones to the
+ * server_script_* fields. With no focused execution the legacy views are
+ * unloaded.
+ *
+ * @param env The global state of the application.
+ */
+void tkbc_sync_legacy_view_to_focused_execution(Env *env) {
+    if (!env) {
+        return;
+    }
+
+    Script_Execution *execution = tkbc_focused_script_execution(env);
+    if (!execution) {
+        tkbc_unload_script(env);
+        return;
+    }
+
+    if (execution->mirror_only) {
+        env->script = NULL;
+        env->frames = NULL;
+        env->server_script_id = execution->script_id;
+        env->server_script_frames_count = execution->frames_count;
+        env->server_script_frames_index = execution->frames_index;
+        env->server_script_elapsed = execution->elapsed;
+        env->server_script_duration = execution->duration;
+        env->server_script_times_valid = execution->times_valid;
+        env->script_finished = execution->finished;
+        return;
+    }
+
+    Script *script = tkbc_find_script_by_id(env, execution->script_id);
+    if (!script || script->count == 0) {
+        tkbc_unload_script(env);
+        return;
+    }
+    size_t index = execution->frames_index;
+    if (index >= script->count) {
+        index = script->count - 1;
+    }
+    env->script = script;
+    env->frames = &script->elements[index];
+    env->script_finished = execution->finished;
+    env->global_quit.is_script_quit = execution->quit_active;
+    env->global_quit.script_quit_duration = execution->quit_duration;
+    execution->frames_count = script->count;
+}
+
+/**
+ * @brief Makes an execution the focused one, capturing the outgoing legacy
+ * view first.
+ *
+ * @param env The global state of the application.
+ * @param script_id The script to focus.
+ */
+void tkbc_focus_script_execution(Env *env, UUID script_id) {
+    if (!env) {
+        return;
+    }
+    for (size_t i = 0; i < env->script_executions.count; ++i) {
+        if (tkbc_uuid_equals(env->script_executions.elements[i].script_id, script_id)) {
+            if (env->focused_execution != i) {
+                tkbc_capture_legacy_view_to_execution(env);
+                env->focused_execution = i;
+                tkbc_sync_legacy_view_to_focused_execution(env);
+            }
+            return;
+        }
+    }
+}
+
+/**
+ * @brief Adds a script to the execution list (or restarts it when it is
+ * already executing) and loads it on this side with the given freshness.
+ * The new/restarted execution becomes focused; the other executions keep
+ * running untouched. Must only be used where this side executes (server,
+ * offline); online clients mirror entries from SCRIPT_META_DATA instead.
+ *
+ * @param env The global state of the application.
+ * @param script_id The script to execute.
+ * @param fresh Passed to tkbc_load_script_id().
+ * @return True when the script is executing afterwards.
+ */
+bool tkbc_add_script_execution(Env *env, UUID script_id, bool fresh) {
+    if (!env || tkbc_uuid_is_nil(script_id)) {
+        return false;
+    }
+    if (!tkbc_find_script_by_id(env, script_id)) {
+        return false;
+    }
+
+    // Save the outgoing focused execution before the load overwrites the
+    // legacy views.
+    tkbc_capture_legacy_view_to_execution(env);
+
+    Script_Execution *execution = tkbc_find_script_execution(env, script_id);
+    bool created = false;
+    if (!execution) {
+        Script_Execution entry = {0};
+        entry.script_id = script_id;
+        entry.finished = true;
+        tkbc_dap(&env->script_executions, entry);
+        created = true;
+        execution = &env->script_executions.elements[env->script_executions.count - 1];
+    }
+
+    if (!tkbc_load_script_id(env, script_id, fresh)) {
+        if (created) {
+            // Drop the placeholder again and restore the previous view.
+            for (size_t i = 0; i < env->script_executions.count; ++i) {
+                if (tkbc_uuid_equals(env->script_executions.elements[i].script_id, script_id)) {
+                    if (i + 1 < env->script_executions.count) {
+                        memmove(&env->script_executions.elements[i], &env->script_executions.elements[i + 1],
+                                sizeof(*env->script_executions.elements) * (env->script_executions.count - i - 1));
+                    }
+                    env->script_executions.count -= 1;
+                    break;
+                }
+            }
+            if (env->focused_execution >= env->script_executions.count && env->script_executions.count > 0) {
+                env->focused_execution = env->script_executions.count - 1;
+            }
+            tkbc_sync_legacy_view_to_focused_execution(env);
+        }
+        return false;
+    }
+
+    execution = tkbc_find_script_execution(env, script_id);
+    if (!execution) {
+        return false;
+    }
+    execution->mirror_only = false;
+    execution->finished = false;
+    execution->frames_index = 0;
+    execution->frames_count = env->script ? env->script->count : 0;
+    execution->times_valid = false;
+    execution->elapsed = 0.0f;
+    execution->duration = 0.0f;
+    execution->quit_active = false;
+    execution->quit_duration = 0.0;
+    execution->pending_toggle = false;
+    execution->bar_interaction = false;
+    for (size_t i = 0; i < env->script_executions.count; ++i) {
+        if (tkbc_uuid_equals(env->script_executions.elements[i].script_id, script_id)) {
+            env->focused_execution = i;
+            break;
+        }
+    }
+    return true;
+}
+
+/**
+ * @brief Removes one script from the execution list. The legacy views are
+ * re-synced to the remaining focused execution (or unloaded when none
+ * remains) and kite visibility is recomputed from the remaining executions.
+ * Ghosts of the removed script's kites are cleared.
+ *
+ * @param env The global state of the application.
+ * @param script_id The script to stop executing.
+ * @return True when an entry was removed (or a legacy-only loaded script
+ * with that id was unloaded), otherwise false.
+ */
+bool tkbc_remove_script_execution(Env *env, UUID script_id) {
+    if (!env || tkbc_uuid_is_nil(script_id)) {
+        return false;
+    }
+
+    // The removed script's kites lose their ghosts together with their view.
+    Space temp_space = {0};
+    Kite_Ids removed_kite_ids = {0};
+    Script *removed_script = tkbc_find_script_by_id(env, script_id);
+    if (removed_script) {
+        tkbc_collect_script_kite_ids(&temp_space, removed_script, &removed_kite_ids);
+    }
+    // Snapshot-registered kites carry server-side ids that the local script
+    // (with this side's generated ids) does not reference; their recorded
+    // owner is the only link back to the removed script.
+    for (size_t i = 0; i < env->kite_array.count; ++i) {
+        Id kite_id = env->kite_array.elements[i].kite_id;
+        if (tkbc_uuid_equals(env->kite_array.elements[i].owner_script_id, script_id) &&
+            !tkbc_contains_id(removed_kite_ids, kite_id)) {
+            space_dap(&temp_space, &removed_kite_ids, kite_id);
+        }
+    }
+
+    bool removed = false;
+    for (size_t i = 0; i < env->script_executions.count; ++i) {
+        if (!tkbc_uuid_equals(env->script_executions.elements[i].script_id, script_id)) {
+            continue;
+        }
+        if (i + 1 < env->script_executions.count) {
+            memmove(&env->script_executions.elements[i], &env->script_executions.elements[i + 1],
+                    sizeof(*env->script_executions.elements) * (env->script_executions.count - i - 1));
+        }
+        env->script_executions.count -= 1;
+        if (env->focused_execution > i) {
+            env->focused_execution -= 1;
+        } else if (env->focused_execution == i && env->focused_execution >= env->script_executions.count &&
+                   env->script_executions.count > 0) {
+            env->focused_execution = env->script_executions.count - 1;
+        }
+        removed = true;
+        break;
+    }
+
+    if (!removed) {
+        // Legacy-only loaded/mirrored script without an entry.
+        bool legacy_loaded = (env->script && tkbc_uuid_equals(env->script->id, script_id)) ||
+                             tkbc_uuid_equals(env->server_script_id, script_id);
+        if (!legacy_loaded) {
+            // The entry is already gone (e.g. the originating client removed
+            // it on the timeline X click) but tick snapshots generated
+            // before the server processed the removal may still be in
+            // flight and have revived this script's kites. Hide them again
+            // from the remaining execution set and drop their ghosts.
+            if (removed_script || removed_kite_ids.count > 0) {
+                tkbc_change_visibility_to_script_executions(env, &temp_space, tkbc_uuid_nil());
+                for (size_t i = 0; i < removed_kite_ids.count; ++i) {
+                    tkbc_clear_ghost_kites_for_target(env, removed_kite_ids.elements[i]);
+                }
+            }
+            space_free_space(&temp_space);
+            return false;
+        }
+        tkbc_unload_script(env);
+        tkbc_clear_ghost_kites(env);
+        tkbc_change_visibility_to_non_script_kites(env);
+        space_free_space(&temp_space);
+        return true;
+    }
+
+    tkbc_sync_legacy_view_to_focused_execution(env);
+    tkbc_change_visibility_to_script_executions(env, &temp_space, tkbc_uuid_nil());
+    for (size_t i = 0; i < removed_kite_ids.count; ++i) {
+        tkbc_clear_ghost_kites_for_target(env, removed_kite_ids.elements[i]);
+    }
+    space_free_space(&temp_space);
+    return true;
+}
+
+/**
+ * @brief Removes every execution and unloads the legacy views, restoring
+ * the free-fly (non-script) visibility.
+ *
+ * @param env The global state of the application.
+ */
+void tkbc_clear_script_executions(Env *env) {
+    if (!env) {
+        return;
+    }
+    for (size_t i = 0; i < env->script_executions.count; ++i) {
+        env->script_executions.elements[i].bar_interaction = false;
+    }
+    env->script_executions.count = 0;
+    env->focused_execution = 0;
+    tkbc_unload_script(env);
+    tkbc_change_visibility_to_non_script_kites(env);
+}
+
+/**
+ * @brief Toggles play/pause of one execution.
+ *
+ * @param env The global state of the application.
+ * @param script_id The script to toggle.
+ * @return True when the execution exists.
+ */
+bool tkbc_toggle_script_execution_by_id(Env *env, UUID script_id) {
+    Script_Execution *execution = tkbc_find_script_execution(env, script_id);
+    if (!execution) {
+        return false;
+    }
+    execution->finished = !execution->finished;
+    if (tkbc_focused_script_execution(env) == execution) {
+        env->script_finished = execution->finished;
+    }
+    return true;
+}
+
+/**
+ * @brief Pauses every execution when at least one is playing, otherwise
+ * starts every execution. This is the set-all semantics of the combined
+ * transport button and of the script toggle key.
+ *
+ * @param env The global state of the application.
+ */
+void tkbc_toggle_all_script_executions(Env *env) {
+    if (!env) {
+        return;
+    }
+    if (env->script_executions.count == 0) {
+        tkbc_toggle_script_execution(env);
+        return;
+    }
+    bool any_playing = false;
+    for (size_t i = 0; i < env->script_executions.count; ++i) {
+        if (!env->script_executions.elements[i].finished) {
+            any_playing = true;
+            break;
+        }
+    }
+    for (size_t i = 0; i < env->script_executions.count; ++i) {
+        env->script_executions.elements[i].finished = any_playing;
+    }
+    Script_Execution *focused = tkbc_focused_script_execution(env);
+    if (focused) {
+        env->script_finished = focused->finished;
+    }
+}
+
+/**
+ * @brief Advances one execution by a single frame step by applying it to
+ * the legacy views, running the classic update and capturing the result.
+ *
+ * @param env The global state of the application.
+ * @param execution The execution to advance.
+ * @return True when its timeline index or finished flag changed.
+ */
+bool tkbc_tick_script_execution(Env *env, Script_Execution *execution) {
+    if (!env || !execution || execution->mirror_only || execution->finished) {
+        return false;
+    }
+    Script *script = tkbc_find_script_by_id(env, execution->script_id);
+    if (!script || script->count == 0) {
+        return false;
+    }
+
+    size_t previous_index = execution->frames_index;
+    bool previous_finished = execution->finished;
+
+    size_t index = execution->frames_index;
+    if (index >= script->count) {
+        index = script->count - 1;
+    }
+    env->script = script;
+    env->frames = &script->elements[index];
+    env->script_finished = false;
+    env->global_quit.is_script_quit = execution->quit_active;
+    env->global_quit.script_quit_duration = execution->quit_duration;
+
+    tkbc_script_update_frames(env);
+
+    if (env->frames) {
+        execution->frames_index = env->frames->frames_index;
+    }
+    execution->finished = env->script_finished;
+    execution->frames_count = script->count;
+    execution->quit_active = env->global_quit.is_script_quit;
+    execution->quit_duration = env->global_quit.script_quit_duration;
+    return execution->frames_index != previous_index || execution->finished != previous_finished;
+}
+
+/**
+ * @brief Advances every playing execution by one frame step. Without any
+ * execution entry it falls back to the legacy single loaded script.
+ *
+ * @param env The global state of the application.
+ */
+void tkbc_update_all_script_executions(Env *env) {
+    if (!env) {
+        return;
+    }
+    if (env->script_executions.count == 0) {
+        if (env->script && env->frames && !env->script_finished) {
+            tkbc_script_update_frames(env);
+        }
+        return;
+    }
+    for (size_t i = 0; i < env->script_executions.count; ++i) {
+        tkbc_tick_script_execution(env, &env->script_executions.elements[i]);
+    }
+    tkbc_sync_legacy_view_to_focused_execution(env);
+}
+
+static bool tkbc_uuids_queue_contains(const UUIDs *queue, UUID script_id) {
+    if (!queue) {
+        return false;
+    }
+    for (size_t i = 0; i < queue->count; ++i) {
+        if (tkbc_uuid_equals(queue->elements[i], script_id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void tkbc_uuids_queue_remove(UUIDs *queue, UUID script_id) {
+    if (!queue) {
+        return;
+    }
+    for (size_t i = 0; i < queue->count; ++i) {
+        if (tkbc_uuid_equals(queue->elements[i], script_id)) {
+            if (i + 1 < queue->count) {
+                memmove(&queue->elements[i], &queue->elements[i + 1],
+                        sizeof(*queue->elements) * (queue->count - i - 1));
+            }
+            queue->count -= 1;
+            return;
+        }
+    }
+}
+
+/**
+ * @brief Queues adding a script execution for the server. A queued removal
+ * of the same script is cancelled out.
+ *
+ * @param env The global state of the application.
+ * @param script_id The script to add.
+ */
+void tkbc_queue_script_execution_add(Env *env, UUID script_id) {
+    if (!env || tkbc_uuid_is_nil(script_id) || env->pending_script_execution_clear) {
+        return;
+    }
+    tkbc_uuids_queue_remove(&env->pending_script_execution_removes, script_id);
+    if (!tkbc_uuids_queue_contains(&env->pending_script_execution_adds, script_id)) {
+        tkbc_dap(&env->pending_script_execution_adds, script_id);
+    }
+    env->new_script_selected = true;
+}
+
+/**
+ * @brief Queues removing a script execution from the server. A queued
+ * addition of the same script is cancelled out.
+ *
+ * @param env The global state of the application.
+ * @param script_id The script to remove.
+ */
+void tkbc_queue_script_execution_remove(Env *env, UUID script_id) {
+    if (!env || tkbc_uuid_is_nil(script_id) || env->pending_script_execution_clear) {
+        return;
+    }
+    tkbc_uuids_queue_remove(&env->pending_script_execution_adds, script_id);
+    if (!tkbc_uuids_queue_contains(&env->pending_script_execution_removes, script_id)) {
+        tkbc_dap(&env->pending_script_execution_removes, script_id);
+    }
+    env->new_script_selected = true;
+}
+
+/**
+ * @brief Queues removing every execution on the server, replacing any
+ * queued additions/removals.
+ *
+ * @param env The global state of the application.
+ */
+void tkbc_queue_script_execution_clear(Env *env) {
+    if (!env) {
+        return;
+    }
+    env->pending_script_execution_adds.count = 0;
+    env->pending_script_execution_removes.count = 0;
+    env->pending_script_execution_clear = true;
+    env->new_script_selected = true;
+}
+
+/**
+ * @brief Drops every queued execution change (offline mode and after the
+ * client drained the queues into MESSAGE_SCRIPT_NEXT frames).
+ *
+ * @param env The global state of the application.
+ */
+void tkbc_clear_pending_script_executions(Env *env) {
+    if (!env) {
+        return;
+    }
+    env->pending_script_execution_adds.count = 0;
+    env->pending_script_execution_removes.count = 0;
+    env->pending_script_execution_clear = false;
+    env->new_script_selected = false;
 }
 
 /**
@@ -2011,9 +2773,18 @@ int tkbc_unload_script_from_memory(Env *env, UUID script_id) {
     for (size_t i = 0; i < env->scripts.count; ++i) {
         if (tkbc_uuid_equals(script_id, env->scripts.elements[i].id)) {
             if (env->script && tkbc_uuid_equals(script_id, env->script->id)) {
-                tkbc_unload_script(env);
                 tkbc_clear_ghost_kites(env);
-                tkbc_change_visibility_to_non_script_kites(env);
+            }
+            // Deleting an executing script also stops its execution. The
+            // other executions keep running: removing the entry re-syncs the
+            // legacy views to the remaining focused execution and recomputes
+            // visibility from the remaining set.
+            if (tkbc_find_script_execution(env, script_id)) {
+                tkbc_remove_script_execution(env, script_id);
+            } else if (env->script && tkbc_uuid_equals(script_id, env->script->id)) {
+                tkbc_unload_script(env);
+                tkbc_change_visibility_to_script_executions(env, &env->scratch_buf_script.space,
+                                                            tkbc_uuid_nil());
             }
             {  // Remove kites owned by this script that are not referenced by any other script.
                 Kite_Ids current_kite_ids = {0};
@@ -2068,6 +2839,12 @@ int tkbc_unload_script_from_memory(Env *env, UUID script_id) {
                 break;
             }
         }
+        if (env->frames) {
+            Script_Execution *execution = tkbc_find_script_execution(env, env->script->id);
+            if (execution && !execution->mirror_only) {
+                execution->frames_index = env->frames->frames_index;
+            }
+        }
     }
 
     if (tkbc_uuid_equals(env->server_script_id, script_id)) {
@@ -2089,10 +2866,9 @@ int tkbc_unload_script_from_memory(Env *env, UUID script_id) {
  * clears the loaded view and restores free-fly visibility) and its id is
  * queued in pending_script_deletes, which the client drains into a
  * MESSAGE_SCRIPT_DELETE for the server; offline nobody drains it and the
- * queue is simply dropped, leaving the local deletion. Deleting the running
- * script (the loaded script offline, the server script online) also sets
- * new_script_selected, so the client switches to the non-script view with
- * MESSAGE_SCRIPT_NEXT (nil id) right away. Callers that delete several
+ * queue is simply dropped, leaving the local deletion. Deleting an
+ * executing script also stops just that execution (the others keep
+ * running) and sets new_script_selected. Callers that delete several
  * scripts in a row re-apply their accumulated running flag after the loop,
  * because this function reports only the script it was given.
  *
@@ -2105,8 +2881,7 @@ bool tkbc_delete_script(Env *env, UUID script_id) {
         return false;
     }
 
-    bool deleted_running_script = (env->script && tkbc_uuid_equals(env->script->id, script_id)) ||
-                                  tkbc_uuid_equals(env->server_script_id, script_id);
+    bool deleted_running_script = tkbc_script_id_is_executing(env, script_id);
     env->new_script_selected = deleted_running_script;
 
     tkbc_unload_script_from_memory(env, script_id);
@@ -3988,6 +4763,14 @@ static void live_restore_executing_script(Env *env, UUID script_id, bool had_fra
     env->server_script_elapsed = server_script_elapsed;
     env->server_script_duration = server_script_duration;
     env->server_script_times_valid = server_script_times_valid;
+
+    // Fold the restored views back into the execution entry (creating it
+    // when the script was loaded without one), so its timeline shows the
+    // restored position/state like the legacy views do.
+    tkbc_capture_legacy_view_to_execution(env);
+    if (!tkbc_uuid_is_nil(script_id)) {
+        tkbc_focus_script_execution(env, script_id);
+    }
 }
 
 /**
@@ -4507,6 +5290,12 @@ void tkbc_add_script(Env *env, Script script, bool evict_when_full) {
                 break;
             }
         }
+        if (env->frames) {
+            Script_Execution *execution = tkbc_find_script_execution(env, env->script->id);
+            if (execution && !execution->mirror_only) {
+                execution->frames_index = env->frames->frames_index;
+            }
+        }
     }
 }
 
@@ -4522,6 +5311,7 @@ void tkbc_input_handler_script(Env *env) {
     // deletion already happened in the script menu.
     env->pending_script_deletes.count = 0;
     env->pending_script_updates.count = 0;
+    tkbc_clear_pending_script_executions(env);
 
     // Hard reset to startposition angel 0
     // KEY_ENTER
@@ -4529,15 +5319,24 @@ void tkbc_input_handler_script(Env *env) {
         tkbc_kite_array_start_position(env, &env->kite_array, env->window_width, env->window_height, true);
     }
 
-    // UI button toggle (offline/standalone).
+    // Combined transport button (offline/standalone): toggles every
+    // executing script together (pauses all when any plays, else plays all).
     if (env->script_toggle_pending) {
-        tkbc_toggle_script_execution(env);
+        tkbc_toggle_all_script_executions(env);
         env->script_toggle_pending = false;
     }
 
-    // KEY_SPACE
+    // Per-timeline transport buttons (offline/standalone).
+    for (size_t i = 0; i < env->script_executions.count; ++i) {
+        if (env->script_executions.elements[i].pending_toggle) {
+            env->script_executions.elements[i].pending_toggle = false;
+            tkbc_toggle_script_execution_by_id(env, env->script_executions.elements[i].script_id);
+        }
+    }
+
+    // KEY_SPACE: toggles every executing script together.
     if (tkbc_check_keymaps_full(env->keymaps, KMH_TOGGLE_SCRIPT_EXECUTION, KEY_MAP_CHECK_KEY_PRESSED)) {
-        tkbc_toggle_script_execution(env);
+        tkbc_toggle_all_script_executions(env);
     }
 
     // This guard just prevent it for one frame.
@@ -4546,6 +5345,11 @@ void tkbc_input_handler_script(Env *env) {
     // This is a bit of a bad design for trackpads but there
     // is no way around that.
     if (!env->script_loading) {
+        // The step keys scrub the focused execution: make sure the legacy
+        // views show it before stepping.
+        if (env->script_executions.count > 0) {
+            tkbc_sync_legacy_view_to_focused_execution(env);
+        }
         // KEY_COMMA / KEY_PERIOD: step exactly one frame collection backwards
         // or forwards, independent of the timeline mouse scrubbing. Holding
         // either key keeps stepping via the key-repeat events.
@@ -4649,6 +5453,10 @@ void tkbc_scrub_to_index(Env *env, size_t target_index) {
 
     tkbc_restore_script_frame_states(env);
     tkbc_set_kite_positions_from_kite_frames_positions(env);
+
+    // The scrubbed position (and the pause it implies) belongs to this
+    // script's execution entry when it has one.
+    tkbc_capture_legacy_view_to_execution(env);
 }
 
 /**
@@ -4664,10 +5472,23 @@ void tkbc_scrub_to_index(Env *env, size_t target_index) {
 void tkbc_toggle_script_execution(Env *env) {
     // Allow toggle even when frames pointer isn't set locally (network UI state),
     // but ignore when there is no script context at all.
-    if (!env->frames && !env->script && tkbc_uuid_is_nil(env->server_script_id)) {
+    if (!env->frames && !env->script && tkbc_uuid_is_nil(env->server_script_id) &&
+        env->script_executions.count == 0) {
         return;
     }
     env->script_finished = !env->script_finished;
+
+    // Keep the matching execution entry in sync with the legacy flip.
+    UUID script_id = env->script ? env->script->id : env->server_script_id;
+    Script_Execution *execution = tkbc_find_script_execution(env, script_id);
+    if (execution) {
+        execution->finished = env->script_finished;
+    } else if (env->script_executions.count > 0) {
+        Script_Execution *focused = tkbc_focused_script_execution(env);
+        if (focused) {
+            focused->finished = env->script_finished;
+        }
+    }
 }
 
 /**
@@ -4696,6 +5517,44 @@ void tkbc_restore_script_frame_states(Env *env) {
  * @param env The global state of the application.
  */
 void tkbc_scrub_frames(Env *env) {
+    // A timeline drag belongs to exactly one execution: focus it (which
+    // captures the previous execution and applies this one's legacy views)
+    // and scrub it through its own bar rectangle.
+    UUID active_script_id = tkbc_uuid_nil();
+    for (size_t i = 0; i < env->script_executions.count; ++i) {
+        if (env->script_executions.elements[i].bar_interaction) {
+            active_script_id = env->script_executions.elements[i].script_id;
+            break;
+        }
+    }
+    if (!tkbc_uuid_is_nil(active_script_id)) {
+        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+            return;
+        }
+        tkbc_focus_script_execution(env, active_script_id);
+        Script_Execution *active = tkbc_find_script_execution(env, active_script_id);
+        if (!active || !env->script || !env->frames) {
+            return;
+        }
+        int mouse_x = GetMouseX();
+        if (env->script->count > 0 && active->bar_base.width > 0) {
+            float t = ((float) mouse_x - active->bar_base.x) / active->bar_base.width;
+            t = tkbc_clamp(t, 0, 1);
+            size_t target = (size_t) (t * (float) env->script->count);
+            if (target >= env->script->count) {
+                target = env->script->count - 1;
+            }
+            if (target != env->frames->frames_index) {
+                tkbc_scrub_to_index(env, target);
+            }
+        } else {
+            float slider = active->bar_front.x + active->bar_front.width;
+            float c = mouse_x - slider;
+            tkbc_execute_scrub_slide(env, c <= 0);
+        }
+        return;
+    }
+
     if (env->script == NULL) {
         return;
     }

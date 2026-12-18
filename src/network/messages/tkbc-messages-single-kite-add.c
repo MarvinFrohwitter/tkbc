@@ -29,13 +29,15 @@ bool tkbc_messages_single_kite_add(Env *env, Message *reader, Client *client, Ki
     bool is_reversed, is_active, is_script_kite, is_dual_line;
     UUID texture_id;
     UUID inline_texture_id;
+    UUID owner_script_id;
     int texture_width, texture_height, texture_format, texture_data_size = 0;
     Space *data_space = space_get_tspace();
     unsigned char *texture_data = NULL;
 
     if (!tkbc_parse_message_kite_value(reader, &kite_id, &x, &y, &angle, &color, &texture_id, &texture_width,
                                        &texture_height, &texture_format, data_space, &texture_data, &texture_data_size,
-                                       &inline_texture_id, &is_reversed, &is_active, &is_script_kite, &is_dual_line)) {
+                                       &inline_texture_id, &is_reversed, &is_active, &is_script_kite, &is_dual_line,
+                                       &owner_script_id)) {
         space_reset_tspace();
         return false;
     }
@@ -70,7 +72,8 @@ bool tkbc_messages_single_kite_add(Env *env, Message *reader, Client *client, Ki
     // the server at all. Just the files in this dir are all
     // passed to the server compilations as well.
 #ifndef TKBC_SERVER
-    tkbc_register_kite_from_values(kite_id, x, y, angle, color, texture_id, is_reversed, is_active, is_script_kite);
+    tkbc_register_kite_from_values(kite_id, x, y, angle, color, texture_id, is_reversed, is_active, is_script_kite,
+                                   owner_script_id);
 #endif
 
     // The first SINGLE_KITE_ADD for a fresh/reconnected client is its own kite.

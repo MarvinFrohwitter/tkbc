@@ -23,7 +23,7 @@ void tkbc_ui_menus_handle_keys(Env *env);
 void tkbc_ui_close_menus(Env *env);
 void tkbc_ui_open_menus(Env *env);
 void tkbc_ui_live_script_editor(Env *env);
-void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count);
+bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, bool first_timeline);
 void tkbc_ui_music_bar(Env *env);
 void tkbc_ui_bottom_bars_update_visibility(Env *env);
 bool tkbc_ui_bottom_bars_suppressed(Env *env);

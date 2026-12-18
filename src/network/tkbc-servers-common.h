@@ -2,7 +2,7 @@
 #define TKBC_SERVERS_COMMON_H
 
 //////////////////////////////////////////////////////////////////////////////
-#define PROTOCOL_VERSION "0.4.016"
+#define PROTOCOL_VERSION "0.4.018"
 #define SERVER_CONNETCTIONS 64
 
 #define TKBC_LOGGING
@@ -602,6 +602,12 @@ static inline void tkbc_message_append_kite(Kite_State *kite_state, Message *mes
     tkbc_message_write_bool(message, space, is_reversed);
     tkbc_message_write_bool(message, space, is_active);
     tkbc_message_write_bool(message, space, is_script_kite);
+    // The owner script travels with the kite value: kite ids are per-side
+    // (each side remaps received scripts to its own generated ids), so the
+    // receiver cannot derive the owner from its local scripts, and with
+    // several scripts executing the focused one is not necessarily the
+    // owner. The stale-edit/ghost checks need the authoritative owner.
+    tkbc_message_write_uuid(message, space, kite_state->owner_script_id);
 }
 
 /**

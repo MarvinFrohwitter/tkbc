@@ -447,6 +447,65 @@ void tkbc_server_clear_missing_kite_selections(bool broadcast, int except_fd) {
 }
 
 /**
+ * @brief Removes every selection that points at a kite of the given script,
+ * optionally informing the clients about each deselection.
+ *
+ * Used when one script of the execution list is (re)started or stopped:
+ * only that script's kites teleport/hide, so only their controllers lose
+ * authority; selections of the other executing scripts stay intact. Like
+ * tkbc_server_clear_all_kite_selections all removals happen first, so every
+ * broadcast carries the final controller count.
+ *
+ * @param script_id The script whose kite selections should be released.
+ */
+void tkbc_server_clear_kite_selections_for_script(UUID script_id) {
+    Script *script = tkbc_find_script_by_id(env, script_id);
+    if (!script) {
+        return;
+    }
+
+    Space temp_space = {0};
+    Kite_Ids script_kite_ids = {0};
+    tkbc_collect_script_kite_ids(&temp_space, script, &script_kite_ids);
+
+    typedef struct {
+        size_t kite_id;
+        size_t source_kite_id;
+    } Pending_Deselection;
+    typedef struct {
+        Pending_Deselection *elements;
+        size_t count;
+        size_t capacity;
+    } Pending_Deselections;
+    Pending_Deselections deselections = {0};
+
+    for (size_t client_index = 0; client_index < clients.count; ++client_index) {
+        Client *client = &clients.elements[client_index];
+        for (size_t i = client->selected_kite_ids.count; i > 0; --i) {
+            size_t kite_id = client->selected_kite_ids.elements[i - 1];
+            if (!tkbc_contains_id(script_kite_ids, kite_id)) {
+                continue;
+            }
+            tkbc_server_client_remove_kite_selection(client, kite_id);
+            Pending_Deselection deselection = {
+                .kite_id = kite_id,
+                .source_kite_id = client->kite_id,
+            };
+            tkbc_dap(&deselections, deselection);
+        }
+    }
+
+    for (size_t i = 0; i < deselections.count; ++i) {
+        tkbc_server_broadcast_kite_selection(deselections.elements[i].kite_id,
+                                             (int64_t) deselections.elements[i].source_kite_id, false,
+                                             tkbc_server_kite_controller_count(deselections.elements[i].kite_id), -1);
+    }
+
+    free(deselections.elements);
+    space_free_space(&temp_space);
+}
+
+/**
  * @brief The function checks for Kite_State's  that are hold in memory but
  * nobody is using them. This could occur if a client has disconnected and the
  * removal was just partially.
@@ -892,10 +951,10 @@ void tkbc_client_prolog(Client *client) {
     kite_state.is_active = true;
     float r = (float) rand() / (float) RAND_MAX;
     kite_state.kite->body_color = ColorFromHSV(r * 360, 0.6, (r + 3) / 4);
-    // A joining client stays hidden while the server has a script loaded
-    // (playing or paused); otherwise it joins the free-fly view like
-    // everyone else. Only the kites that belong to the script are displayed.
-    if (env->script != NULL) {
+    // A joining client stays hidden while the server executes at least one
+    // script (playing or paused); otherwise it joins the free-fly view like
+    // everyone else. Only the kites of the executing scripts are displayed.
+    if (tkbc_has_active_script_execution(env)) {
         kite_state.is_active = false;
     }
     tkbc_dap(&env->kite_array, kite_state);
@@ -1279,25 +1338,22 @@ void tkbc_message_clientkites_write_to_all_send_msg_buffers(bool overwrite_is_ac
 
 /**
  * @brief Writes a script meta data message into the given message buffer.
+ * Describes one execution: its current timeline position/play state and
+ * whether it is executing (false announces the removal of its timeline).
  *
  * @param message The message buffer that receives the message.
  * @param script_id The id of the script.
- * @param script_count The number of scripts known to the server.
+ * @param script_count The number of timeline blocks of the script.
  * @param frames_index The index of the frames block described by the message.
  * @param script_finished Whether script playback is currently paused/finished.
+ * @param script_elapsed Script seconds at frames_index (times_valid only).
+ * @param script_duration Total script seconds (times_valid only).
+ * @param times_valid Whether the elapsed/duration fields are meaningful.
+ * @param executing Whether the script is executing after this message.
  */
 void tkbc_message_script_meta_data(Message *message, UUID script_id, size_t script_count, size_t frames_index,
-                                   bool script_finished) {
-    // The script timeline timestamps are derived from the executing script's
-    // frame durations on this side, so clients only have to display them.
-    float script_elapsed = 0.0f;
-    float script_duration = 0.0f;
-    bool has_script_times = env->script != NULL && script_count > 0 &&
-                            tkbc_uuid_equals(env->script->id, script_id);
-    if (has_script_times) {
-        tkbc_script_timeline_times(env->script, frames_index, &script_elapsed, &script_duration);
-    }
-
+                                   bool script_finished, float script_elapsed, float script_duration,
+                                   bool times_valid, bool executing) {
     size_t off = tkbc_message_write_begin(message, space_get_tspace(), MESSAGE_SCRIPT_META_DATA);
     tkbc_message_write_uuid(message, space_get_tspace(), script_id);
     tkbc_message_write_u64(message, space_get_tspace(), (uint64_t) script_count);
@@ -1305,19 +1361,56 @@ void tkbc_message_script_meta_data(Message *message, UUID script_id, size_t scri
     tkbc_message_write_bool(message, space_get_tspace(), script_finished);
     // Optional trailing fields for newer clients, like script_finished above:
     // older clients stop reading after the bool and are unaffected.
-    if (has_script_times) {
+    if (times_valid) {
         tkbc_message_write_f32(message, space_get_tspace(), script_elapsed);
         tkbc_message_write_f32(message, space_get_tspace(), script_duration);
     }
+    tkbc_message_write_bool(message, space_get_tspace(), executing);
     tkbc_message_write_end(message, off);
 }
 
 /**
- * @brief Sends script meta data to all connected clients.
+ * @brief Fills the meta data values of one server-side execution. The
+ * timestamps are derived from the executing script's frame durations on
+ * this side, so clients only have to display them.
+ */
+static void tkbc_message_script_meta_data_for_execution_values(Script_Execution *execution, size_t *script_count,
+                                                               size_t *frames_index, bool *script_finished,
+                                                               float *script_elapsed, float *script_duration,
+                                                               bool *times_valid) {
+    *script_count = execution ? execution->frames_count : 0;
+    *frames_index = execution ? execution->frames_index : 0;
+    *script_finished = execution ? execution->finished : true;
+    *script_elapsed = 0.0f;
+    *script_duration = 0.0f;
+    *times_valid = false;
+    if (!execution) {
+        return;
+    }
+    Script *script = tkbc_find_script_by_id(env, execution->script_id);
+    if (script && script->count > 0) {
+        *script_count = script->count;
+        tkbc_script_timeline_times(script, execution->frames_index, script_elapsed, script_duration);
+        *times_valid = true;
+    }
+}
+
+/**
+ * @brief Sends script meta data to all connected clients. The timestamps
+ * are derived from the legacy loaded script when it matches, like the
+ * former single-script writer did (used for the nil clear broadcast).
  */
 void tkbc_message_script_meta_data_write_to_all_send_msg_buffers(UUID script_id, size_t script_count,
                                                                  size_t frames_index, bool script_finished) {
-    tkbc_message_script_meta_data(&t_message, script_id, script_count, frames_index, script_finished);
+    float script_elapsed = 0.0f;
+    float script_duration = 0.0f;
+    bool has_script_times = env->script != NULL && script_count > 0 &&
+                            tkbc_uuid_equals(env->script->id, script_id);
+    if (has_script_times) {
+        tkbc_script_timeline_times(env->script, frames_index, &script_elapsed, &script_duration);
+    }
+    tkbc_message_script_meta_data(&t_message, script_id, script_count, frames_index, script_finished, script_elapsed,
+                                  script_duration, has_script_times, !tkbc_uuid_is_nil(script_id));
     tkbc_write_to_all_send_msg_buffers(t_message);
     tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
 }
@@ -1327,8 +1420,76 @@ void tkbc_message_script_meta_data_write_to_all_send_msg_buffers(UUID script_id,
  */
 void tkbc_message_script_meta_data_write_to_send_msg_buffer(Client *client, UUID script_id, size_t script_count,
                                                             size_t frames_index, bool script_finished) {
-    tkbc_message_script_meta_data(&t_message, script_id, script_count, frames_index, script_finished);
+    float script_elapsed = 0.0f;
+    float script_duration = 0.0f;
+    bool has_script_times = env->script != NULL && script_count > 0 &&
+                            tkbc_uuid_equals(env->script->id, script_id);
+    if (has_script_times) {
+        tkbc_script_timeline_times(env->script, frames_index, &script_elapsed, &script_duration);
+    }
+    tkbc_message_script_meta_data(&t_message, script_id, script_count, frames_index, script_finished, script_elapsed,
+                                  script_duration, has_script_times, !tkbc_uuid_is_nil(script_id));
     tkbc_write_to_send_msg_buffer(client, t_message);
+    tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+}
+
+/**
+ * @brief Sends the meta data of one executing script to all clients.
+ *
+ * @param execution The execution to announce.
+ */
+void tkbc_message_script_meta_data_write_to_all_send_msg_buffers_for_execution(Script_Execution *execution) {
+    if (!execution) {
+        return;
+    }
+    size_t script_count;
+    size_t frames_index;
+    bool script_finished;
+    float script_elapsed;
+    float script_duration;
+    bool times_valid;
+    tkbc_message_script_meta_data_for_execution_values(execution, &script_count, &frames_index, &script_finished,
+                                                       &script_elapsed, &script_duration, &times_valid);
+    tkbc_message_script_meta_data(&t_message, execution->script_id, script_count, frames_index, script_finished,
+                                  script_elapsed, script_duration, times_valid, true);
+    tkbc_write_to_all_send_msg_buffers(t_message);
+    tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+}
+
+/**
+ * @brief Sends the meta data of one executing script to a single client.
+ *
+ * @param client The client that should receive it.
+ * @param execution The execution to announce.
+ */
+void tkbc_message_script_meta_data_write_to_send_msg_buffer_for_execution(Client *client,
+                                                                           Script_Execution *execution) {
+    if (!execution) {
+        return;
+    }
+    size_t script_count;
+    size_t frames_index;
+    bool script_finished;
+    float script_elapsed;
+    float script_duration;
+    bool times_valid;
+    tkbc_message_script_meta_data_for_execution_values(execution, &script_count, &frames_index, &script_finished,
+                                                       &script_elapsed, &script_duration, &times_valid);
+    tkbc_message_script_meta_data(&t_message, execution->script_id, script_count, frames_index, script_finished,
+                                  script_elapsed, script_duration, times_valid, true);
+    tkbc_write_to_send_msg_buffer(client, t_message);
+    tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+}
+
+/**
+ * @brief Announces to all clients that one script stopped executing, so
+ * they remove just its timeline (the other executions stay).
+ *
+ * @param script_id The script that stopped.
+ */
+void tkbc_message_script_meta_data_write_to_all_send_msg_buffers_for_removed(UUID script_id) {
+    tkbc_message_script_meta_data(&t_message, script_id, 0, 0, true, 0.0f, 0.0f, false, false);
+    tkbc_write_to_all_send_msg_buffers(t_message);
     tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
 }
 
@@ -1410,13 +1571,17 @@ bool tkbc_received_message_handler(Client *client) {
 
             // Send all the scripts to the client
             tkbc_message_script(client, true);
-            // When a script is loaded (playing or paused) the joining client
-            // has to learn the running script id, otherwise it stays in
-            // free-fly mode and its kite would become visible again through
-            // its own SINGLE_KITE_UPDATEs. Send before CLIENTKITES so the
-            // client blanks its view first and then fills it with the
-            // script-only snapshot.
-            if (env->script != NULL) {
+            // The joining client has to learn every executing script (and
+            // its timeline), otherwise it stays in free-fly mode and its
+            // kite would become visible again through its own
+            // SINGLE_KITE_UPDATEs. Send before CLIENTKITES so the client
+            // blanks its view first and then fills it with the
+            // executions-only snapshot.
+            for (size_t i = 0; i < env->script_executions.count; ++i) {
+                tkbc_message_script_meta_data_write_to_send_msg_buffer_for_execution(
+                    client, &env->script_executions.elements[i]);
+            }
+            if (env->script_executions.count == 0 && env->script != NULL && env->frames != NULL) {
                 tkbc_message_script_meta_data_write_to_send_msg_buffer(client, env->script->id, env->script->count,
                                                                        env->frames->frames_index, env->script_finished);
             }
@@ -1496,6 +1661,7 @@ bool tkbc_received_message_handler(Client *client) {
             size_t kite_id;
             UUID texture_id;
             UUID inline_texture_id;
+            UUID wire_owner_script_id;
             int texture_width, texture_height, texture_format, texture_data_size = 0;
             Space *data_space = space_get_tspace();
             unsigned char *texture_data = NULL;
@@ -1506,11 +1672,12 @@ bool tkbc_received_message_handler(Client *client) {
             if (!tkbc_parse_message_kite_value(&reader, &kite_id, &x, &y, &angle, &color, &texture_id, &texture_width,
                                                &texture_height, &texture_format, data_space, &texture_data,
                                                &texture_data_size, &inline_texture_id, &is_reversed, &is_active,
-                                               &is_script_kite, &is_dual_line)) {
+                                               &is_script_kite, &is_dual_line, &wire_owner_script_id)) {
 
                 space_reset_tspace();
                 goto err;
             }
+            (void) wire_owner_script_id;
 
             // The clients send their own kite id, but only the authenticated id
             // of the connection is trusted for the ghost separation.
@@ -1562,7 +1729,7 @@ bool tkbc_received_message_handler(Client *client) {
             // the old script. Without the reverse guard those updates would
             // reactivate the old script kites on the server and, through the
             // rebroadcast, on every other client as well.
-            if ((env->script != NULL) != state->is_script_kite) {
+            if (tkbc_has_active_script_execution(env) != state->is_script_kite) {
                 is_active = false;
             }
             // Pass the real source id through to the ownership check. With
@@ -1575,8 +1742,12 @@ bool tkbc_received_message_handler(Client *client) {
             // decides whether a remote edit becomes a ghost. Passing zero keeps
             // the server from creating client-side ghost states while still
             // applying the ownership check above.
+            // The wire owner is deliberately not passed on: the server
+            // generated these kites itself, so their recorded owner (and
+            // the local membership fallback) is authoritative here.
             tkbc_assign_values_to_kitestate_from_source(state, x, y, angle, color, texture_id, is_reversed, is_active,
-                                                        is_script_kite, (ssize_t) claimed_source_kite_id, 0);
+                                                        is_script_kite, (ssize_t) claimed_source_kite_id, 0,
+                                                        tkbc_uuid_nil());
 
             if (!tkbc_message_kite_value_write_to_all_send_msg_buffers_except(kite_id, (size_t) client->kite_id,
                                                                               client->socket_id)) {
@@ -1687,23 +1858,49 @@ bool tkbc_received_message_handler(Client *client) {
         } break;
         case MESSAGE_SCRIPT_TOGGLE: {
             // The script associated kites don't have to be toggled in visibility,
-            // because you want to be able to pause the script.
-            tkbc_toggle_script_execution(env);
+            // because you want to be able to pause the script. An empty
+            // payload toggles every execution together; a uuid toggles just
+            // that one.
+            UUID toggle_script_id = tkbc_uuid_nil();
+            bool toggle_one = false;
+            if (reader.i < reader.count) {
+                if (!tkbc_message_read_uuid(&reader, &toggle_script_id)) {
+                    goto err;
+                }
+                toggle_one = !tkbc_uuid_is_nil(toggle_script_id);
+            }
+
+            if (toggle_one) {
+                tkbc_toggle_script_execution_by_id(env, toggle_script_id);
+            } else {
+                tkbc_toggle_all_script_executions(env);
+            }
 
             // Broadcast so all clients (including sender) update local UI state.
             {
-                tkbc_message_append_script_toggle(&t_message, space_get_tspace());
+                if (toggle_one) {
+                    tkbc_message_append_script_toggle_for(&t_message, space_get_tspace(), toggle_script_id);
+                } else {
+                    tkbc_message_append_script_toggle(&t_message, space_get_tspace());
+                }
                 tkbc_write_to_all_send_msg_buffers(t_message);
                 tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
             }
-            // Also broadcast authoritative play/pause state.
-            if (env->script && env->frames) {
-                tkbc_message_script_meta_data_write_to_all_send_msg_buffers(
-                    env->script->id, env->script->count, env->frames->frames_index, env->script_finished);
-            } else if (!tkbc_uuid_is_nil(env->server_script_id)) {
-                tkbc_message_script_meta_data_write_to_all_send_msg_buffers(
-                    env->server_script_id, env->server_script_frames_count, env->server_script_frames_index,
-                    env->script_finished);
+            // Also broadcast the authoritative play/pause state per execution.
+            if (toggle_one) {
+                Script_Execution *execution = tkbc_find_script_execution(env, toggle_script_id);
+                if (execution) {
+                    tkbc_message_script_meta_data_write_to_all_send_msg_buffers_for_execution(execution);
+                }
+            } else {
+                for (size_t i = 0; i < env->script_executions.count; ++i) {
+                    tkbc_message_script_meta_data_write_to_all_send_msg_buffers_for_execution(
+                        &env->script_executions.elements[i]);
+                }
+                if (env->script_executions.count == 0 && env->script && env->frames) {
+                    tkbc_message_script_meta_data_write_to_all_send_msg_buffers(
+                        env->script->id, env->script->count, env->frames->frames_index, env->script_finished);
+                }
             }
 
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "SCRIPT_TOGGLE\n");
@@ -2050,7 +2247,7 @@ int main(int argc, char *argv[]) {
         }
 
         int timeout = -1;  // Infinite
-        if (!tkbc_script_finished(env) && env->script != NULL) {
+        if (tkbc_any_script_execution_playing(env)) {
             timeout = 0;
         }
         int poll_err = tkbc_poll(timeout);
@@ -2076,7 +2273,7 @@ int main(int argc, char *argv[]) {
                 if (write_poll_err == -1) {
                     break;
                 }
-                if (write_poll_err > 0 && !tkbc_script_finished(env)) {
+                if (write_poll_err > 0 && tkbc_any_script_execution_playing(env)) {
                     tkbc_socket_handling();
                 }
             }
@@ -2168,7 +2365,37 @@ bool tkbc_base_execution(void) {
         return false;
     }
 
-    if (!tkbc_script_finished(env) && env->script != NULL) {
+    // Advance every playing execution by this tick. Each execution whose
+    // timeline index (or finished flag) changed announces its new meta
+    // data; one CLIENTKITES snapshot then carries all executing kites.
+    bool ticked_any = false;
+    for (size_t i = 0; i < env->script_executions.count; ++i) {
+        Script_Execution *execution = &env->script_executions.elements[i];
+        if (execution->finished) {
+            continue;
+        }
+        ticked_any = true;
+        if (tkbc_tick_script_execution(env, execution)) {
+            tkbc_message_script_meta_data_write_to_all_send_msg_buffers_for_execution(execution);
+            if (execution->finished) {
+                // Natural end of this script: stay paused in script mode on
+                // its final frame (video-like), like before. Termination is
+                // explicit only via removing the execution. No FINISHED
+                // broadcast, no visibility change; the other executions
+                // keep playing.
+                tkbc_fprintf(stderr, "INFO", "A script has finished successfully. Staying in script mode.\n");
+            }
+        }
+    }
+
+    if (ticked_any) {
+        tkbc_sync_legacy_view_to_focused_execution(env);
+        tkbc_message_clientkites_write_to_all_send_msg_buffers(false);
+        return true;
+    }
+
+    // Legacy single loaded script without an execution entry.
+    if (!tkbc_script_finished(env) && env->script != NULL && env->frames != NULL) {
         size_t bindex = env->frames->frames_index;
         tkbc_script_update_frames(env);
 
@@ -2179,14 +2406,6 @@ bool tkbc_base_execution(void) {
         }
 
         tkbc_message_clientkites_write_to_all_send_msg_buffers(false);
-
-        if (tkbc_script_finished(env)) {
-            // Natural end of the script: stay paused in script mode on the
-            // final frame (video-like). Termination is explicit only via the
-            // NO SCRIPT button (SCRIPT_NEXT with nil id), which unloads and
-            // flips visibility. No FINISHED broadcast, no visibility change.
-            tkbc_fprintf(stderr, "INFO", "The script has finished successfully. Staying in script mode.\n");
-        }
         return true;
     }
 

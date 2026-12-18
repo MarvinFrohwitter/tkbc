@@ -572,6 +572,42 @@ typedef struct {
 } UUIDs;              // A dynamic array collection that holds script ids (UUIDs).
 
 /**
+ * @brief One currently executing script (or, on an online client, the mirror
+ * of one the server executes). Several executions run at the same time, each
+ * with its own playback state and its own timeline bar, like the music
+ * tracks. There is at most one entry per script id: confirming an already
+ * executing script restarts it instead of adding a second entry. An entry
+ * being present also means its timeline bar is shown on every client.
+ */
+typedef struct {
+    UUID script_id;      // The script this execution runs.
+    bool finished;       // Paused/at the final frame (the per-script script_finished).
+    size_t frames_index; // Current timeline block index of this execution.
+    size_t frames_count; // Total timeline blocks of this execution.
+    bool mirror_only;    // True on an online client: the server executes this
+                         // script and only mirrors index/times here. False
+                         // where this side executes it (server, offline).
+
+    float elapsed;       // Script seconds at frames_index (server mirror).
+    float duration;      // Total script seconds (server mirror).
+    bool times_valid;    // True when elapsed/duration came from the server.
+
+    double quit_duration;  // Per-execution QUIT countdown (mirrors global_quit).
+    bool quit_active;
+
+    bool pending_toggle;     // UI requested a play/pause toggle of this execution.
+    bool bar_interaction;    // The user is scrubbing this execution's timeline.
+    Rectangle bar_base;      // This execution's timeline bar rectangle.
+    Rectangle bar_front;     // The played part of this execution's bar.
+} Script_Execution;
+
+typedef struct {
+    Script_Execution *elements;  // The dynamic array of executing scripts, in start order.
+    size_t count;
+    size_t capacity;
+} Script_Executions;
+
+/**
  * @brief Microphone recording state of a placeholder mic track.
  *
  * A mic placeholder is a Music_Track created by the audio menu's plus button
@@ -890,6 +926,15 @@ typedef struct {
 
     bool new_script_selected;      // Representation if a user has selected a new
                                    // script in the UI.
+    Script_Executions script_executions;  // All scripts executing right now (authoritative on
+                                          // the server/offline, mirror on an online client).
+                                          // Presence also means: show this script's timeline.
+    size_t focused_execution;             // Index into script_executions the legacy single-script
+                                          // views (script/frames/server_script_*) mirror. Only
+                                          // valid while < script_executions.count.
+    UUIDs pending_script_execution_adds;     // Execution additions queued for the server.
+    UUIDs pending_script_execution_removes;  // Execution removals queued for the server.
+    bool pending_script_execution_clear;     // A remove-all execution change is queued.
     UUIDs pending_script_deletes;  // Scripts deleted locally whose deletion still has to be announced to the server via
                                    // MESSAGE_SCRIPT_DELETE.
     UUIDs pending_script_updates;  // Scripts the user explicitly re-sent from the script menu. The client deletes

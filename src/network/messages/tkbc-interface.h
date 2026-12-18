@@ -6,6 +6,15 @@
 // Image encodings used by the wire "image" block.
 #define TKBC_IMAGE_ENCODING_PNG 1
 
+// What a MESSAGE_SCRIPT_NEXT asks the server to do with its execution list.
+// Several scripts execute at the same time; ADD appends (or restarts) one
+// execution without touching the others, REMOVE stops one, CLEAR stops all.
+typedef enum {
+    SCRIPT_EXECUTION_ADD = 0,
+    SCRIPT_EXECUTION_REMOVE = 1,
+    SCRIPT_EXECUTION_CLEAR = 2,
+} Script_Execution_Action;
+
 // name -> payload, see the PROTOCOL section below for the wire format.
 typedef enum {
     MESSAGE_ZERO = 0,
@@ -111,6 +120,12 @@ typedef enum {
 //   bool   is_reversed
 //   bool   is_active
 //   bool   is_script_kite
+//   uuid   owner_script_id   the script that generated this kite (nil for
+//                              free-fly kites). Kite ids are per-side, so the
+//                              owner cannot be derived from local scripts on
+//                              the receiving side; it travels with the kite
+//                              value so stale-edit/ghost checks stay correct
+//                              with several scripts executing at once.
 //
 // A "frames node" is one collection of the original (non-upscaled)
 // script timeline. Nodes nest: a parallel (SET) node may contain frame
@@ -296,6 +311,15 @@ typedef enum {
  * MESSAGE_SCRIPT_META_DATA -> uuid script_id -> uint64 script_count -> uint64 frames_index
  *                          -> bool script_finished
  *                          -> [ f32 script_elapsed -> f32 script_duration ]
+ *                          -> bool executing
+ *
+ * One message describes one execution of the server's execution list.
+ * Several scripts execute at the same time, each with its own meta data
+ * (and its own timeline bar on the clients). executing tells whether the
+ * named script is executing after this message: true upserts its timeline,
+ * false removes just that one timeline. The nil uuid clears the whole
+ * list. The trailing bool is optional for older senders and defaults to
+ * "executing" for a non-nil id.
  *
  * The bracketed timestamps are optional trailing fields (seconds at
  * frames_index and in total, derived by the server from the executing
@@ -308,18 +332,25 @@ typedef enum {
 /**
  *
  * MESSAGE_SCRIPT_TOGGLE:
+ * Toggles play/pause of one execution, or of every execution when the
+ * payload is empty (the combined transport / toggle key).
  *
  *****
  * MESSAGE_SCRIPT_TOGGLE -> (empty payload)
+ * MESSAGE_SCRIPT_TOGGLE -> uuid script_id
  *****
  */
 
 /**
  *
  * MESSAGE_SCRIPT_NEXT:
+ * Changes the server's execution list without replacing it: ADD starts (or
+ * restarts) the named script alongside the already executing ones, REMOVE
+ * stops just the named one, CLEAR stops all of them (script_id nil). A
+ * payload of only a uuid (older senders) means ADD.
  *
  *****
- * MESSAGE_SCRIPT_NEXT -> uuid script_id
+ * MESSAGE_SCRIPT_NEXT -> uint8 action -> uuid script_id
  *****
  */
 
@@ -327,12 +358,15 @@ typedef enum {
  *
  * MESSAGE_SCRIPT_SCRUB: absolute timeline jump for continuous scrubbing.
  *
- * The client maps its mouse X onto the (upscaled, per-tick) timeline and
- * sends the target frames_index. The server jumps via tkbc_scrub_to_index,
- * so every animation tick in between keyframes is reachable like in a video.
+ * The client maps its mouse X onto the (upscaled, per-tick) timeline of the
+ * one execution whose bar is dragged and sends that script's id together
+ * with the target frames_index. The server jumps that execution via
+ * tkbc_scrub_to_index, so every animation tick in between keyframes is
+ * reachable like in a video. A payload of only the index (older senders)
+ * targets the focused execution.
  *
  *****
- * MESSAGE_SCRIPT_SCRUB -> uint64 target_frames_index
+ * MESSAGE_SCRIPT_SCRUB -> uuid script_id -> uint64 target_frames_index
  *****
  */
 
@@ -340,7 +374,7 @@ typedef enum {
  *
  * MESSAGE_SCRIPT_FINISHED: no longer sent on natural end (kept for protocol
  * compatibility). A finished script stays paused in script mode; only an
- * explicit NO SCRIPT (SCRIPT_NEXT with nil id) terminates execution.
+ * explicit removal (SCRIPT_NEXT REMOVE/CLEAR) terminates its execution.
  *
  *****
  * MESSAGE_SCRIPT_FINISHED -> (empty payload)

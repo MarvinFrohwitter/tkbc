@@ -35,6 +35,7 @@ bool tkbc_messages_script_delete(Env *env, Message *reader, Client *client) {
         return false;
     }
 
+    bool was_executing = tkbc_script_id_is_executing(env, script_id);
     int ok = tkbc_unload_script_from_memory(env, script_id);
     if (ok == 1) {
         tkbc_fprintf(stderr, "WARNING", "SCRIPT_DELETE: script id not found, nothing to delete.\n");
@@ -57,12 +58,17 @@ bool tkbc_messages_script_delete(Env *env, Message *reader, Client *client) {
         tkbc_write_to_all_send_msg_buffers_except(message, client->socket_id);
         space_reset_tspace();
 
-        if (ok == -1) {
+        if (was_executing) {
             // Announce the unload before the deselections below. Otherwise a
             // receiving client can still see the deleted script kites as
             // active and answer a deselection with an update for a kite the
-            // server has already removed.
-            tkbc_message_script_meta_data_write_to_all_send_msg_buffers(tkbc_uuid_nil(), 0, 0, true);
+            // server has already removed. With other scripts still
+            // executing only this script's timeline is removed.
+            if (env->script_executions.count == 0) {
+                tkbc_message_script_meta_data_write_to_all_send_msg_buffers(tkbc_uuid_nil(), 0, 0, true);
+            } else {
+                tkbc_message_script_meta_data_write_to_all_send_msg_buffers_for_removed(script_id);
+            }
         }
     }
 
@@ -72,6 +78,7 @@ bool tkbc_messages_script_delete(Env *env, Message *reader, Client *client) {
     tkbc_server_clear_missing_kite_selections(true, -1);
 #else
     (void) client;
+    (void) was_executing;
 #endif
 
     tkbc_fprintf(stderr, "MESSAGEHANDLER", "SCRIPT_DELETE\n");

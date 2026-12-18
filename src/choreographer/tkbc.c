@@ -315,6 +315,18 @@ void tkbc_destroy_env(Env *env) {
     env->pending_script_updates.elements = NULL;
     env->pending_script_updates.count = 0;
     env->pending_script_updates.capacity = 0;
+    free(env->script_executions.elements);
+    env->script_executions.elements = NULL;
+    env->script_executions.count = 0;
+    env->script_executions.capacity = 0;
+    free(env->pending_script_execution_adds.elements);
+    env->pending_script_execution_adds.elements = NULL;
+    env->pending_script_execution_adds.count = 0;
+    env->pending_script_execution_adds.capacity = 0;
+    free(env->pending_script_execution_removes.elements);
+    env->pending_script_execution_removes.elements = NULL;
+    env->pending_script_execution_removes.count = 0;
+    env->pending_script_execution_removes.capacity = 0;
     tkbc_live_editor_clear_actions(env);
     space_free_space(&env->live_editor.actions_space);
     space_free_space(&env->live_editor.ui_space);
@@ -1526,7 +1538,7 @@ void tkbc_draw_ghost_kites(Env *env) {
  * @param env The global state of the application.
  */
 void tkbc_update_kites_for_resize_window(Env *env) {
-    if (!env->script_finished) {
+    if (tkbc_any_script_execution_playing(env)) {
         return;
     }
 

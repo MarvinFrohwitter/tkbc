@@ -467,7 +467,7 @@ Test ghost_remote_edit_ignored_without_loaded_script(void) {
     // script active the edit must neither revive the old script kite nor
     // create a ghost for it.
     tkbc_assign_values_to_kitestate_from_source(&target, 500.0f, 600.0f, 60.0f, target.kite->body_color,
-                                                target.kite->texture_id, false, true, true, 7, 2);
+                                                target.kite->texture_id, false, true, true, 7, 2, tkbc_uuid_nil());
 
     cassert_size_t_eq(test_env.ghost_kites.count, (size_t) 0);
     cassert_bool_eq(target.is_active, false);
@@ -490,13 +490,13 @@ Test ghost_remote_edit_needs_active_target(void) {
     // Normal script playback: an active script kite with two controllers gets
     // a ghost for the remote client.
     tkbc_assign_values_to_kitestate_from_source(&target, 300.0f, 400.0f, 30.0f, target.kite->body_color,
-                                                target.kite->texture_id, false, true, true, 7, 2);
+                                                target.kite->texture_id, false, true, true, 7, 2, tkbc_uuid_nil());
     cassert_size_t_eq(test_env.ghost_kites.count, (size_t) 1);
 
     // A hidden target must not gain another ghost from a stale edit.
     target.is_active = false;
     tkbc_assign_values_to_kitestate_from_source(&target, 500.0f, 600.0f, 60.0f, target.kite->body_color,
-                                                target.kite->texture_id, false, true, true, 7, 2);
+                                                target.kite->texture_id, false, true, true, 7, 2, tkbc_uuid_nil());
     cassert_size_t_eq(test_env.ghost_kites.count, (size_t) 1);
 
     tkbc_destroy_kite_array(&test_env.ghost_kites);
@@ -521,7 +521,7 @@ Test ghost_remote_edit_ignored_after_script_change(void) {
     // has already switched to script 42, that late edit must neither revive the
     // old kite nor create a new ghost for it.
     tkbc_assign_values_to_kitestate_from_source(&target, 500.0f, 600.0f, 60.0f, target.kite->body_color,
-                                                 target.kite->texture_id, false, true, true, 7, 2);
+                                                 target.kite->texture_id, false, true, true, 7, 2, tkbc_uuid_nil());
 
     cassert_bool_eq(target.is_active, false);
     cassert_bool_eq(target.is_kite_input_handler_active, false);
@@ -554,7 +554,7 @@ Test ghost_remote_edit_ignored_after_server_script_change(void) {
     // honored by the ownership check, otherwise the server reactivates the old
     // kite and the next CLIENTKITES snapshot shows it on every client.
     tkbc_assign_values_to_kitestate_from_source(&target, 500.0f, 600.0f, 60.0f, target.kite->body_color,
-                                                 target.kite->texture_id, false, true, true, 7, 2);
+                                                 target.kite->texture_id, false, true, true, 7, 2, tkbc_uuid_nil());
 
     cassert_bool_eq(target.is_active, false);
     cassert_bool_eq(target.is_kite_input_handler_active, false);
@@ -564,6 +564,113 @@ Test ghost_remote_edit_ignored_after_server_script_change(void) {
 
     tkbc_destroy_kite_array(&test_env.ghost_kites);
     free(target.kite);
+    env = saved_env;
+    return test;
+}
+
+Test ghost_wire_owner_governs_stale_edits_across_executions(void) {
+    Test test = cassert_init_test("tkbc_assign_values_to_kitestate_from_source(wire owner across executions)");
+
+    Env *saved_env = env;
+    Env test_env = {0};
+    env = &test_env;
+
+    UUID id_a = tkbc_uuid_from_number(61);
+    UUID id_b = tkbc_uuid_from_number(62);
+
+    // Script A (owning kite 21) is known locally, but with per-side kite ids
+    // the snapshot kite below is NOT part of A's local id set derivation via
+    // the focused script: B is focused, so a focused-script fallback would
+    // tag the kite with B. The wire owner (A) must win instead.
+    Script script_a = {0};
+    script_a.id = id_a;
+    tkbc_dap(&script_a.owned_kite_ids, (Id) 21);
+    tkbc_dap(&test_env.scripts, script_a);
+
+    Script_Execution entry_a = {0};
+    entry_a.script_id = id_a;
+    entry_a.mirror_only = true;
+    tkbc_dap(&test_env.script_executions, entry_a);
+    Script_Execution entry_b = {0};
+    entry_b.script_id = id_b;
+    entry_b.mirror_only = true;
+    tkbc_dap(&test_env.script_executions, entry_b);
+    test_env.focused_execution = 1;  // B focused
+    test_env.server_script_id = id_b;
+
+    Kite_State target = ghost_test_target(21);
+    cassert_bool_eq(tkbc_uuid_is_nil(target.owner_script_id), true);
+    tkbc_dap(&test_env.kite_array, target);
+    Kite_State *state = &test_env.kite_array.elements[0];
+
+    // Snapshot assign carrying wire owner A: owner becomes A, not focused B.
+    tkbc_assign_values_to_kitestate_from_source(state, 200.0f, 200.0f, 20.0f, state->kite->body_color,
+                                                state->kite->texture_id, false, true, true, -1, 0, id_a);
+    cassert_bool_eq(tkbc_uuid_equals(state->owner_script_id, id_a), true);
+
+    // The kite value round-trips the owner: append (as the server snapshot
+    // writer does) and parse it back.
+    {
+        Space space = {0};
+        space_init_capacity(&space, 1024);
+        Message message = {0};
+        cassert_bool_eq(tkbc_message_append_clientkite(21, &message, &space), true);
+        Message reader = {0};
+        reader.elements = message.elements;
+        reader.count = message.count;
+        size_t parsed_id = 0;
+        float px = 0, py = 0, pangle = 0;
+        Color pcolor = {0};
+        UUID ptexture = tkbc_uuid_nil();
+        UUID pinline = tkbc_uuid_nil();
+        UUID powner = tkbc_uuid_nil();
+        bool prev = false, pact = false, pscript = false, pdual = false;
+        int tw = 0, th = 0, tf = 0, tds = 0;
+        unsigned char *tdata = NULL;
+        cassert_bool_eq(tkbc_parse_message_kite_value(&reader, &parsed_id, &px, &py, &pangle, &pcolor, &ptexture,
+                                                      &tw, &th, &tf, &space, &tdata, &tds, &pinline, &prev, &pact,
+                                                      &pscript, &pdual, &powner),
+                        true);
+        cassert_size_t_eq(parsed_id, (size_t) 21);
+        cassert_bool_eq(tkbc_uuid_equals(powner, id_a), true);
+        space_free_space(&space);
+    }
+
+    // While A executes, a remote edit with two controllers ghosts correctly
+    // and leaves the original kite where this client controls it.
+    tkbc_assign_values_to_kitestate_from_source(state, 500.0f, 600.0f, 60.0f, state->kite->body_color,
+                                                state->kite->texture_id, false, true, true, 7, 2, id_a);
+    cassert_size_t_eq(test_env.ghost_kites.count, (size_t) 1);
+    cassert_float_eq(state->kite->center.x, 111.0f);
+
+    // Stopping A removes its execution and its ghosts; B keeps executing.
+    cassert_bool_eq(tkbc_remove_script_execution(&test_env, id_a), true);
+    cassert_size_t_eq(test_env.script_executions.count, (size_t) 1);
+    cassert_size_t_eq(test_env.ghost_kites.count, (size_t) 0);
+
+    // A late remote edit for A's kite is stale now: no ghost is recreated
+    // and the kite is not revived (this is what made foreign kites appear
+    // after removing a non-last timeline when the owner was mistagged).
+    tkbc_assign_values_to_kitestate_from_source(state, 500.0f, 600.0f, 60.0f, state->kite->body_color,
+                                                state->kite->texture_id, false, true, true, 7, 2, id_a);
+    cassert_size_t_eq(test_env.ghost_kites.count, (size_t) 0);
+    cassert_bool_eq(state->is_active, false);
+    cassert_float_eq(state->kite->center.x, 111.0f);
+
+    // A tick snapshot generated before the removal but delivered after it
+    // (the originating client's X-click race) must not revive the kite
+    // either, even though snapshots carry is_active=true on the wire.
+    tkbc_assign_values_to_kitestate_from_source(state, 999.0f, 999.0f, 90.0f, state->kite->body_color,
+                                                state->kite->texture_id, false, true, true, -1, 0, id_a);
+    cassert_size_t_eq(test_env.ghost_kites.count, (size_t) 0);
+    cassert_bool_eq(state->is_active, false);
+    cassert_float_eq(state->kite->center.x, 111.0f);
+
+    free(test_env.scripts.elements[0].owned_kite_ids.elements);
+    free(test_env.scripts.elements);
+    free(test_env.script_executions.elements);
+    tkbc_destroy_kite_array(&test_env.kite_array);
+    tkbc_destroy_kite_array(&test_env.ghost_kites);
     env = saved_env;
     return test;
 }
@@ -802,6 +909,7 @@ void tkbc_test_kite_array(Tests *tests) {
     cassert_dap(tests, ghost_remote_edit_needs_active_target());
     cassert_dap(tests, ghost_remote_edit_ignored_after_script_change());
     cassert_dap(tests, ghost_remote_edit_ignored_after_server_script_change());
+    cassert_dap(tests, ghost_wire_owner_governs_stale_edits_across_executions());
     cassert_dap(tests, script_delete_clears_ghosts_of_running_script());
     cassert_dap(tests, kite_array_move_up_and_down());
     cassert_dap(tests, kite_array_move_rejects_invalid_indices());

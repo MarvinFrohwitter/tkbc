@@ -313,24 +313,51 @@ void tkbc_draw_ui(Env *env) {
     // same visibility state.
     tkbc_ui_bottom_bars_update_visibility(env);
 
-    if ((env->frames || !tkbc_uuid_is_nil(env->server_script_id)) &&
+    if ((env->frames || !tkbc_uuid_is_nil(env->server_script_id) || env->script_executions.count > 0) &&
         !(env->menus_interaction || env->keymaps_interaction)) {
-        // A script is currently executing.
+        // One or more scripts are currently executing: draw one timeline
+        // bar per execution, stacked above the music bars.
 
-        if (!tkbc_uuid_is_nil(env->server_script_id)) {
-            //
-            // NOTE: This realise on the fact that server_script_id will just be set
-            // on a client and not a no server related client.
-            //
-            // This is in a .c file so a preprocessor macro would just work if it is
-            // passed to the compiler directly. In this case a dependency on a custom
-            // macro form a client reduces the freedom of the client choosing it.
-            //
-            // Marvin Frohwitter 10.08.2025
-
-            tkbc_ui_timeline(env, env->server_script_frames_index, env->server_script_frames_count);
-        } else {
-            tkbc_ui_timeline(env, env->frames->frames_index, env->script->count);
+        if (env->script_executions.count > 0) {
+            // Iterate over a snapshot of the execution ids with snapshot
+            // slots taken at frame start. Clicking a bar's X button removes
+            // its execution mid-frame; without the snapshot the next
+            // execution would shift into the removed bar's slot and the
+            // same still-pressed mouse button would immediately hit its X
+            // button too, removing script after script in one click. With
+            // snapshot slots the remaining bars keep their frame-start
+            // positions for this frame and compact again next frame.
+            UUIDs snapshot = {0};
+            for (size_t i = 0; i < env->script_executions.count; ++i) {
+                tkbc_dap(&snapshot, env->script_executions.elements[i].script_id);
+            }
+            for (size_t slot = 0; slot < snapshot.count; ++slot) {
+                Script_Execution *execution = tkbc_find_script_execution(env, snapshot.elements[slot]);
+                if (execution) {
+                    tkbc_ui_timeline(env, execution, slot, slot == 0);
+                }
+            }
+            free(snapshot.elements);
+        } else if (!tkbc_uuid_is_nil(env->server_script_id)) {
+            // Legacy mirror without an entry (directly set server view).
+            Script_Execution legacy = {0};
+            legacy.script_id = env->server_script_id;
+            legacy.finished = env->script_finished;
+            legacy.frames_index = env->server_script_frames_index;
+            legacy.frames_count = env->server_script_frames_count;
+            legacy.elapsed = env->server_script_elapsed;
+            legacy.duration = env->server_script_duration;
+            legacy.times_valid = env->server_script_times_valid;
+            legacy.mirror_only = true;
+            tkbc_ui_timeline(env, &legacy, 0, true);
+        } else if (env->frames && env->script) {
+            // Legacy loaded script without an entry (directly loaded).
+            Script_Execution legacy = {0};
+            legacy.script_id = env->script->id;
+            legacy.finished = env->script_finished;
+            legacy.frames_index = env->frames->frames_index;
+            legacy.frames_count = env->script->count;
+            tkbc_ui_timeline(env, &legacy, 0, true);
         }
     }
 
@@ -1736,10 +1763,10 @@ static size_t tkbc_script_menu_delete_selected(Env *env) {
         // the id is taken before and every further iteration searches from
         // scratch again.
         UUID deleted_script_id = env->scripts.elements[marked_box].id;
-        // Only deleting the running script may switch the view. Deleting any
-        // other script must not unload the script that is currently displayed.
-        if ((env->script && tkbc_uuid_equals(env->script->id, deleted_script_id)) ||
-            tkbc_uuid_equals(env->server_script_id, deleted_script_id)) {
+        // Only deleting an executing script may switch the view. Deleting
+        // any other script must not unload a script that is currently
+        // displayed/executing.
+        if (tkbc_script_id_is_executing(env, deleted_script_id)) {
             deleted_running_script = true;
         }
         // tkbc_delete_script() unloads locally and queues the deletion for
@@ -1750,9 +1777,12 @@ static size_t tkbc_script_menu_delete_selected(Env *env) {
     }
 
     if (deleted > 0) {
-        // Queue the "no script" switch only when the displayed script was
-        // removed. It is sent immediately while the menu stays open.
-        env->new_script_selected = deleted_running_script;
+        // Queue the execution switch only when an executing script was
+        // removed (its execution stops with the deletion). It is sent
+        // immediately while the menu stays open.
+        if (deleted_running_script) {
+            env->new_script_selected = true;
+        }
         env->script_menu_mouse_interaction_box = -1;
         env->script_menu_mouse_interaction = false;
         env->script_menu_selection_anchor = -1;
@@ -2594,8 +2624,14 @@ bool tkbc_ui_script_menu(Env *env) {
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, outer_script_box)) {
         DrawRectangleRounded(outer_script_box, 1, 10, TKBC_UI_PURPLE_ALPHA);
 
-        tkbc_unload_script(env);
-        tkbc_change_visibility_to_non_script_kites(env);
+        // NO SCRIPT stops every executing script (like NO AUDIO hides every
+        // music timeline). Offline the executions are cleared locally;
+        // online the clear is queued for the server, which broadcasts it to
+        // every client.
+        if (!offline_mode) {
+            tkbc_queue_script_execution_clear(env);
+        }
+        tkbc_clear_script_executions(env);
         // The server broadcasts the unload as well, but drop the local ghosts
         // right away so no dimmed copy of the just unloaded script kites can
         // be drawn while those messages are still in flight.
@@ -2635,13 +2671,37 @@ bool tkbc_ui_script_menu(Env *env) {
             // TODO: Display an icon on the left of the selection that does not reset
             // it if clicked.
 
-            Script *target = &env->scripts.elements[env->script_menu_mouse_interaction_box];
-            if (offline_mode) {
-                if (double_click_confirm) {
-                    tkbc_load_script_id(env, target->id, false);
+            // CONFIRM adds every marked script to the execution list (the
+            // activated row when nothing is marked) without unloading the
+            // scripts that are already executing; a double click adds just
+            // its row, keeping the current positions instead of a fresh
+            // load. Offline the executions start locally, online they are
+            // queued for the server, which broadcasts execution changes to
+            // every client.
+            if (double_click_confirm) {
+                UUID target_id = env->scripts.elements[env->script_menu_mouse_interaction_box].id;
+                if (offline_mode) {
+                    tkbc_add_script_execution(env, target_id, false);
                 } else {
-                    tkbc_load_script_id(env, target->id, true);
+                    tkbc_queue_script_execution_add(env, target_id);
                 }
+            } else {
+                tkbc_script_menu_add__script_menu_mouse_interaction_box__to_selected_scripts_if_not_other_selection_exists(
+                    env);
+                UUIDs targets = {0};
+                for (size_t si = 0; si < env->scripts.count; ++si) {
+                    if (env->scripts.elements[si].selected) {
+                        tkbc_dap(&targets, env->scripts.elements[si].id);
+                    }
+                }
+                for (size_t ti = 0; ti < targets.count; ++ti) {
+                    if (offline_mode) {
+                        tkbc_add_script_execution(env, targets.elements[ti], true);
+                    } else {
+                        tkbc_queue_script_execution_add(env, targets.elements[ti]);
+                    }
+                }
+                free(targets.elements);
             }
             tkbc_ui_close_menus(env);
             env->keymaps_interaction = false;
@@ -5107,24 +5167,23 @@ void tkbc_set_colorizer_texture_insted_of_texture_id(Kite_States *kite_array, UU
 }
 
 static bool tkbc_ui_script_timeline_visible(Env *env) {
-    return !env->script_setup && ((env->frames && env->script && env->script->count > 0) ||
-                                  (!tkbc_uuid_is_nil(env->server_script_id) && env->server_script_frames_count > 0));
+    return !env->script_setup && (env->script_executions.count > 0 ||
+                                   (env->frames && env->script && env->script->count > 0) ||
+                                   (!tkbc_uuid_is_nil(env->server_script_id) && env->server_script_frames_count > 0));
 }
 
 /**
- * @brief Returns the id of the script the timeline displays.
- *
- * Online that is the script the server executes, offline the loaded script.
- * The nil uuid means there is no deletable script behind the timeline.
+ * @brief The amount of script timeline bars drawn: one per execution, or
+ * the single legacy script when it has no entry yet.
  */
-static UUID tkbc_ui_timeline_script_id(Env *env) {
-    if (!tkbc_uuid_is_nil(env->server_script_id)) {
-        return env->server_script_id;
+static size_t tkbc_ui_visible_script_count(Env *env) {
+    if (env->script_executions.count > 0) {
+        return env->script_executions.count;
     }
-    if (env->script) {
-        return env->script->id;
-    }
-    return tkbc_uuid_nil();
+    return ((env->frames && env->script && env->script->count > 0) ||
+            (!tkbc_uuid_is_nil(env->server_script_id) && env->server_script_frames_count > 0))
+               ? 1
+               : 0;
 }
 
 #define TKBC_UI_BAR_BUTTON_GAP 10.0f
@@ -5462,7 +5521,7 @@ static void tkbc_ui_transport_toggle_all_music(Env *env) {
 
 static void tkbc_ui_transport_toggle_combined(Env *env, bool music_available, bool script_available) {
     bool music_playing = music_available && tkbc_ui_any_music_playing(env);
-    bool script_playing = script_available && !env->script_finished;
+    bool script_playing = script_available && tkbc_any_script_execution_playing(env);
     bool playing = music_playing || script_playing;
 
     if (music_available) {
@@ -5635,6 +5694,9 @@ static void tkbc_ui_bottom_bars_hold_visible(Env *env) {
 void tkbc_ui_bottom_bars_update_visibility(Env *env) {
     if (tkbc_ui_bottom_bars_suppressed(env)) {
         env->timeline_interaction = false;
+        for (size_t i = 0; i < env->script_executions.count; ++i) {
+            env->script_executions.elements[i].bar_interaction = false;
+        }
         for (size_t i = 0; i < env->music_tracks.count; ++i) {
             env->music_tracks.elements[i].bar_interaction = false;
             env->music_tracks.elements[i].volume_interaction = false;
@@ -5704,18 +5766,38 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
         }
     }
 
-    Rectangle script_bar = {0};
-    Vector2 script_center = {0};
+    // One script bar per execution above the music bars: the first
+    // execution sits closest to the music rows, later ones stack above it.
+    size_t script_count = tkbc_ui_visible_script_count(env);
+    bool script_merged = !linked && script_visible && script_count > 1 && tkbc_ui_transport_script_effective(env);
+    Vector2 first_script_center = {0};
+    Vector2 last_script_center = {0};
     float script_radius = 0;
-    if (script_visible) {
-        tkbc_ui_bottom_bar_layout(env, &script_bar, &script_center, &script_radius, music_slot);
+    for (size_t i = 0; i < script_count; ++i) {
+        if (env->script_executions.elements[i].bar_interaction) {
+            any_hover = true;
+        }
+        Rectangle script_bar = {0};
+        Vector2 script_center = {0};
+        float radius = 0;
+        tkbc_ui_bottom_bar_layout(env, &script_bar, &script_center, &radius, music_slot + i);
+        if (i == 0) {
+            first_script_center = script_center;
+        }
+        last_script_center = script_center;
+        script_radius = radius;
         any_hover = any_hover || CheckCollisionPointRec(mouse_pos, script_bar);
-        Vector2 script_delete_center = tkbc_ui_bottom_bar_right_button_center(script_bar, script_radius);
-        any_hover = any_hover || tkbc_ui_circle_button_hit(script_delete_center, script_radius, mouse_pos);
+        Vector2 script_delete_center = tkbc_ui_bottom_bar_right_button_center(script_bar, radius);
+        any_hover = any_hover || tkbc_ui_circle_button_hit(script_delete_center, radius, mouse_pos);
+        if (!linked && !script_merged) {
+            any_hover = any_hover || tkbc_ui_circle_button_hit(script_center, radius, mouse_pos);
+        }
     }
 
     if (music_visible && script_visible) {
-        Rectangle bracket = tkbc_ui_transport_bracket_rect(bottom_music_center, script_center, script_radius);
+        // The outer bracket spans both sub-brackets: bottom music bar to
+        // top script bar (same geometry as tkbc_ui_timeline draws).
+        Rectangle bracket = tkbc_ui_transport_bracket_rect(bottom_music_center, last_script_center, script_radius);
         any_hover = any_hover || tkbc_ui_transport_bracket_hit(bracket, mouse_pos);
     }
     if (music_visible) {
@@ -5724,21 +5806,22 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
         any_hover = any_hover || tkbc_ui_transport_bracket_hit(audio_bracket, mouse_pos);
     }
     if (script_visible) {
-        Rectangle script_bracket = tkbc_ui_transport_bracket_rect_columns(script_center, script_center, script_radius,
-                                                                          TKBC_UI_BRACKET_INNER_COLUMN);
+        Rectangle script_bracket = tkbc_ui_transport_bracket_rect_columns(first_script_center, last_script_center,
+                                                                           script_radius, TKBC_UI_BRACKET_INNER_COLUMN);
         any_hover = any_hover || tkbc_ui_transport_bracket_hit(script_bracket, mouse_pos);
     }
 
     if (linked) {
-        Vector2 merged_center = tkbc_ui_merged_transport_center(script_center, bottom_music_center);
+        Vector2 merged_center = tkbc_ui_merged_transport_center(last_script_center, bottom_music_center);
         any_hover = any_hover || tkbc_ui_circle_button_hit(merged_center, script_radius, mouse_pos);
     } else {
         if (audio_linked) {
             Vector2 merged_audio_center = tkbc_ui_merged_transport_center(top_music_center, bottom_music_center);
             any_hover = any_hover || tkbc_ui_circle_button_hit(merged_audio_center, any_music_radius, mouse_pos);
         }
-        if (script_visible) {
-            any_hover = any_hover || tkbc_ui_circle_button_hit(script_center, script_radius, mouse_pos);
+        if (script_merged) {
+            Vector2 merged_script_center = tkbc_ui_merged_transport_center(first_script_center, last_script_center);
+            any_hover = any_hover || tkbc_ui_circle_button_hit(merged_script_center, script_radius, mouse_pos);
         }
     }
 
@@ -5748,17 +5831,20 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
 }
 
 /**
- * @brief Resolves the script timestamp at one timeline index.
+ * @brief Resolves the script timestamp at one timeline index of one
+ * execution.
  *
- * Offline the loaded script's own frame durations are summed. Online the
- * server-reported times are used when the requested index is the one the
- * server reported; for every other index (the scrub hover preview) the times
- * are taken from the script copy this side received, whose authored blocks
- * are mapped onto the server's upscaled index. The server-reported duration
- * scaled by the index fraction is the last resort when neither the local
- * copy nor an exact server index is available.
+ * Offline (and on the server) the execution's own script frame durations
+ * are summed. For a server-mirrored execution the server-reported times
+ * are used when the requested index is the one the server reported; for
+ * every other index (the scrub hover preview) the times are taken from the
+ * script copy this side received, whose authored blocks are mapped onto
+ * the server's upscaled index. The server-reported duration scaled by the
+ * index fraction is the last resort when neither the local copy nor an
+ * exact server index is available.
  *
  * @param env The global state of the application.
+ * @param execution The execution whose timeline is resolved.
  * @param frames_index The timeline index whose start time is requested.
  *        An index at or past frames_index_count reports the total duration.
  * @param frames_index_count The total amount of timeline indices.
@@ -5766,20 +5852,24 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
  * @param duration Receives the total script seconds.
  * @return True when a timestamp could be resolved, otherwise false.
  */
-static bool tkbc_ui_script_time_at(Env *env, size_t frames_index, size_t frames_index_count, float *elapsed,
-                                   float *duration) {
+static bool tkbc_ui_script_time_at(Env *env, Script_Execution *execution, size_t frames_index,
+                                   size_t frames_index_count, float *elapsed, float *duration) {
     *elapsed = 0.0f;
     *duration = 0.0f;
 
-    if (tkbc_uuid_is_nil(env->server_script_id)) {
-        if (!env->script) {
+    Script *script = execution ? tkbc_find_script_by_id(env, execution->script_id) : env->script;
+    if (!script && !execution) {
+        script = env->script;
+    }
+
+    if (!execution || !execution->mirror_only) {
+        if (!script) {
             return false;
         }
-        tkbc_script_timeline_times(env->script, frames_index, elapsed, duration);
+        tkbc_script_timeline_times(script, frames_index, elapsed, duration);
         return true;
     }
 
-    Script *script = tkbc_find_script_by_id(env, env->server_script_id);
     float local_duration = 0.0f;
     if (script) {
         if (script->count == frames_index_count) {
@@ -5797,10 +5887,10 @@ static bool tkbc_ui_script_time_at(Env *env, size_t frames_index, size_t frames_
         }
     }
 
-    if (env->server_script_times_valid) {
-        *duration = env->server_script_duration;
-        if (frames_index == env->server_script_frames_index) {
-            *elapsed = env->server_script_elapsed;
+    if (execution->times_valid) {
+        *duration = execution->duration;
+        if (frames_index == execution->frames_index) {
+            *elapsed = execution->elapsed;
         } else if (frames_index_count > 0) {
             float progress = tkbc_clamp((float) frames_index / (float) frames_index_count, 0.0f, 1.0f);
             *elapsed = (*duration) * progress;
@@ -5819,37 +5909,69 @@ static bool tkbc_ui_script_time_at(Env *env, size_t frames_index, size_t frames_
 }
 
 /**
- * @brief The function provides the timeline UI slider to change the current
- * displayed frame of a script.
+ * @brief Draws the timeline bar of one script execution and handles its
+ * transport button, X button and scrub arming. Bars stack above the music
+ * bars in execution order. The brackets and merged transport buttons are
+ * only drawn/handled by the first script timeline (first_timeline), so a
+ * click toggles them exactly once per frame.
+ *
+ * @param env The global state of the application.
+ * @param execution The execution whose bar is drawn (may be a temporary
+ * legacy mirror built by the caller).
+ * @param slot_index Bar slot of this execution, snapshotted at frame start
+ * (see tkbc_draw_ui) so a mid-frame removal cannot shift the next bar
+ * under the still-pressed mouse button.
+ * @param first_timeline True for the bottom-most script bar.
+ * @return True when the X button removed this execution, otherwise false.
  */
-void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) {
+bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, bool first_timeline) {
     if (env->script_setup) {
-        return;
+        return false;
     }
+    if (!execution) {
+        return false;
+    }
+
+    size_t frames_index = execution->frames_index;
+    size_t frames_index_count = execution->frames_count;
     if (frames_index_count == 0) {
-        return;
+        return false;
     }
     if (tkbc_ui_bottom_bars_suppressed(env)) {
         env->timeline_interaction = false;
-        return;
+        execution->bar_interaction = false;
+        return false;
     }
     if (!tkbc_ui_bottom_bars_visible(env)) {
         env->timeline_interaction = false;
-        return;
+        execution->bar_interaction = false;
+        return false;
     }
+
+    // Whether this execution is a real list entry (vs. the caller's legacy
+    // mirror) decides where pending toggles/drags go.
+    bool in_list = env->script_executions.count > 0 &&
+                   execution >= &env->script_executions.elements[0] &&
+                   execution < &env->script_executions.elements[env->script_executions.count];
+    Script_Execution *focused_execution = tkbc_focused_script_execution(env);
+    bool is_focused = in_list && focused_execution &&
+                      tkbc_uuid_equals(focused_execution->script_id, execution->script_id);
 
     size_t music_slots = tkbc_ui_visible_music_count(env);
     bool music_visible = music_slots > 0;
     bool linked = env->transport_linked && music_visible;
+    size_t script_count = tkbc_ui_visible_script_count(env);
+    bool script_merged = !linked && script_count > 1 && tkbc_ui_transport_script_effective(env);
 
     Vector2 script_center = {0};
     float script_radius = 0;
-    tkbc_ui_bottom_bar_layout(env, &env->timeline_base, &script_center, &script_radius, music_slots);
+    tkbc_ui_bottom_bar_layout(env, &execution->bar_base, &script_center, &script_radius, music_slots + slot_index);
 
     // The outer bracket spans from the bottom-most music row to the script
-    // timeline, so it links every audio row with the script at once. Inside
-    // it, the script bracket (drawn here) spans only the script row and the
-    // audio bracket (drawn by the music bars) spans only the music rows.
+    // timelines, so it links every audio row with every script at once.
+    // Inside it, the script bracket (drawn here) spans only the script rows
+    // and the audio bracket (drawn by the music bars) spans only the music
+    // rows.
     Rectangle music_bar = {0};
     Vector2 music_center = {0};
     float music_radius = 0;
@@ -5857,91 +5979,125 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
         tkbc_ui_bottom_bar_layout(env, &music_bar, &music_center, &music_radius, 0);
     }
 
-    env->timeline_front.height = env->timeline_base.height;
-    env->timeline_front.x = env->timeline_base.x;
-    env->timeline_front.y = env->timeline_base.y;
+    // First/last script bar centers drive the brackets and merged buttons.
+    Vector2 first_script_center = script_center;
+    Vector2 last_script_center = script_center;
+    float first_radius = script_radius;
+    if (script_count > 1) {
+        Rectangle layout_bar = {0};
+        tkbc_ui_bottom_bar_layout(env, &layout_bar, &first_script_center, &first_radius, music_slots);
+        tkbc_ui_bottom_bar_layout(env, &layout_bar, &last_script_center, &script_radius,
+                                  music_slots + script_count - 1);
+    }
+
+    execution->bar_front.height = execution->bar_base.height;
+    execution->bar_front.x = execution->bar_base.x;
+    execution->bar_front.y = execution->bar_base.y;
+    if (is_focused || !in_list) {
+        env->timeline_base = execution->bar_base;
+        env->timeline_front = execution->bar_front;
+    }
 
     Vector2 mouse_pos = GetMousePosition();
-    bool bar_hovered = CheckCollisionPointRec(mouse_pos, env->timeline_base);
+    bool bar_hovered = CheckCollisionPointRec(mouse_pos, execution->bar_base);
+    bool bar_dragging = execution->bar_interaction;
 
     Vector2 merged_center = script_center;
-    float merged_radius = script_radius;
     if (linked) {
-        merged_center = tkbc_ui_merged_transport_center(script_center, music_center);
-        merged_radius = script_radius;
+        merged_center = tkbc_ui_merged_transport_center(last_script_center, music_center);
     }
+    Vector2 merged_script_center = tkbc_ui_merged_transport_center(first_script_center, last_script_center);
 
     Rectangle bracket = {0};
     bool show_bracket = music_visible;
     bool bracket_hovered = false;
     if (show_bracket) {
-        bracket = tkbc_ui_transport_bracket_rect(music_center, script_center, script_radius);
+        // The outer bracket spans both sub-brackets together: its bottom
+        // edge is the audio bracket's bottom edge (bottom music bar) and
+        // its top edge is the script bracket's top edge (top script bar).
+        bracket = tkbc_ui_transport_bracket_rect(music_center, last_script_center, script_radius);
         bracket_hovered = tkbc_ui_transport_bracket_hit(bracket, mouse_pos);
     }
 
-    // Inner script bracket, just left of the script button. There is a
-    // single script timeline today, so its merged group button is the script
-    // button itself; the bracket still records the grouping for the row.
-    Rectangle script_bracket = tkbc_ui_transport_bracket_rect_columns(script_center, script_center, script_radius,
-                                                                      TKBC_UI_BRACKET_INNER_COLUMN);
+    // Inner script bracket, just left of the script buttons. It spans every
+    // script timeline; while effective (and no outer link merges the
+    // scripts with the music) one merged script button replaces the
+    // per-execution buttons.
+    Rectangle script_bracket =
+        tkbc_ui_transport_bracket_rect_columns(first_script_center, last_script_center, first_radius,
+                                               TKBC_UI_BRACKET_INNER_COLUMN);
     bool script_bracket_hovered = tkbc_ui_transport_bracket_hit(script_bracket, mouse_pos);
     bool script_bracket_linked = tkbc_ui_transport_script_effective(env);
 
     bool script_button_hovered = false;
     bool merged_hovered = false;
+    bool merged_script_hovered = false;
     if (linked) {
-        merged_hovered = tkbc_ui_circle_button_hit(merged_center, merged_radius, mouse_pos);
+        merged_hovered = tkbc_ui_circle_button_hit(merged_center, first_radius, mouse_pos);
+    } else if (script_merged) {
+        merged_script_hovered = tkbc_ui_circle_button_hit(merged_script_center, first_radius, mouse_pos);
     } else {
         script_button_hovered = tkbc_ui_circle_button_hit(script_center, script_radius, mouse_pos);
     }
 
-    // Unload button on the right side of the bar, mirroring the music rows.
-    // It unloads the script this timeline shows (like the script menu's
-    // NO SCRIPT button) without removing it from memory or the script list.
-    UUID script_unload_id = tkbc_ui_timeline_script_id(env);
-    Vector2 delete_center = tkbc_ui_bottom_bar_right_button_center(env->timeline_base, script_radius);
+    // Remove button on the right side of the bar, mirroring the music rows.
+    // It stops just this execution (like the script menu's NO SCRIPT stops
+    // all), without removing the script from memory or the script list.
+    UUID script_unload_id = execution->script_id;
+    Vector2 delete_center = tkbc_ui_bottom_bar_right_button_center(execution->bar_base, script_radius);
     bool x_button_hovered =
         !tkbc_uuid_is_nil(script_unload_id) && tkbc_ui_circle_button_hit(delete_center, script_radius, mouse_pos);
 
     if (IsMouseButtonUp(MOUSE_BUTTON_LEFT)) {
+        execution->bar_interaction = false;
         env->timeline_interaction = false;
+        bar_dragging = false;
     }
 
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && bracket_hovered && show_bracket) {
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && first_timeline && bracket_hovered && show_bracket) {
         tkbc_ui_transport_toggle_all(env);
         env->timeline_interaction = false;
-    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && script_bracket_hovered) {
+    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && first_timeline && script_bracket_hovered) {
         tkbc_ui_transport_toggle_script(env);
         env->timeline_interaction = false;
-    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && linked && merged_hovered) {
+    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && first_timeline && linked && merged_hovered) {
         tkbc_ui_transport_toggle_combined(env, music_visible, true);
         env->timeline_interaction = false;
-    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !linked && script_button_hovered) {
+    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && first_timeline && script_merged && merged_script_hovered) {
+        // The merged script button toggles every execution together.
         env->script_toggle_pending = true;
         env->timeline_interaction = false;
+    } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !linked && !script_merged && script_button_hovered) {
+        if (in_list) {
+            execution->pending_toggle = true;
+            tkbc_focus_script_execution(env, execution->script_id);
+            execution = tkbc_find_script_execution(env, script_unload_id);
+        } else {
+            env->script_toggle_pending = true;
+        }
+        env->timeline_interaction = false;
     } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && x_button_hovered) {
-        // Unload only: like the script menu's NO SCRIPT button, stop
-        // displaying/executing this script but keep it in memory and in the
-        // script list. Unlike tkbc_delete_script() (script menu row X and
-        // DELETE button) nothing is removed locally or on the server; the
-        // queued new_script_selected tells the server "no script" (nil id,
-        // because no menu row stays activated), dropped offline right away.
-        tkbc_unload_script(env);
-        tkbc_change_visibility_to_non_script_kites(env);
-        // Drop local ghosts right away, like NO SCRIPT, so no dimmed copy of
-        // the just unloaded script kites lingers while messages are in flight.
-        tkbc_clear_ghost_kites(env);
+        // Stop just this execution: offline it is removed locally, online
+        // the removal is queued for the server, which broadcasts it by
+        // SCRIPT_META_DATA (executing=false) to every client. The script
+        // itself stays in memory and in the script list, and the other
+        // executions keep running.
+        if (!offline_mode) {
+            tkbc_queue_script_execution_remove(env, script_unload_id);
+        }
+        tkbc_remove_script_execution(env, script_unload_id);
         env->script_menu_mouse_interaction_box = -1;
         env->timeline_interaction = false;
         env->new_script_selected = true;
-        return;
+        return true;
     } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && bar_hovered) {
         // Arm scrubbing only on the initial press inside the bar. With
         // IsMouseButtonDown a drag that started elsewhere (e.g. in the
         // scene) would start scrubbing as soon as it passes over the bar,
-        // even though the user never clicked the timeline. Once armed,
-        // timeline_interaction stays set until release (see above), so
-        // dragging outside the bar keeps scrubbing as before.
+        // even though the user never clicked the timeline. Once armed, the
+        // interaction stays set until release (see above), so dragging
+        // outside the bar keeps scrubbing as before. Only one bar scrubs
+        // at a time.
         // @Speed This should not be handled like this.
         bool is_at_least_one_acitv = false;
         for (size_t i = 0; i < env->kite_array.count; ++i) {
@@ -5951,66 +6107,89 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
             }
         }
         if (!is_at_least_one_acitv) {
+            for (size_t i = 0; i < env->script_executions.count; ++i) {
+                env->script_executions.elements[i].bar_interaction = false;
+            }
+            if (in_list) {
+                execution->bar_interaction = true;
+                bar_dragging = true;
+                tkbc_focus_script_execution(env, execution->script_id);
+                // Focusing may have reallocated the execution list while
+                // capturing the previous legacy view: re-resolve this bar.
+                Script_Execution *refound = tkbc_find_script_execution(env, script_unload_id);
+                if (refound && refound != execution) {
+                    execution = refound;
+                    execution->bar_interaction = true;
+                    bar_dragging = true;
+                }
+            }
             env->timeline_interaction = true;
         }
     }
 
-    env->timeline_segments = frames_index + 1;
+    size_t segments = frames_index + 1;
+    if (is_focused || !in_list) {
+        env->timeline_segments = segments;
+    }
 
     assert(frames_index_count != 0);
-    assert(env->timeline_segments <= frames_index_count);
+    assert(segments <= frames_index_count);
 
-    env->timeline_segment_width = env->timeline_base.width / (float) frames_index_count;
-
-    env->timeline_segments_width = env->timeline_segment_width * env->timeline_segments;
+    float segment_width = execution->bar_base.width / (float) frames_index_count;
+    float segments_width = segment_width * (float) segments;
 
     // The inner box only reflects the script position. Deriving its width
     // from the mouse position filled it completely as soon as the mouse
     // passed the right edge (e.g. over the delete button), even without a
     // click on the timeline. Only a finished timeline fills the whole bar;
     // clamp so float rounding can never draw past the base.
-    if (env->timeline_segments >= frames_index_count) {
-        env->timeline_front.width = env->timeline_base.width;
-    } else if (env->timeline_segments > 0) {
-        env->timeline_front.width = fminf(env->timeline_segments_width, env->timeline_base.width);
+    if (segments >= frames_index_count) {
+        execution->bar_front.width = execution->bar_base.width;
+    } else if (segments > 0) {
+        execution->bar_front.width = fminf(segments_width, execution->bar_base.width);
     } else {
-        env->timeline_front.width = 0;
+        execution->bar_front.width = 0;
+    }
+    if (is_focused || !in_list) {
+        env->timeline_front = execution->bar_front;
+        env->timeline_segment_width = segment_width;
+        env->timeline_segments_width = segments_width;
     }
 
-    bool script_playing = !env->script_finished;
+    bool script_playing = !execution->finished;
     // Always draw when timeline exists (don't hide status/progress).
-    DrawRectangleRec(env->timeline_base, TKBC_UI_GRAY);
+    DrawRectangleRec(execution->bar_base, TKBC_UI_GRAY);
     if (env->rendering) {
-        DrawRectangleRec(env->timeline_front, TKBC_UI_RED);
+        DrawRectangleRec(execution->bar_front, TKBC_UI_RED);
     } else {
-        DrawRectangleRec(env->timeline_front, TKBC_UI_TEAL);
+        DrawRectangleRec(execution->bar_front, TKBC_UI_TEAL);
     }
 
     // Script timestamps like on the music bars: the elapsed time at the
     // beginning and the total duration at the end of the bar. Both are summed
     // from the frame durations, offline and online alike.
-    int time_font_size = (int) fmaxf(10.0f, floorf(env->timeline_base.height * 0.62f));
+    int time_font_size = (int) fmaxf(10.0f, floorf(execution->bar_base.height * 0.62f));
     const float time_spacing = 1.0f;
     float script_elapsed = 0.0f;
     float script_duration = 0.0f;
     bool has_script_times =
-        tkbc_ui_script_time_at(env, frames_index, frames_index_count, &script_elapsed, &script_duration);
+        tkbc_ui_script_time_at(env, execution, frames_index, frames_index_count, &script_elapsed, &script_duration);
     if (has_script_times) {
         char current_time_text[32] = {0};
         char total_time_text[32] = {0};
         tkbc_ui_format_time(script_elapsed, current_time_text, sizeof(current_time_text));
         tkbc_ui_format_time(script_duration, total_time_text, sizeof(total_time_text));
 
-        float time_padding = fmaxf(4.0f, env->timeline_base.height * 0.18f);
+        float time_padding = fmaxf(4.0f, execution->bar_base.height * 0.18f);
         Vector2 current_size = MeasureTextEx(env->font, current_time_text, (float) time_font_size, time_spacing);
         Vector2 total_size = MeasureTextEx(env->font, total_time_text, (float) time_font_size, time_spacing);
         Vector2 current_position = {
-            .x = env->timeline_base.x + time_padding,
-            .y = env->timeline_base.y + (env->timeline_base.height - current_size.y) * 0.5f,
+            .x = execution->bar_base.x + time_padding,
+            .y = execution->bar_base.y + (execution->bar_base.height - current_size.y) * 0.5f,
         };
         Vector2 total_position = {
-            .x = env->timeline_base.x + env->timeline_base.width - time_padding - total_size.x,
-            .y = env->timeline_base.y + (env->timeline_base.height - total_size.y) * 0.5f,
+            .x = execution->bar_base.x + execution->bar_base.width - time_padding - total_size.x,
+            .y = execution->bar_base.y + (execution->bar_base.height - total_size.y) * 0.5f,
         };
 
         tkbc_ui_draw_time(env, current_time_text, current_position, time_font_size, time_spacing);
@@ -6025,22 +6204,32 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
     if (script_name[0] != '\0') {
         Vector2 script_name_size = MeasureTextEx(env->font, script_name, (float) time_font_size, time_spacing);
         Vector2 script_name_position = {
-            .x = env->timeline_base.x + (env->timeline_base.width - script_name_size.x) * 0.5f,
-            .y = env->timeline_base.y + (env->timeline_base.height - script_name_size.y) * 0.5f,
+            .x = execution->bar_base.x + (execution->bar_base.width - script_name_size.x) * 0.5f,
+            .y = execution->bar_base.y + (execution->bar_base.height - script_name_size.y) * 0.5f,
         };
         tkbc_ui_draw_time(env, script_name, script_name_position, time_font_size, time_spacing);
     }
 
-    if (show_bracket) {
-        tkbc_ui_draw_transport_bracket(bracket, linked, bracket_hovered);
+    if (first_timeline) {
+        if (show_bracket) {
+            tkbc_ui_draw_transport_bracket(bracket, linked, bracket_hovered);
+        }
+        tkbc_ui_draw_transport_bracket(script_bracket, script_bracket_linked, script_bracket_hovered);
     }
-    tkbc_ui_draw_transport_bracket(script_bracket, script_bracket_linked, script_bracket_hovered);
 
     if (linked) {
-        // Merged button (drawn once; timeline draws it so it's above the music
-        // rows visually too). It reflects whether any linked stream is running.
-        tkbc_ui_draw_transport_button(merged_center, merged_radius, script_playing || tkbc_ui_any_music_playing(env),
-                                      merged_hovered);
+        if (first_timeline) {
+            // Merged button (drawn once; timeline draws it so it's above the music
+            // rows visually too). It reflects whether any linked stream is running.
+            tkbc_ui_draw_transport_button(merged_center, first_radius,
+                                          tkbc_any_script_execution_playing(env) || tkbc_ui_any_music_playing(env),
+                                          merged_hovered);
+        }
+    } else if (script_merged) {
+        if (first_timeline) {
+            tkbc_ui_draw_transport_button(merged_script_center, first_radius,
+                                          tkbc_any_script_execution_playing(env), merged_script_hovered);
+        }
     } else {
         tkbc_ui_draw_transport_button(script_center, script_radius, script_playing, script_button_hovered);
     }
@@ -6055,20 +6244,20 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
     char seek_tooltip_text[32] = {0};
     Vector2 seek_tooltip_size = {0};
     bool has_seek_tooltip = false;
-    if (has_script_times && env->timeline_base.width > 0 && (bar_hovered || env->timeline_interaction)) {
-        float seek_progress = tkbc_clamp((mouse_pos.x - env->timeline_base.x) / env->timeline_base.width, 0.0f, 1.0f);
+    if (has_script_times && execution->bar_base.width > 0 && (bar_hovered || bar_dragging)) {
+        float seek_progress = tkbc_clamp((mouse_pos.x - execution->bar_base.x) / execution->bar_base.width, 0.0f, 1.0f);
         size_t hover_index =
             seek_progress >= 1.0f ? frames_index_count : (size_t) (seek_progress * (float) frames_index_count);
 
         float hover_elapsed = 0.0f;
         float hover_duration = 0.0f;
-        if (tkbc_ui_script_time_at(env, hover_index, frames_index_count, &hover_elapsed, &hover_duration)) {
+        if (tkbc_ui_script_time_at(env, execution, hover_index, frames_index_count, &hover_elapsed, &hover_duration)) {
             char seek_time_text[32] = {0};
             tkbc_ui_format_time(hover_elapsed, seek_time_text, sizeof(seek_time_text));
 
-            float seek_x = env->timeline_base.x + seek_progress * env->timeline_base.width;
-            DrawLineEx((Vector2){seek_x, env->timeline_base.y},
-                       (Vector2){seek_x, env->timeline_base.y + env->timeline_base.height}, 1.0f, TKBC_UI_WHITE_ALPHA);
+            float seek_x = execution->bar_base.x + seek_progress * execution->bar_base.width;
+            DrawLineEx((Vector2){seek_x, execution->bar_base.y},
+                       (Vector2){seek_x, execution->bar_base.y + execution->bar_base.height}, 1.0f, TKBC_UI_WHITE_ALPHA);
 
             seek_tooltip_size = MeasureTextEx(env->font, seek_time_text, (float) time_font_size, time_spacing);
             snprintf(seek_tooltip_text, sizeof(seek_tooltip_text), "%s", seek_time_text);
@@ -6091,6 +6280,7 @@ void tkbc_ui_timeline(Env *env, size_t frames_index, size_t frames_index_count) 
         tkbc_draw_tool_tip(env, env->font, mouse_pos, seek_tooltip_size.x + tooltip_padding, seek_tooltip_size.y,
                            seek_tooltip_text, time_font_size, time_spacing, tooltip_padding / 2);
     }
+    return false;
 }
 
 /**

@@ -644,6 +644,14 @@ END
 
 ---
 
+## Executing several scripts at the same time
+
+Scripts that drive the same kite at the same time fight over it (the later
+execution in the list wins each frame); executing scripts normally own
+disjoint kite groups.
+
+---
+
 ## Mappings
 
 | **`Key`**               | **`Function Description`**                                              |
@@ -671,7 +679,7 @@ END
 | `SHIFT + KEY_P`         | Reduce the fly speed.                                                   |
 | `KEY_O`                 | Increase the turn speed.                                                |
 | `SHIFT + KEY_O`         | Reduce the turn speed.                                                  |
-| `KEY_SPACE`             | Toggles the interruption that controls the execution of a script.       |
+| `KEY_SPACE`             | Pauses/starts all executing scripts together.                           |
 | `KEY_TAB`               | Switches to the next loaded script (menu).                              |
 | `KEY_COMMA`             | Steps one frame collection back in the loaded script (hold repeats).    |
 | `KEY_PERIOD`            | Steps one frame collection forward in the loaded script (hold repeats). |

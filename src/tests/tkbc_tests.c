@@ -27,6 +27,7 @@
 #include "../assets/CE_NG/Kites/CE_NG_1.h"
 Assets assets = {0};
 Env *env = {0};
+Client client = {0};
 
 /**
  * @brief The hash baked into a generated asset header must be the same one the

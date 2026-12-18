@@ -287,11 +287,15 @@ int tkbc_client_socket_creation(const char *host, const char *port) {
  * @param is_active If the kite should be displayed on the screen.
  */
 void tkbc_register_kite_from_values(size_t kite_id, float x, float y, float angle, Color color, UUID texture_id,
-                                    bool is_reversed, bool is_active, bool is_script_kite) {
+                                    bool is_reversed, bool is_active, bool is_script_kite, UUID owner_script_id) {
     Kite_State state = tkbc_init_kite();
-    tkbc_assign_values_to_kitestate(&state, x, y, angle, color, texture_id, is_reversed, is_active, is_script_kite);
-
     state.kite_id = kite_id;
+    // Go through the from-source assign with the wire owner so a snapshot
+    // kite of an already removed script is registered hidden (stale)
+    // instead of being revived by its is_active flag.
+    tkbc_assign_values_to_kitestate_from_source(&state, x, y, angle, color, texture_id, is_reversed, is_active,
+                                                is_script_kite, -1, 0, owner_script_id);
+
     tkbc_dap(&env->kite_array, state);
 }
 
@@ -611,6 +615,7 @@ bool received_message_handler(Message *message) {
 
                 UUID texture_id;
                 UUID inline_texture_id;
+                UUID owner_script_id;
                 int texture_width, texture_height, texture_format, texture_data_size = 0;
                 Space *data_space = space_get_tspace();
                 unsigned char *texture_data = NULL;
@@ -618,7 +623,7 @@ bool received_message_handler(Message *message) {
                 if (!tkbc_parse_message_kite_value(&reader, &kite_id, &x, &y, &angle, &color, &texture_id,
                                                    &texture_width, &texture_height, &texture_format, data_space,
                                                    &texture_data, &texture_data_size, &inline_texture_id, &is_reversed,
-                                                   &is_active, &is_script_kite, &is_dual_line)) {
+                                                   &is_active, &is_script_kite, &is_dual_line, &owner_script_id)) {
                     space_reset_tspace();
                     goto err;
                 }
@@ -651,10 +656,16 @@ bool received_message_handler(Message *message) {
                 if (state == NULL) {
                     // If the kite_id is not registered.
                     tkbc_register_kite_from_values(kite_id, x, y, angle, color, texture_id, is_reversed, is_active,
-                                                   is_script_kite);
+                                                   is_script_kite, owner_script_id);
                 } else {
-                    tkbc_assign_values_to_kitestate(state, x, y, angle, color, texture_id, is_reversed, is_active,
-                                                    is_script_kite);
+                    // Kite ids are per-side: the wire owner is the only
+                    // reliable attribution for snapshot kites (local scripts
+                    // reference this side's own generated ids). Passing it
+                    // into the assign applies it before the stale check, so
+                    // a snapshot generated before a removal cannot revive
+                    // the removed script's kites.
+                    tkbc_assign_values_to_kitestate_from_source(state, x, y, angle, color, texture_id, is_reversed,
+                                                                is_active, is_script_kite, -1, 0, owner_script_id);
                 }
             }
 
@@ -684,16 +695,35 @@ bool received_message_handler(Message *message) {
         } break;
         case MESSAGE_SCRIPT_FINISHED: {
             // Natural end no longer terminates: stay paused in script mode on
-            // the final frame. Termination is explicit only via NO SCRIPT
-            // (SCRIPT_NEXT with nil id / nil meta). Kept for protocol
+            // the final frame. Termination is explicit only via removing the
+            // execution (SCRIPT_NEXT REMOVE/CLEAR). Kept for protocol
             // compatibility; current servers no longer send this.
+            Script_Execution *focused = tkbc_focused_script_execution(env);
+            if (focused) {
+                focused->finished = true;
+            }
             env->script_finished = true;
 
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "SCRIPT_FINISHED\n");
         } break;
         case MESSAGE_SCRIPT_TOGGLE: {
-            // Server broadcasts toggle so all clients reflect play/pause state.
-            tkbc_toggle_script_execution(env);
+            // Server broadcasts toggle so all clients reflect play/pause
+            // state: one execution when it names a script, every execution
+            // (set-all semantics) when the payload is empty. The following
+            // META_DATA carries the authoritative state anyway.
+            if (reader.i < reader.count) {
+                UUID toggle_script_id;
+                if (!tkbc_message_read_uuid(&reader, &toggle_script_id)) {
+                    goto err;
+                }
+                if (tkbc_uuid_is_nil(toggle_script_id)) {
+                    tkbc_toggle_all_script_executions(env);
+                } else {
+                    tkbc_toggle_script_execution_by_id(env, toggle_script_id);
+                }
+            } else {
+                tkbc_toggle_all_script_executions(env);
+            }
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "SCRIPT_TOGGLE\n");
         } break;
         case MESSAGE_SCRIPT_DELETE: {
@@ -1135,7 +1165,7 @@ void tkbc_client_input_handler_kite(void) {
     if (tkbc_alt_is_down()) {
         return;
     }
-    if (!tkbc_uuid_is_nil(env->server_script_id) || env->script) {
+    if (tkbc_has_active_script_execution(env)) {
 
         {  ///////////////////////////////////////////////////////////////////////
            // Kite_State *kite_state = tkbc_get_kite_state_by_id(env,
@@ -1187,7 +1217,7 @@ void tkbc_client_input_handler_kite(void) {
             return;
         }
 
-        if (env->script_finished && env->script == NULL && tkbc_uuid_is_nil(env->server_script_id)) {
+        if (env->script_finished && !tkbc_has_active_script_execution(env)) {
             client_kite = *kite_state->kite;
         }
     }
@@ -1328,12 +1358,14 @@ void tkbc_client_send_pending_script_updates(void) {
 }
 
 /**
- * @brief Sends the queued script selection to the server.
+ * @brief Sends the queued script execution changes to the server: every
+ * queued addition (start/restart alongside the running scripts), removal
+ * and the remove-all in the order they were queued.
  *
  * This is deliberately separate from the rest of the script input handling so
- * it can run while the script menu is still open. Deleting the running script
- * queues a "no script" selection, and the server has to switch the view even
- * if the user keeps the menu open.
+ * it can run while the script menu is still open. Deleting an executing
+ * script queues no execution change (the server stops its execution with
+ * the deletion itself); the flag alone just gets cleared here.
  */
 void tkbc_client_send_selected_script(void) {
     if (offline_mode) {
@@ -1344,33 +1376,40 @@ void tkbc_client_send_selected_script(void) {
     if (client.socket_id != -1 && !client.handshake_passed) {
         return;
     }
-    if (!env->new_script_selected) {
+    if (!env->new_script_selected && env->pending_script_execution_adds.count == 0 &&
+        env->pending_script_execution_removes.count == 0 && !env->pending_script_execution_clear) {
         return;
     }
 
-    // A nil uuid selects "no script". A deletion clears the hovered box, so no
-    // row is selected and the nil id is the intended target.
-    UUID script_id = tkbc_uuid_nil();
-    if (env->script_menu_mouse_interaction_box != -1 &&
-        (size_t) env->script_menu_mouse_interaction_box < env->scripts.count) {
-        script_id = env->scripts.elements[env->script_menu_mouse_interaction_box].id;
+    if (env->pending_script_execution_clear) {
+        tkbc_message_append_script_next(&client.send_msg_buffer, &client.send_msg_buffer_space,
+                                        (uint8_t) SCRIPT_EXECUTION_CLEAR, tkbc_uuid_nil());
+    } else {
+        for (size_t i = 0; i < env->pending_script_execution_removes.count; ++i) {
+            tkbc_message_append_script_next(&client.send_msg_buffer, &client.send_msg_buffer_space,
+                                            (uint8_t) SCRIPT_EXECUTION_REMOVE,
+                                            env->pending_script_execution_removes.elements[i]);
+        }
+        for (size_t i = 0; i < env->pending_script_execution_adds.count; ++i) {
+            tkbc_message_append_script_next(&client.send_msg_buffer, &client.send_msg_buffer_space,
+                                            (uint8_t) SCRIPT_EXECUTION_ADD,
+                                            env->pending_script_execution_adds.elements[i]);
+        }
     }
-
-    size_t offset =
-        tkbc_message_write_begin(&client.send_msg_buffer, &client.send_msg_buffer_space, MESSAGE_SCRIPT_NEXT);
-    tkbc_message_write_uuid(&client.send_msg_buffer, &client.send_msg_buffer_space, script_id);
-    tkbc_message_write_end(&client.send_msg_buffer, offset);
-    env->new_script_selected = false;
+    tkbc_clear_pending_script_executions(env);
 }
 
 /**
- * @brief Sends a SCRIPT_SCRUB message with an absolute target frame index.
+ * @brief Sends a SCRIPT_SCRUB message for one execution with an absolute
+ * target frame index.
  *
+ * @param script_id The execution whose timeline should jump.
  * @param target_index The frames_index the server timeline should jump to.
  */
-static void tkbc_client_send_script_scrub(size_t target_index) {
+static void tkbc_client_send_script_scrub(UUID script_id, size_t target_index) {
     size_t offset =
         tkbc_message_write_begin(&client.send_msg_buffer, &client.send_msg_buffer_space, MESSAGE_SCRIPT_SCRUB);
+    tkbc_message_write_uuid(&client.send_msg_buffer, &client.send_msg_buffer_space, script_id);
     tkbc_message_write_u64(&client.send_msg_buffer, &client.send_msg_buffer_space, (uint64_t) target_index);
     tkbc_message_write_end(&client.send_msg_buffer, offset);
 }
@@ -1404,55 +1443,86 @@ void tkbc_client_input_handler_script(void) {
         tkbc_message_append_script_toggle(&client.send_msg_buffer, &client.send_msg_buffer_space);
     }
 
-    // KEY_COMMA / KEY_PERIOD: step exactly one frame collection backwards or
-    // forwards. The client only knows the last index broadcast by the server,
-    // so the target is clamped against that snapshot.
-    if (env->server_script_frames_count > 0) {
+    // KEY_COMMA / KEY_PERIOD: step exactly one frame collection backwards
+    // or forwards in the focused execution. The client only knows the last
+    // index broadcast by the server, so the target is clamped against that
+    // snapshot.
+    Script_Execution *focused = tkbc_focused_script_execution(env);
+    if (focused && focused->frames_count > 0) {
+        size_t current = focused->frames_index;
+        if (current >= focused->frames_count) {
+            current = focused->frames_count - 1;
+        }
+        if (tkbc_check_keymaps_full(env->keymaps, KMH_SCRUB_FRAME_BACKWARD, KEY_MAP_CHECK_KEY_PRESSED_REPEAT)) {
+            if (current > 0) {
+                tkbc_client_send_script_scrub(focused->script_id, current - 1);
+            }
+        } else if (tkbc_check_keymaps_full(env->keymaps, KMH_SCRUB_FRAME_FORWARD, KEY_MAP_CHECK_KEY_PRESSED_REPEAT)) {
+            if (current + 1 < focused->frames_count) {
+                tkbc_client_send_script_scrub(focused->script_id, current + 1);
+            }
+        }
+    } else if (env->server_script_frames_count > 0) {
+        // Legacy mirror without an execution entry.
         size_t current = env->server_script_frames_index;
         if (current >= env->server_script_frames_count) {
             current = env->server_script_frames_count - 1;
         }
         if (tkbc_check_keymaps_full(env->keymaps, KMH_SCRUB_FRAME_BACKWARD, KEY_MAP_CHECK_KEY_PRESSED_REPEAT)) {
-            if (current > 0) {
-                tkbc_client_send_script_scrub(current - 1);
+            if (current > 0 && !tkbc_uuid_is_nil(env->server_script_id)) {
+                tkbc_client_send_script_scrub(env->server_script_id, current - 1);
             }
         } else if (tkbc_check_keymaps_full(env->keymaps, KMH_SCRUB_FRAME_FORWARD, KEY_MAP_CHECK_KEY_PRESSED_REPEAT)) {
-            if (current + 1 < env->server_script_frames_count) {
-                tkbc_client_send_script_scrub(current + 1);
+            if (current + 1 < env->server_script_frames_count && !tkbc_uuid_is_nil(env->server_script_id)) {
+                tkbc_client_send_script_scrub(env->server_script_id, current + 1);
             }
         }
     }
 
+    // The drag belongs to the one execution whose bar is interacted with.
+    Script_Execution *dragged = NULL;
+    for (size_t i = 0; i < env->script_executions.count; ++i) {
+        if (env->script_executions.elements[i].bar_interaction) {
+            dragged = &env->script_executions.elements[i];
+            break;
+        }
+    }
+
     static size_t last_sent_scrub_target = (size_t) -1;
+    static UUID last_sent_scrub_script_id = {0};
     if (IsMouseButtonUp(MOUSE_BUTTON_LEFT)) {
         last_sent_scrub_target = (size_t) -1;
+        last_sent_scrub_script_id = tkbc_uuid_nil();
     }
-    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && env->timeline_interaction) {
-        // Video-like absolute scrub of the server timeline: map the mouse X
-        // onto the upscaled per-tick frame count and send the target index.
-        // Only send on change to avoid spamming one message per frame while
-        // holding still.
+    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && dragged) {
+        // Video-like absolute scrub of that execution's timeline: map the
+        // mouse X onto its upscaled per-tick frame count and send the
+        // target index. Only send on change to avoid spamming one message
+        // per frame while holding still.
         float mouse_x = GetMouseX();
-        if (env->server_script_frames_count > 0 && env->timeline_base.width > 0) {
-            float t = (mouse_x - env->timeline_base.x) / env->timeline_base.width;
+        if (dragged->frames_count > 0 && dragged->bar_base.width > 0) {
+            float t = (mouse_x - dragged->bar_base.x) / dragged->bar_base.width;
             t = tkbc_clamp(t, 0, 1);
-            size_t target = t * env->server_script_frames_count;
-            if (target >= env->server_script_frames_count) {
-                target = env->server_script_frames_count - 1;
+            size_t target = t * dragged->frames_count;
+            if (target >= dragged->frames_count) {
+                target = dragged->frames_count - 1;
             }
-            if (target != last_sent_scrub_target) {
+            bool changed = target != last_sent_scrub_target ||
+                           !tkbc_uuid_equals(last_sent_scrub_script_id, dragged->script_id);
+            if (changed) {
                 last_sent_scrub_target = target;
-                tkbc_client_send_script_scrub(target);
+                last_sent_scrub_script_id = dragged->script_id;
+                tkbc_client_send_script_scrub(dragged->script_id, target);
             }
         } else {
-            float slider = env->timeline_front.x + env->timeline_front.width;
+            float slider = dragged->bar_front.x + dragged->bar_front.width;
             float c = mouse_x - slider;
             bool drag_left = c <= 0;
 
             // NOTE: The server reads the scrub payload as an absolute frame
             // index, so this fallback only ever jumps to frame 0 or 1. That is
             // the behavior of the previous text protocol too.
-            tkbc_client_send_script_scrub((size_t) drag_left);
+            tkbc_client_send_script_scrub(dragged->script_id, (size_t) drag_left);
         }
     }
 }
@@ -1632,15 +1702,26 @@ int main(int argc, char *argv[]) {
         // to close, so the displayed kites switch to the non-script view.
         tkbc_client_send_selected_script();
 
-        // Handle transport button toggles even when UI menus are open.
+        // Handle transport button toggles even when UI menus are open. The
+        // global pending flag toggles every execution together; a timeline's
+        // own button sets its execution's pending_toggle flag instead.
         if (offline_mode) {
             if (env->script_toggle_pending) {
-                tkbc_toggle_script_execution(env);
+                tkbc_toggle_all_script_executions(env);
                 env->script_toggle_pending = false;
             }
-        } else if (env->script_toggle_pending && client.socket_id != -1 && client.handshake_passed) {
-            tkbc_message_append_script_toggle(&client.send_msg_buffer, &client.send_msg_buffer_space);
-            env->script_toggle_pending = false;
+        } else if (client.socket_id != -1 && client.handshake_passed) {
+            if (env->script_toggle_pending) {
+                tkbc_message_append_script_toggle(&client.send_msg_buffer, &client.send_msg_buffer_space);
+                env->script_toggle_pending = false;
+            }
+            for (size_t i = 0; i < env->script_executions.count; ++i) {
+                if (env->script_executions.elements[i].pending_toggle) {
+                    env->script_executions.elements[i].pending_toggle = false;
+                    tkbc_message_append_script_toggle_for(&client.send_msg_buffer, &client.send_msg_buffer_space,
+                                                          env->script_executions.elements[i].script_id);
+                }
+            }
         }
 
         if (env->live_editor.active || env->menus_interaction || env->text_input_active ||
@@ -1687,7 +1768,7 @@ int main(int argc, char *argv[]) {
             tkbc_input_handler_script(env);
 
             if (env->new_script_selected) {
-                if (env->script_menu_mouse_interaction_box == -1) {
+                if (env->script_menu_mouse_interaction_box == -1 && env->script_executions.count == 0) {
                     Kite_State *client_kite_state = tkbc_get_kite_state_by_id(env, client.kite_id);
                     if (client_kite_state) {
                         client_kite_state->is_kite_input_handler_active = true;
@@ -1790,7 +1871,7 @@ static void tkbc_client_reset_for_reconnect(Env *env) {
     loading.active = false;
     disconnect.active = false;
 
-    tkbc_unload_script(env);
+    tkbc_clear_script_executions(env);
     tkbc_clear_ghost_kites(env);
 
     // Only drop the kites that belong to the old connection (the own kite and
@@ -1871,8 +1952,7 @@ bool tkbc_run(Env *env) {
             if (eof) {
                 disconnect.active = true;
                 tkbc_remove_non_script_kites_except(&env->kite_array, (size_t) client.kite_id);
-                tkbc_unload_script(env);
-                tkbc_change_visibility_to_non_script_kites(env);
+                tkbc_clear_script_executions(env);
                 tkbc_clear_ghost_kites(env);
                 Kite_State *local_kite_state = tkbc_get_kite_state_by_id(env, client.kite_id);
                 if (local_kite_state) {
@@ -1938,13 +2018,11 @@ bool tkbc_run(Env *env) {
 
             // Transport button toggle in offline mode (works even when menus are open).
             if (env->script_toggle_pending) {
-                tkbc_toggle_script_execution(env);
+                tkbc_toggle_all_script_executions(env);
                 env->script_toggle_pending = false;
             }
 
-            if (!tkbc_script_finished(env)) {
-                tkbc_script_update_frames(env);
-            }
+            tkbc_update_all_script_executions(env);
         }
 
         tkbc_update_kites_for_resize_window(env);
