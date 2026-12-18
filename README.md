@@ -183,6 +183,19 @@ SET(
 );
 ```
 
+`SET` calls can be nested: an inner `SET` becomes a group inside the outer
+block, and every group (and every leaf) runs in parallel with its siblings.
+The block lasts as long as its longest element.
+
+```C
+SET(
+    SET(KITE_TIP_ROTATION(ki, 180, RIGHT_TIP, 2)),
+    SET(KITE_ROTATION(ki, 90, 1), KITE_MOVE(ki, 100, 50, 3)),
+    KITE_MOVE_ADD(ki, 10, 10, 1),
+    KITE_WAIT(0.5)
+);
+```
+
 The more explicit versions that do the same thing:
 
 ```C
@@ -267,95 +280,117 @@ More examples could be found in ./tkbc_scripts/.
 ## SCRIPT TEAM API in C
 
 The primitive types can additionally combined with the calls to the
-TEAM-FIGURES API. This function call can not be nested into the parallel
-visualization.
+TEAM-FIGURES API. A team call expands into a sequential chain of blocks and
+returns that chain (`Frames *`, NULL when the figure could not be built).
+As a C statement the chain's segments are registered one after another inside `SET(...)` the chain becomes an element that
+runs sequentially in itself but in parallel with its siblings, so several
+team figures (and bezier curves) can share one `SET`. The `TEAM_*` macros
+are the env-implicit spellings for use inside `SET`:
+
+```C
+SET(
+    tkbc_script_team_box_left(env, ki, 300, move_duration, rotation_duration),
+    tkbc_script_team_diamond_left(env, ki, 300, move_duration, rotation_duration)
+);
+
+// same thing with the macros:
+SET(
+    TEAM_BOX_LEFT(ki, 300, move_duration, rotation_duration),
+    TEAM_DIAMOND_LEFT(ki, 300, move_duration, rotation_duration),
+    KITE_WAIT(2)
+);
+
+```
+
+In `.kite` files a team call inside braces becomes a sequential chain
+inside that parallel block (see below).
 
 Note: The env pointer is automatically inserted into the scope.
 
 Available team calls are:
 
 ```C
-bool tkbc_script_team_roll_split_up(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_script_team_roll_split_up(Env *env, Kite_Ids kite_index_array,
                                     ODD_EVEN odd_even, float radius,
                                     size_t begin_angle, size_t end_angle,
                                     float move_duration);
 
-bool tkbc_script_team_roll_split_down(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_script_team_roll_split_down(Env *env, Kite_Ids kite_index_array,
                                       ODD_EVEN odd_even, float radius,
                                       size_t begin_angle, size_t end_angle,
                                       float move_duration);
 
-bool tkbc_script_team_roll_up_anti_clockwise(Env *env,
+Frames *tkbc_script_team_roll_up_anti_clockwise(Env *env,
                                              Kite_Ids kite_index_array,
                                              float radius, size_t begin_angle,
                                              size_t end_angle,
                                              float move_duration);
-bool tkbc_script_team_roll_up_clockwise(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_script_team_roll_up_clockwise(Env *env, Kite_Ids kite_index_array,
                                         float radius, size_t begin_angle,
                                         size_t end_angle, float move_duration);
-bool tkbc_script_team_roll_down_anti_clockwise(Env *env,
+Frames *tkbc_script_team_roll_down_anti_clockwise(Env *env,
                                                Kite_Ids kite_index_array,
                                                float radius, size_t begin_angle,
                                                size_t end_angle,
                                                float move_duration);
-bool tkbc_script_team_roll_down_clockwise(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_script_team_roll_down_clockwise(Env *env, Kite_Ids kite_index_array,
                                           float radius, size_t begin_angle,
                                           size_t end_angle,
                                           float move_duration);
 
-bool tkbc_script_team_line(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_script_team_line(Env *env, Kite_Ids kite_index_array,
                            Vector2 position, Vector2 offset, float h_padding,
                            float move_duration);
-bool tkbc_script_team_grid(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_script_team_grid(Env *env, Kite_Ids kite_index_array,
                            Vector2 position, Vector2 offset, float v_padding,
                            float h_padding, size_t rows, size_t columns,
                            float move_duration);
 
-bool tkbc_script_team_ball(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_script_team_ball(Env *env, Kite_Ids kite_index_array,
                            Vector2 position, Vector2 offset, float radius,
                            float move_duration, float rotation_duration);
 
-bool tkbc_script_team_mountain(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_script_team_mountain(Env *env, Kite_Ids kite_index_array,
                                Vector2 position, Vector2 offset,
                                float v_padding, float h_padding,
                                float move_duration, float rotation_duration);
 
-bool tkbc_script_team_valley(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_script_team_valley(Env *env, Kite_Ids kite_index_array,
                              Vector2 position, Vector2 offset, float v_padding,
                              float h_padding, float move_duration,
                              float rotation_duration);
 
-bool tkbc_script_team_arc(Env *env, Kite_Ids kite_index_array, Vector2 position,
+Frames *tkbc_script_team_arc(Env *env, Kite_Ids kite_index_array, Vector2 position,
                           Vector2 offset, float v_padding, float h_padding,
                           float angle, float move_duration,
                           float rotation_duration);
-bool tkbc_script_team_mouth(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_script_team_mouth(Env *env, Kite_Ids kite_index_array,
                             Vector2 position, Vector2 offset, float v_padding,
                             float h_padding, float angle, float move_duration,
                             float rotation_duration);
 
-void tkbc_script_team_box(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_script_team_box(Env *env, Kite_Ids kite_index_array,
                           DIRECTION direction, float angle, float box_size,
                           float move_duration, float rotation_duration);
-void tkbc_script_team_box_left(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_script_team_box_left(Env *env, Kite_Ids kite_index_array,
                                float box_size, float move_duration,
                                float rotation_duration);
-void tkbc_script_team_box_right(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_script_team_box_right(Env *env, Kite_Ids kite_index_array,
                                 float box_size, float move_duration,
                                 float rotation_duration);
 
-bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array,
                                    ODD_EVEN odd_even, float box_size,
                                    float move_duration,
                                    float rotation_duration);
 
-void tkbc_script_team_diamond(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_script_team_diamond(Env *env, Kite_Ids kite_index_array,
                              DIRECTION direction, float angle, float box_size,
                              float move_duration, float rotation_duration);
-void tkbc_script_team_diamond_left(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_script_team_diamond_left(Env *env, Kite_Ids kite_index_array,
                                   float box_size, float move_duration,
                                   float rotation_duration);
-void tkbc_script_team_diamond_right(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_script_team_diamond_right(Env *env, Kite_Ids kite_index_array,
                                    float box_size, float move_duration,
                                    float rotation_duration);
 ```
@@ -368,31 +403,32 @@ The kites can be moved along an approximated quadratic or cubic bezier curve
 while rotating at the same time. A bezier curve is not a primitive the frame
 system can execute directly, so it is expanded into a chain of `KITE_MOVE` (or
 `KITE_MOVE_ADD`) frames, one per straight segment, each paired with a
-`KITE_ROTATION_ADD` in the same block. Because of that expansion a bezier call
-can not be nested into a parallel visualization block (braces), unlike the
-primitive calls.
+`KITE_ROTATION_ADD` in the same block. The segments form a sequential chain:
+at top level the chain is registered as consecutive blocks, while inside a
+`SET` the whole chain runs in parallel with its siblings, so several bezier
+curves can share one `SET` (see the nesting example above).
 
 The env pointer is automatically inserted into the scope.
 
 ```C
-void tkbc_kite_bezier_quadratic(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_kite_bezier_quadratic(Env *env, Kite_Ids kite_index_array,
                                 Vector2 p1, Vector2 p2, Vector2 p3,
                                 float move_duration, float angle,
                                 float rotation_duration);
 
-void tkbc_kite_bezier_cubic(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_kite_bezier_cubic(Env *env, Kite_Ids kite_index_array,
                             Vector2 p1, Vector2 p2, Vector2 p3, Vector2 p4,
                             float move_duration, float angle,
                             float rotation_duration);
 
 // The additive variants use the current position of every kite as the implicit
 // start point, so the given points are relative to it.
-void tkbc_kite_bezier_quadratic_add(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_kite_bezier_quadratic_add(Env *env, Kite_Ids kite_index_array,
                                     Vector2 p2, Vector2 p3,
                                     float move_duration, float angle,
                                     float rotation_duration);
 
-void tkbc_kite_bezier_cubic_add(Env *env, Kite_Ids kite_index_array,
+Frames *tkbc_kite_bezier_cubic_add(Env *env, Kite_Ids kite_index_array,
                                 Vector2 p2, Vector2 p3, Vector2 p4,
                                 float move_duration, float angle,
                                 float rotation_duration);
@@ -478,9 +514,11 @@ TIP_ROTATION_ADD KITES 180 RIGHT 2
 ```
 
 Bezier curves move the given kites along an approximated quadratic or cubic
-curve while rotating them at the same time. The curve is expanded into multiple
-sequential frame blocks, therefore a bezier call can not be part of a parallel
-brace block.
+curve while rotating them at the same time. The curve is expanded into a
+sequential chain of segment blocks. At top level the segments become
+consecutive blocks; inside braces the chain runs sequentially within the
+parallel block, so a curve can be combined with other actions that run at
+the same time.
 
 ```Scala
 // action|>ids|>p1.x|>p1.y|>p2.x|>p2.y|>p3.x|>p3.y|>move_duration|>angle|>rotation_duration
@@ -504,6 +542,26 @@ ROTATION KITES 180 2
     ROTATION_ADD KITES 180 2
     WAIT 2
     QUIT 100
+}
+```
+
+Braces can be nested to group parallel actions arbitrarily deep. Square
+brackets group actions sequentially (each entry becomes the next segment),
+which is also how an exported bezier/team chain inside a block is written:
+
+```Scala
+{
+    {
+        MOVE (0) 100 0 1
+    }
+    [
+        MOVE_ADD (0) 10 0 0.5
+        {
+            MOVE_ADD (0) 10 0 0.5
+            MOVE_ADD (0) 0 10 0.5
+        }
+    ]
+    WAIT 2
 }
 ```
 
@@ -588,61 +646,61 @@ END
 
 ## Mappings
 
-| **`Key`**               | **`Function Description`**                                        |
-| ----------------------- | ----------------------------------------------------------------- |
-| `KEY_1 KEY_9`           | Toggles the selection of a kite.                                  |
-| `KEY_ESCAPE`            | Change key mappings.                                              |
-| `KEY_F1`                | Displays kite information (kite speed).                           |
-| `KEY_F2`                | Displays a grid in the background.                                |
-| `KEY_F3`                | Resets the camera zoom and position to the original view.         |
-| `KEY_B`                 | Take a Screenshot.                                                |
-| `KEY_V`                 | Begin recording the screen.                                       |
-| `SHIFT + KEY_V`         | End recording the screen.                                         |
-| `KEY_ENTER`             | Set all kites in start position angle 0.                          |
-| `KEY_H + KEY_T`         | Rotate all selected kites at the left tip clockwise.              |
-| `KEY_L + KEY_T`         | Rotate all selected kites at the right tip clockwise.             |
-| `SHIFT + KEY_H + KEY_T` | Rotate all selected kites at the left tip anticlockwise.          |
-| `SHIFT + KEY_L + KEY_T` | Rotate all selected kites at the right tip anticlockwise.         |
-| `KEY_F`                 | Switches between a fixed and a smooth rotation (toggle).          |
-| `KEY_A`                 | Moves the selected kites by the set speed to the left.            |
-| `KEY_S`                 | Moves the selected kites by the set speed to the down.            |
-| `KEY_W`                 | Moves the selected kites by the set speed to the up.              |
-| `KEY_D`                 | Moves the selected kites by the set speed to the right.           |
-| `KEY_P`                 | Increase the fly speed.                                           |
-| `SHIFT + KEY_P`         | Reduce the fly speed.                                             |
-| `KEY_O`                 | Increase the turn speed.                                          |
-| `SHIFT + KEY_O`         | Reduce the turn speed.                                            |
-| `KEY_SPACE`             | Toggles the interruption that controls the execution of a script. |
-| `KEY_TAB`               | Switches to the next loaded script (menu).                        |
-| `KEY_COMMA`             | Steps one frame collection back in the loaded script (hold repeats). |
+| **`Key`**               | **`Function Description`**                                              |
+| ----------------------- | ----------------------------------------------------------------------- |
+| `KEY_1 KEY_9`           | Toggles the selection of a kite.                                        |
+| `KEY_ESCAPE`            | Change key mappings.                                                    |
+| `KEY_F1`                | Displays kite information (kite speed).                                 |
+| `KEY_F2`                | Displays a grid in the background.                                      |
+| `KEY_F3`                | Resets the camera zoom and position to the original view.               |
+| `KEY_B`                 | Take a Screenshot.                                                      |
+| `KEY_V`                 | Begin recording the screen.                                             |
+| `SHIFT + KEY_V`         | End recording the screen.                                               |
+| `KEY_ENTER`             | Set all kites in start position angle 0.                                |
+| `KEY_H + KEY_T`         | Rotate all selected kites at the left tip clockwise.                    |
+| `KEY_L + KEY_T`         | Rotate all selected kites at the right tip clockwise.                   |
+| `SHIFT + KEY_H + KEY_T` | Rotate all selected kites at the left tip anticlockwise.                |
+| `SHIFT + KEY_L + KEY_T` | Rotate all selected kites at the right tip anticlockwise.               |
+| `KEY_F`                 | Switches between a fixed and a smooth rotation (toggle).                |
+| `KEY_A`                 | Moves the selected kites by the set speed to the left.                  |
+| `KEY_S`                 | Moves the selected kites by the set speed to the down.                  |
+| `KEY_W`                 | Moves the selected kites by the set speed to the up.                    |
+| `KEY_D`                 | Moves the selected kites by the set speed to the right.                 |
+| `KEY_P`                 | Increase the fly speed.                                                 |
+| `SHIFT + KEY_P`         | Reduce the fly speed.                                                   |
+| `KEY_O`                 | Increase the turn speed.                                                |
+| `SHIFT + KEY_O`         | Reduce the turn speed.                                                  |
+| `KEY_SPACE`             | Toggles the interruption that controls the execution of a script.       |
+| `KEY_TAB`               | Switches to the next loaded script (menu).                              |
+| `KEY_COMMA`             | Steps one frame collection back in the loaded script (hold repeats).    |
 | `KEY_PERIOD`            | Steps one frame collection forward in the loaded script (hold repeats). |
-| `KEY_N`                 | Plays the currently loaded sound.                                 |
-| `SHIFT + KEY_N`         | Stops the current sound track.                                    |
-| `KEY_M`                 | Play/pauses all visible sound tracks.                             |
-| `SHIFT + KEY_M`         | Restarts all visible sound tracks from the beginning.             |
-| `KEY_ZERO`              | Switch to mouse control movement.                                 |
-| `SHIFT`                 | Lock the angle of the kite.                                       |
-| `CONTROL`               | Lock the angle for tip turn.                                      |
-| `KEY_R`                 | Snaps the angle of the kite.                                      |
-| `KEY_E`                 | Rotate all selected kites at the center clockwise.                |
-| `KEY_Q`                 | Rotate all selected kites at the center anticlockwise.            |
-| `KEY_W`                 | Moves the selected kites by the set speed towards the mouse.      |
-| `KEY_D`                 | Moves the selected kites by the set speed left to the mouse.      |
-| `KEY_S`                 | Moves the selected kites by the set speed away from the mouse.    |
-| `KEY_A`                 | Moves the selected kites by the set speed right to the mouse.     |
-| `KEY_KP_8`              | Set kite to angle top in precision mode                           |
-| `KEY_KP_9`              | Set kite to angle top right in precision mode                     |
-| `KEY_KP_6`              | Set kite to angle right in precision mode                         |
-| `KEY_KP_3`              | Set kite to angle bottom right in precision mode                  |
-| `KEY_KP_2`              | Set kite to angle bottom in precision mode                        |
-| `KEY_KP_7`              | Set kite to angle bottom left in precision mode                   |
-| `KEY_KP_4`              | Set kite to angle left in precision mode                          |
-| `KEY_KP_1`              | Set kite to angle top left in precision mode                      |
-| `KEY_KP_5`              | EASTER EGG!                                                       |
-| `KEY_LESS_THAN`         | Toggle reverse mouse follow                                       |
-| `ALT + MOUSE_WHEEL`     | Zoom the kite scene in/out, centered on the mouse cursor.         |
-| `ALT + W/A/S/D`         | Move the view up/left/down/right (the scene moves oppositely).    |
-| `ALT + ARROW_KEYS`      | Move the view up/left/down/right (the scene moves oppositely).    |
+| `KEY_N`                 | Plays the currently loaded sound.                                       |
+| `SHIFT + KEY_N`         | Stops the current sound track.                                          |
+| `KEY_M`                 | Play/pauses all visible sound tracks.                                   |
+| `SHIFT + KEY_M`         | Restarts all visible sound tracks from the beginning.                   |
+| `KEY_ZERO`              | Switch to mouse control movement.                                       |
+| `SHIFT`                 | Lock the angle of the kite.                                             |
+| `CONTROL`               | Lock the angle for tip turn.                                            |
+| `KEY_R`                 | Snaps the angle of the kite.                                            |
+| `KEY_E`                 | Rotate all selected kites at the center clockwise.                      |
+| `KEY_Q`                 | Rotate all selected kites at the center anticlockwise.                  |
+| `KEY_W`                 | Moves the selected kites by the set speed towards the mouse.            |
+| `KEY_D`                 | Moves the selected kites by the set speed left to the mouse.            |
+| `KEY_S`                 | Moves the selected kites by the set speed away from the mouse.          |
+| `KEY_A`                 | Moves the selected kites by the set speed right to the mouse.           |
+| `KEY_KP_8`              | Set kite to angle top in precision mode                                 |
+| `KEY_KP_9`              | Set kite to angle top right in precision mode                           |
+| `KEY_KP_6`              | Set kite to angle right in precision mode                               |
+| `KEY_KP_3`              | Set kite to angle bottom right in precision mode                        |
+| `KEY_KP_2`              | Set kite to angle bottom in precision mode                              |
+| `KEY_KP_7`              | Set kite to angle bottom left in precision mode                         |
+| `KEY_KP_4`              | Set kite to angle left in precision mode                                |
+| `KEY_KP_1`              | Set kite to angle top left in precision mode                            |
+| `KEY_KP_5`              | EASTER EGG!                                                             |
+| `KEY_LESS_THAN`         | Toggle reverse mouse follow                                             |
+| `ALT + MOUSE_WHEEL`     | Zoom the kite scene in/out, centered on the mouse cursor.               |
+| `ALT + W/A/S/D`         | Move the view up/left/down/right (the scene moves oppositely).          |
+| `ALT + ARROW_KEYS`      | Move the view up/left/down/right (the scene moves oppositely).          |
 
 The camera controls only transform the kite scene and its grid; the UI stays in
 place. With the grid enabled (`KEY_F2`), the grid is laid out from the original

@@ -44,6 +44,135 @@ static bool tkbc_combine_message_script_amount_and_message_script_for_one_id(Spa
 }
 #endif
 
+static bool tkbc_read_frames_node(Message *reader, Space *space, Frames *node, Kite_Ids *collected_kids, int depth) {
+    if (!node || depth > 32) {
+        return false;
+    }
+
+    uint64_t frames_index = 0;
+    if (!tkbc_message_read_u64(reader, &frames_index)) {
+        return false;
+    }
+    node->frames_index = (Index) frames_index;
+    node->node_kind = FRAME_NODE_FRAMES;
+
+    uint8_t mode = 0;
+    if (!tkbc_message_read_u8(reader, &mode) || mode > FRAMES_SEQUENTIAL) {
+        return false;
+    }
+    node->mode = (Frames_Mode) mode;
+
+    uint64_t element_count = 0;
+    if (!tkbc_message_read_u64(reader, &element_count) || element_count > 1000000) {
+        return false;
+    }
+
+    for (uint64_t j = 0; j < element_count; ++j) {
+        uint8_t tag = 0;
+        if (!tkbc_message_read_u8(reader, &tag)) {
+            return false;
+        }
+
+        if (tag == 2) {
+            Frames *child = tkbc_frames_node_alloc(space, FRAMES_PARALLEL);
+            if (!child || !tkbc_read_frames_node(reader, space, child, collected_kids, depth + 1)) {
+                return false;
+            }
+            tkbc_frames_node_push_frames(space, node, child);
+            continue;
+        }
+        if (tag != 1) {
+            return false;
+        }
+
+        Frame frame = {0};
+        frame.node_kind = FRAME_NODE_FRAME;
+
+        if (!tkbc_message_read_u64(reader, &frame.index)) {
+            return false;
+        }
+        if (!tkbc_message_read_bool(reader, &frame.finished)) {
+            return false;
+        }
+        if (!tkbc_message_read_u8(reader, (uint8_t *) &frame.kind)) {
+            return false;
+        }
+
+        Action action = {0};
+        static_assert(ACTION_KIND_COUNT == 9, "NOT ALL THE Action_Kinds ARE IMPLEMENTED");
+        switch (frame.kind) {
+        case ACTION_KITE_QUIT:
+        case ACTION_KITE_WAIT: {
+        } break;
+        case ACTION_KITE_MOVE:
+        case ACTION_KITE_MOVE_ADD: {
+            if (!tkbc_message_read_f32(reader, &action.as_move.position.x)) {
+                return false;
+            }
+            if (!tkbc_message_read_f32(reader, &action.as_move.position.y)) {
+                return false;
+            }
+        } break;
+        case ACTION_KITE_ROTATION:
+        case ACTION_KITE_ROTATION_ADD: {
+            if (!tkbc_message_read_f32(reader, &action.as_rotation.angle)) {
+                return false;
+            }
+        } break;
+        case ACTION_KITE_TIP_ROTATION:
+        case ACTION_KITE_TIP_ROTATION_ADD: {
+            if (!tkbc_message_read_u8(reader, (uint8_t *) &action.as_tip_rotation.tip)) {
+                return false;
+            }
+            // TIP has no zero value; reject a broken peer instead of storing
+            // a frame that will assert during upscaling or playback.
+            if (!tkbc_is_valid_tip(action.as_tip_rotation.tip)) {
+                return false;
+            }
+            if (!tkbc_message_read_f32(reader, &action.as_tip_rotation.angle)) {
+                return false;
+            }
+        } break;
+        default: return false;
+        }
+        frame.action = action;
+
+        if (!tkbc_message_read_f32(reader, &frame.duration)) {
+            return false;
+        }
+        frame.original_duration = frame.duration;
+
+        // The kite ids count is always written for every kind, even when
+        // it is 0, so the list never has to be guessed. KITE_WAIT and
+        // KITE_QUIT carry no kites, so their count is 0.
+        uint64_t kite_ids_count = 0;
+        if (!tkbc_message_read_u64(reader, &kite_ids_count) || kite_ids_count > 1000000) {
+            return false;
+        }
+        for (uint64_t k = 0; k < kite_ids_count; ++k) {
+            uint64_t kite_id = 0;
+            if (!tkbc_message_read_u64(reader, &kite_id)) {
+                return false;
+            }
+
+            bool contains = false;
+            space_dap(space, &frame.kite_id_array, kite_id);
+            for (size_t id = 0; id < collected_kids->count; ++id) {
+                if (collected_kids->elements[id] == kite_id) {
+                    contains = true;
+                    break;
+                }
+            }
+            if (!contains) {
+                tkbc_dap(collected_kids, kite_id);
+            }
+        }
+
+        tkbc_frames_node_push_frame(space, node, frame);
+    }
+    return true;
+}
+
 /**
  * @brief Handles a SCRIPT message by parsing and registering a script from the
  * client.
@@ -62,8 +191,6 @@ bool tkbc_messages_script(Env *env, Message *reader, Client *client, bool *scrip
     bool check_first_run = true;
     Space *scb_space = &env->scratch_buf_script.space;
     Script *scb_script = &env->scratch_buf_script;
-    Frames *scb_frames = &env->scratch_buf_frames;
-    Frame frame = {0};
     Kite_Ids collected_kids = {0};
     Kite_Ids generated_kite_ids = {0};
     Kite_Positions orphan_positions = {0};
@@ -104,116 +231,11 @@ bool tkbc_messages_script(Env *env, Message *reader, Client *client, bool *scrip
     }
 
     for (size_t i = 0; i < script_count; ++i) {
-        // No reset because the kite_id_array is by pointer in the elements and
-        // they should not change. This dose not reuse the memory of the
-        // scb_frames, but that is internal the frames data has to be stored
-        // some were and can not be overwritten till the script is added to the
-        // env.scripts_space.
-        //
-        // tkbc_reset_frames_internal_data(scb_frames);
-        //
-        memset(scb_frames, 0, sizeof(*scb_frames));
-
-        if (!tkbc_message_read_u64(reader, &scb_frames->frames_index)) {
+        Frames *node = tkbc_frames_node_alloc(scb_space, FRAMES_PARALLEL);
+        if (!node || !tkbc_read_frames_node(reader, scb_space, node, &collected_kids, 0)) {
             check_return(false);
         }
-
-        uint64_t frames_count;
-        if (!tkbc_message_read_u64(reader, &frames_count)) {
-            check_return(false);
-        }
-
-        for (size_t j = 0; j < frames_count; ++j) {
-            memset(&frame, 0, sizeof(frame));
-
-            if (!tkbc_message_read_u64(reader, &frame.index)) {
-                check_return(false);
-            }
-            if (!tkbc_message_read_bool(reader, &frame.finished)) {
-                check_return(false);
-            }
-            if (!tkbc_message_read_u8(reader, (uint8_t *) &frame.kind)) {
-                check_return(false);
-            }
-
-            Action action = {0};
-            static_assert(ACTION_KIND_COUNT == 9, "NOT ALL THE Action_Kinds ARE IMPLEMENTED");
-            switch (frame.kind) {
-            case ACTION_KITE_QUIT:
-            case ACTION_KITE_WAIT: {
-            } break;
-            case ACTION_KITE_MOVE:
-            case ACTION_KITE_MOVE_ADD: {
-                if (!tkbc_message_read_f32(reader, &action.as_move.position.x)) {
-                    check_return(false);
-                }
-                if (!tkbc_message_read_f32(reader, &action.as_move.position.y)) {
-                    check_return(false);
-                }
-            } break;
-            case ACTION_KITE_ROTATION:
-            case ACTION_KITE_ROTATION_ADD: {
-                if (!tkbc_message_read_f32(reader, &action.as_rotation.angle)) {
-                    check_return(false);
-                }
-            } break;
-            case ACTION_KITE_TIP_ROTATION:
-            case ACTION_KITE_TIP_ROTATION_ADD: {
-                if (!tkbc_message_read_u8(reader, (uint8_t *) &action.as_tip_rotation.tip)) {
-                    check_return(false);
-                }
-                // TIP has no zero value; reject a broken peer instead of storing
-                // a frame that will assert during upscaling or playback.
-                if (!tkbc_is_valid_tip(action.as_tip_rotation.tip)) {
-                    check_return(false);
-                }
-                if (!tkbc_message_read_f32(reader, &action.as_tip_rotation.angle)) {
-                    check_return(false);
-                }
-            } break;
-            default: assert(0 && "UNREACHABLE SCRIPT received_message_handler"); check_return(false);
-            }
-            frame.action = action;
-
-            if (!tkbc_message_read_f32(reader, &frame.duration)) {
-                check_return(false);
-            }
-            frame.original_duration = frame.duration;
-
-            // The kite ids count is always written for every kind, even when
-            // it is 0, so the list never has to be guessed. KITE_WAIT and
-            // KITE_QUIT carry no kites, so their count is 0.
-            uint64_t kite_ids_count;
-            if (!tkbc_message_read_u64(reader, &kite_ids_count)) {
-                check_return(false);
-            }
-            for (uint64_t k = 0; k < kite_ids_count; ++k) {
-                uint64_t kite_id;
-                if (!tkbc_message_read_u64(reader, &kite_id)) {
-                    check_return(false);
-                }
-
-                bool contains = false;
-                space_dap(scb_space, &frame.kite_id_array, kite_id);
-                for (size_t id = 0; id < collected_kids.count; ++id) {
-                    if (collected_kids.elements[id] == kite_id) {
-                        contains = true;
-                        break;
-                    }
-                }
-                if (!contains) {
-                    tkbc_dap(&collected_kids, kite_id);
-                }
-            }
-
-            space_dap(scb_space, scb_frames, frame);
-        }
-
-        // No deep_copy because the space allocator holds the memory anyways
-        // till the script is appended.
-        // Frames frames = tkbc_deep_copy_frames(scb_space, scb_frames);
-        //
-        Frames frames = *scb_frames;
+        Frames frames = *node;
         space_dap(scb_space, scb_script, frames);
     }
 

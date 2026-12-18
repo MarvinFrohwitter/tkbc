@@ -38,8 +38,149 @@ void tkbc_print_kites(Space *tspace, Content *buffer, Kite_Ids ids, Orbit_HT(Id,
     space_dapf(tspace, buffer, ")");
 }
 
+typedef Orbit_HT(Id, Id) Export_Ids;
+
 static inline void *alloc_space_callback(void *alloc_data, size_t size) {
     return space_malloc(alloc_data, size);
+}
+
+static void tkbc_print_kite_frame(Space *tspace, Content *buffer, const Frame *f, Export_Ids *ids);
+
+static void tkbc_collect_export_ids(const Frames *node, Export_Ids *ids) {
+    if (!node) {
+        return;
+    }
+    for (size_t i = 0; i < node->count; ++i) {
+        const Frame_Element *element = &node->elements[i];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            tkbc_collect_export_ids(element->as.frames, ids);
+            continue;
+        }
+        const Frame *f = &element->as.frame;
+        for (size_t ki = 0; ki < f->kite_id_array.count; ++ki) {
+            Id id = f->kite_id_array.elements[ki];
+            if (NULL == orbit_get(ids, id)) {
+                orbit_put(ids, id, ids->count);
+            }
+        }
+    }
+}
+
+static void tkbc_print_export_element(Space *tspace, Content *out, const Frame_Element *element,
+                                      void *ids);
+
+static void tkbc_print_export_node_contents(Space *tspace, Content *out, const Frames *node, Export_Ids *ids) {
+    for (size_t i = 0; i < node->count; ++i) {
+        tkbc_print_export_element(tspace, out, &node->elements[i], ids);
+    }
+}
+
+// Prints one element of a sequential chain: a parallel segment becomes a
+// {...} group (or a bare line for a single leaf segment, which the parser
+// wraps back into its own segment).
+static void tkbc_print_export_segment(Space *tspace, Content *out, const Frame_Element *element,
+                                      void *ids) {
+    if (element->kind == FRAME_NODE_FRAMES && element->as.frames &&
+        element->as.frames->mode == FRAMES_PARALLEL) {
+        const Frames *segment = element->as.frames;
+        if (segment->count == 1 && segment->elements[0].kind == FRAME_NODE_FRAME) {
+            tkbc_print_kite_frame(tspace, out, &segment->elements[0].as.frame, ids);
+            return;
+        }
+        space_dapf(tspace, out, "{\n");
+        tkbc_print_export_node_contents(tspace, out, segment, ids);
+        space_dapf(tspace, out, "}\n");
+        return;
+    }
+    tkbc_print_export_element(tspace, out, element, ids);
+}
+
+static void tkbc_print_export_element(Space *tspace, Content *out, const Frame_Element *element,
+                                      void *ids) {
+    if (element->kind == FRAME_NODE_FRAME) {
+        tkbc_print_kite_frame(tspace, out, &element->as.frame, ids);
+        return;
+    }
+    const Frames *node = element->as.frames;
+    if (!node) {
+        return;
+    }
+    if (node->mode == FRAMES_SEQUENTIAL) {
+        space_dapf(tspace, out, "[\n");
+        for (size_t i = 0; i < node->count; ++i) {
+            tkbc_print_export_segment(tspace, out, &node->elements[i], ids);
+        }
+        space_dapf(tspace, out, "]\n");
+        return;
+    }
+    space_dapf(tspace, out, "{\n");
+    tkbc_print_export_node_contents(tspace, out, node, ids);
+    space_dapf(tspace, out, "}\n");
+}
+
+static void tkbc_print_kite_frame(Space *tspace, Content *buffer, const Frame *f, Export_Ids *ids) {
+    switch (f->kind) {
+    case ACTION_KITE_QUIT: {
+        space_dapf(tspace, buffer, "QUIT");
+    } break;
+
+    case ACTION_KITE_WAIT: {
+        space_dapf(tspace, buffer, "WAIT");
+    } break;
+
+    case ACTION_KITE_MOVE: {
+        Move_Action action = f->action.as_move;
+        space_dapf(tspace, buffer, "MOVE ");
+        tkbc_print_kites(tspace, buffer, f->kite_id_array, (void *) ids);
+        space_dapf(tspace, buffer, " %G %G", action.position.x, action.position.y);
+
+    } break;
+
+    case ACTION_KITE_MOVE_ADD: {
+        Move_Add_Action action = f->action.as_move_add;
+        space_dapf(tspace, buffer, "MOVE_ADD ");
+        tkbc_print_kites(tspace, buffer, f->kite_id_array, (void *) ids);
+        space_dapf(tspace, buffer, " %G %G", action.position.x, action.position.y);
+
+    } break;
+
+    case ACTION_KITE_ROTATION: {
+        Rotation_Action action = f->action.as_rotation;
+        space_dapf(tspace, buffer, "ROTATION ");
+        tkbc_print_kites(tspace, buffer, f->kite_id_array, (void *) ids);
+        space_dapf(tspace, buffer, " %G", action.angle);
+
+    } break;
+
+    case ACTION_KITE_ROTATION_ADD: {
+        Rotation_Add_Action action = f->action.as_rotation_add;
+        space_dapf(tspace, buffer, "ROTATION_ADD ");
+        tkbc_print_kites(tspace, buffer, f->kite_id_array, (void *) ids);
+        space_dapf(tspace, buffer, " %G", action.angle);
+
+    } break;
+
+    case ACTION_KITE_TIP_ROTATION: {
+        Tip_Rotation_Action action = f->action.as_tip_rotation;
+        space_dapf(tspace, buffer, "TIP_ROTATION ");
+        tkbc_print_kites(tspace, buffer, f->kite_id_array, (void *) ids);
+        space_dapf(tspace, buffer, " %G %s", action.angle, action.tip == LEFT_TIP ? "LEFT" : "RIGHT");
+
+    } break;
+
+    case ACTION_KITE_TIP_ROTATION_ADD: {
+        Tip_Rotation_Add_Action action = f->action.as_tip_rotation_add;
+        space_dapf(tspace, buffer, "TIP_ROTATION_ADD ");
+        tkbc_print_kites(tspace, buffer, f->kite_id_array, (void *) ids);
+        space_dapf(tspace, buffer, " %G %s", action.angle, action.tip == LEFT_TIP ? "LEFT" : "RIGHT");
+
+    } break;
+
+    default: assert(0 && "UNREACHABLE tkbc_export_script_to_dot_kite_file_from_mem");
+    }
+
+    space_dapf(tspace, buffer, " %G", f->duration);
+    space_dapf(tspace, buffer, "\n");
 }
 
 /**
@@ -55,7 +196,7 @@ static inline void *alloc_space_callback(void *alloc_data, size_t size) {
  */
 int tkbc_export_script_to_dot_kite_file_from_mem(Space *tspace, Script *script, const char *filepath) {
     int ok = 0;
-    Orbit_HT(Id, Id) ids = {
+    Export_Ids ids = {
         .init_size = 16,
         .allocator.alloc = alloc_space_callback,
         .allocator.free = NULL,
@@ -72,94 +213,29 @@ int tkbc_export_script_to_dot_kite_file_from_mem(Space *tspace, Script *script, 
     // Collect all distinct kite ids first so every frame can be serialized
     // as file-local indices into this list.
     for (size_t frames = 0; frames < script->original_count; ++frames) {
-        for (size_t frame = 0; frame < script->original_elements[frames].count; ++frame) {
-            Frame *f = &script->original_elements[frames].elements[frame];
-            for (size_t i = 0; i < f->kite_id_array.count; ++i) {
-                Id id = f->kite_id_array.elements[i];
-                if (NULL == orbit_get(&ids, id)) {
-                    // The value is the file-local index in first appearance
-                    // order; the hash table iteration order is unspecified.
-                    orbit_put(&ids, id, ids.count);
-                }
-            }
-        }
+        tkbc_collect_export_ids(&script->original_elements[frames], &ids);
     }
 
     space_dapf(tspace, &out, "BEGIN\n");
     for (size_t frames = 0; frames < script->original_count; ++frames) {
+        Frames *block = &script->original_elements[frames];
 
-        if (script->original_elements[frames].count > 1) {
+        if (block->mode == FRAMES_SEQUENTIAL) {
+            space_dapf(tspace, &out, "[\n");
+            for (size_t i = 0; i < block->count; ++i) {
+                tkbc_print_export_segment(tspace, &out, &block->elements[i], &ids);
+            }
+            space_dapf(tspace, &out, "]\n");
+            continue;
+        }
+
+        if (block->count > 1) {
             space_dapf(tspace, &out, "{\n");
         }
 
-        for (size_t frame = 0; frame < script->original_elements[frames].count; ++frame) {
-            Frame *f = &script->original_elements[frames].elements[frame];
+        tkbc_print_export_node_contents(tspace, &out, block, &ids);
 
-            switch (f->kind) {
-            case ACTION_KITE_QUIT: {
-                space_dapf(tspace, &out, "QUIT");
-            } break;
-
-            case ACTION_KITE_WAIT: {
-                space_dapf(tspace, &out, "WAIT");
-            } break;
-
-            case ACTION_KITE_MOVE: {
-                Move_Action action = f->action.as_move;
-                space_dapf(tspace, &out, "MOVE ");
-                tkbc_print_kites(tspace, &out, f->kite_id_array, (void *) &ids);
-                space_dapf(tspace, &out, " %G %G", action.position.x, action.position.y);
-
-            } break;
-
-            case ACTION_KITE_MOVE_ADD: {
-                Move_Add_Action action = f->action.as_move_add;
-                space_dapf(tspace, &out, "MOVE_ADD ");
-                tkbc_print_kites(tspace, &out, f->kite_id_array, (void *) &ids);
-                space_dapf(tspace, &out, " %G %G", action.position.x, action.position.y);
-
-            } break;
-
-            case ACTION_KITE_ROTATION: {
-                Rotation_Action action = f->action.as_rotation;
-                space_dapf(tspace, &out, "ROTATION ");
-                tkbc_print_kites(tspace, &out, f->kite_id_array, (void *) &ids);
-                space_dapf(tspace, &out, " %G", action.angle);
-
-            } break;
-
-            case ACTION_KITE_ROTATION_ADD: {
-                Rotation_Add_Action action = f->action.as_rotation_add;
-                space_dapf(tspace, &out, "ROTATION_ADD ");
-                tkbc_print_kites(tspace, &out, f->kite_id_array, (void *) &ids);
-                space_dapf(tspace, &out, " %G", action.angle);
-
-            } break;
-
-            case ACTION_KITE_TIP_ROTATION: {
-                Tip_Rotation_Action action = f->action.as_tip_rotation;
-                space_dapf(tspace, &out, "TIP_ROTATION ");
-                tkbc_print_kites(tspace, &out, f->kite_id_array, (void *) &ids);
-                space_dapf(tspace, &out, " %G %s", action.angle, action.tip == LEFT_TIP ? "LEFT" : "RIGHT");
-
-            } break;
-
-            case ACTION_KITE_TIP_ROTATION_ADD: {
-                Tip_Rotation_Add_Action action = f->action.as_tip_rotation_add;
-                space_dapf(tspace, &out, "TIP_ROTATION_ADD ");
-                tkbc_print_kites(tspace, &out, f->kite_id_array, (void *) &ids);
-                space_dapf(tspace, &out, " %G %s", action.angle, action.tip == LEFT_TIP ? "LEFT" : "RIGHT");
-
-            } break;
-
-            default: assert(0 && "UNREACHABLE tkbc_export_script_to_dot_kite_file_from_mem");
-            }
-
-            space_dapf(tspace, &out, " %G", f->duration);
-            space_dapf(tspace, &out, "\n");
-        }
-
-        if (script->original_elements[frames].count > 1) {
+        if (block->count > 1) {
             space_dapf(tspace, &out, "}\n");
         }
     }

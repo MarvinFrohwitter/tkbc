@@ -416,17 +416,39 @@ typedef struct {
                             // tkbc__indexs_append() method.
 } Kite_Ids;                 // A dynamic array that can hold kite_ids.
 
+// Tag shared by Frame and Frames so variadic registration (SET) can dispatch
+// on a void* argument: FRAME_NODE_FRAME is the zero value, so a zeroed Frame
+// is a valid leaf without any initialization.
+typedef enum {
+    FRAME_NODE_FRAME = 0,   // A single action (leaf of a Frames collection).
+    FRAME_NODE_FRAMES = 1,  // A nested Frames collection inside another Frames.
+} Frame_Node_Kind;
+
+// How the elements of a Frames collection relate in time. PARALLEL is the
+// classic SET block (all elements start together, duration is the maximum).
+// SEQUENTIAL is a chain (Bezier/team expansion): elements run one after
+// another (duration is the sum) while the chain as a whole still runs in
+// parallel with its siblings in the enclosing collection.
+typedef enum {
+    FRAMES_PARALLEL = 0,
+    FRAMES_SEQUENTIAL = 1,
+} Frames_Mode;
+
+typedef struct Frame_Element Frame_Element;  // Defined after Frames below.
+
 typedef struct {
-    Kite_Ids kite_id_array;   // The collection of kite_ids that should be
-                              // part of the performed action.
-    Index index;              // The index of the current frame in the
-    float duration;           // The time in seconds it should take to perform an
-                              // action. This field is decremented during playback.
+    Frame_Node_Kind node_kind;  // Always FRAME_NODE_FRAME; first field so SET dispatch can read the tag.
+    Kite_Ids kite_id_array;     // The collection of kite_ids that should be
+                                // part of the performed action.
+    Index index;                // The index of the current frame in the
+    float duration;             // The time in seconds it should take to perform an
+                                // action. This field is decremented during playback.
     float original_duration;  // The unmodified duration, used to restore
                               // duration on rewind/scrub.
     Action action;            // The action the frame should be responsible for.
     Action_Kind kind;         // A representation of the kind of the action pointer.
     bool finished;            // Represents the state of the currently handled frame.
+    bool anchored;            // Playback state: kite old_* anchors were taken for this leaf.
 } Frame;                      // Combined action for the kites that are listed in the
                               // kite_id_array.
 
@@ -437,8 +459,10 @@ typedef struct {
                               // the number of collection elements of the array type.
 } Kite_Positions;             // The dynamic array of kite positions.
 
-typedef struct {
-    Frame *elements;                      // The dynamic array collection for all frames in the script.
+typedef struct Frames {
+    Frame_Node_Kind node_kind;            // Always FRAME_NODE_FRAMES; first field so SET dispatch can read the tag.
+    Frame_Element *elements;              // The dynamic array collection for all elements in the script
+                                          // block. An element is either a Frame leaf or a nested Frames.
     size_t count;                         // The amount of elements in the array.
     size_t capacity;                      // The complete allocated space for the array represented as
                                           // the number of collection elements of the array type.
@@ -448,7 +472,45 @@ typedef struct {
                                           // original blocks.
     Kite_Positions kite_frame_positions;  // The start position of the kite in the
                                           // current frame.
-} Frames;                                 // A dynamic array collection that holds the type frame.
+    Frames_Mode mode;                     // PARALLEL (SET block) or SEQUENTIAL (bezier/team chain).
+    bool finished;                        // Playback state: every element finished.
+    bool started;                         // Playback state: kite old_* anchors were taken for this node.
+    size_t active_child;                  // SEQUENTIAL playback cursor: the element currently running.
+} Frames;  // A dynamic array collection that holds Frame leaves and nested Frames collections.
+
+/**
+ * @brief One entry of a Frames collection: either a Frame leaf or a nested
+ * Frames collection, discriminated by kind (mirrored in the payload's own
+ * node_kind tag). The index is the element position inside its parent.
+ */
+struct Frame_Element {
+    Frame_Node_Kind kind;  // FRAME_NODE_FRAME or FRAME_NODE_FRAMES.
+    union {
+        Frame frame;
+        Frames *frames;
+    } as;
+    Index index;  // The element index inside the parent collection.
+};
+
+static inline Frame *tkbc_element_frame(Frame_Element *element) {
+    return (element && element->kind == FRAME_NODE_FRAME) ? &element->as.frame : NULL;
+}
+
+static inline const Frame *tkbc_element_frame_const(const Frame_Element *element) {
+    return (element && element->kind == FRAME_NODE_FRAME) ? &element->as.frame : NULL;
+}
+
+static inline Frames *tkbc_element_frames(Frame_Element *element) {
+    return (element && element->kind == FRAME_NODE_FRAMES) ? element->as.frames : NULL;
+}
+
+static inline const Frames *tkbc_element_frames_const(const Frame_Element *element) {
+    return (element && element->kind == FRAME_NODE_FRAMES) ? element->as.frames : NULL;
+}
+
+static inline bool tkbc_element_is_frame(const Frame_Element *element) {
+    return element && element->kind == FRAME_NODE_FRAME;
+}
 
 typedef struct {
     Frames *elements;           // The dynamic array collection for all combined frames as a
@@ -634,6 +696,12 @@ typedef struct {
     Action_Kind kind;              // The BASIC API action this entry represents.
     Live_Bezier_Kind bezier_kind;  // Set for curve actions, otherwise LIVE_BEZIER_NONE.
     bool same_set_as_previous;     // True when this action runs in the same SET block as the previous one.
+    int nesting_depth;             // Parallel-group nesting: 0 = own top-level block, 1 = outermost SET
+                                   // group, 2+ = subgroup inside a SET group.
+    int sequence_group;            // Non-zero when this row is a segment leaf of a loaded SEQUENTIAL chain
+                                   // (e.g. an authored bezier-in-SET); rows sharing an id rebuild one chain.
+    int sequence_depth;            // Parallel-group depth at which the sequence_group chain is inserted
+                                   // into its parent (only meaningful on the chain's first row).
     bool selected;                 // True when this row is part of the current action multi selection.
     Kite_Ids kite_ids;             // Kites this action is applied to.
     float duration;                // Seconds the action takes (move duration for curves).
@@ -834,6 +902,12 @@ typedef struct {
     bool script_setup;              // The indication if the initial setup run is executed.
     bool script_interrupt;          // The indication if a script is currently going to be
                                     // loaded.
+    size_t frames_collect_depth;    // SET collector nesting depth: >1 while the arguments of an outer
+                                    // SET are evaluated, so inner SET/bezier calls return collection
+                                    // nodes instead of registering script blocks.
+    Frames *frames_capture_stack[16];  // Stack of SEQUENTIAL chain nodes currently capturing every
+                                    // registered block (bezier/team builders, live-editor rebuilds).
+    size_t frames_capture_count;    // Amount of entries in frames_capture_stack.
     bool script_finished;           // The indication a script has finished.
     bool default_scripts_setup;     // The indication the compiled in default scripts are
                                     // currently being built. Only they get a deterministic

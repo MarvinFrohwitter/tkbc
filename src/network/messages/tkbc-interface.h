@@ -112,7 +112,22 @@ typedef enum {
 //   bool   is_active
 //   bool   is_script_kite
 //
-// A "frame" is one entry of the original (non-upscaled) script timeline:
+// A "frames node" is one collection of the original (non-upscaled)
+// script timeline. Nodes nest: a parallel (SET) node may contain frame
+// leaves and nested nodes, a sequential node is a bezier/team chain whose
+// segments run one after another.
+//
+//   uint64  frames_index
+//   uint8   mode             0 = parallel (SET), 1 = sequential chain
+//   uint64  element_count
+//   element[element_count]   tagged union entries, see below:
+//
+//   element:
+//     uint8   tag            1 = frame leaf, 2 = nested frames node
+//     -- tag 1: <frame> (layout below)
+//     -- tag 2: <frames node> (recursive, same header)
+//
+// A "frame" is the leaf payload of a tag-1 element:
 //
 //   uint64  index
 //   bool    finished

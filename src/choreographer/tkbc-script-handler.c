@@ -32,7 +32,236 @@ Frame *tkbc_init_frame(Space *space) {
         return NULL;
     }
     memset(frame, 0, sizeof(*frame));
+    frame->node_kind = FRAME_NODE_FRAME;
     return frame;
+}
+
+/**
+ * @brief Wraps a Frame value as a collection element.
+ *
+ * @param frame The leaf frame to wrap (copied by value).
+ * @return The element with kind FRAME_NODE_FRAME.
+ */
+Frame_Element tkbc_frame_element_from_frame(Frame frame) {
+    Frame_Element element = {0};
+    element.kind = FRAME_NODE_FRAME;
+    element.as.frame = frame;
+    element.as.frame.node_kind = FRAME_NODE_FRAME;
+    return element;
+}
+
+/**
+ * @brief Wraps a heap Frames node as a collection element.
+ *
+ * @param frames The nested collection to wrap (not copied).
+ * @return The element with kind FRAME_NODE_FRAMES.
+ */
+Frame_Element tkbc_frame_element_from_frames(Frames *frames) {
+    Frame_Element element = {0};
+    element.kind = FRAME_NODE_FRAMES;
+    element.as.frames = frames;
+    if (frames) {
+        frames->node_kind = FRAME_NODE_FRAMES;
+    }
+    return element;
+}
+
+/**
+ * @brief Allocates a zeroed heap Frames node in the given space.
+ *
+ * @param space The allocator that owns the node.
+ * @param mode PARALLEL for a SET group, SEQUENTIAL for a bezier/team chain.
+ * @return The new node, or NULL when the allocation fails.
+ */
+Frames *tkbc_frames_node_alloc(Space *space, Frames_Mode mode) {
+    Frames *node = space_malloc(space, sizeof(*node));
+    if (!node) {
+        return NULL;
+    }
+    memset(node, 0, sizeof(*node));
+    node->node_kind = FRAME_NODE_FRAMES;
+    node->mode = mode;
+    return node;
+}
+
+/**
+ * @brief Appends a Frame leaf to a collection node.
+ *
+ * @param space The allocator that owns the element array growth.
+ * @param node The collection receiving the leaf.
+ * @param frame The leaf frame (copied by value).
+ */
+void tkbc_frames_node_push_frame(Space *space, Frames *node, Frame frame) {
+    if (!node) {
+        return;
+    }
+    Frame_Element element = tkbc_frame_element_from_frame(frame);
+    element.index = node->count;
+    element.as.frame.index = node->count;
+    space_dap(space, node, element);
+}
+
+/**
+ * @brief Appends a nested collection to a collection node.
+ *
+ * @param space The allocator that owns the element array growth.
+ * @param node The collection receiving the nested collection.
+ * @param child The nested collection (ownership stays with the caller arena).
+ */
+void tkbc_frames_node_push_frames(Space *space, Frames *node, Frames *child) {
+    if (!node || !child) {
+        return;
+    }
+    Frame_Element element = tkbc_frame_element_from_frames(child);
+    element.index = node->count;
+    space_dap(space, node, element);
+}
+
+/**
+ * @brief Deep copies a Frames collection into a new heap node.
+ *
+ * @param space The allocator that owns the copy.
+ * @param frames The collection to copy.
+ * @return The heap copy, or NULL for a NULL input / allocation failure.
+ */
+Frames *tkbc_deep_copy_frames_node(Space *space, Frames *frames) {
+    if (!frames) {
+        return NULL;
+    }
+    Frames *node = tkbc_frames_node_alloc(space, frames->mode);
+    if (!node) {
+        return NULL;
+    }
+    *node = tkbc_deep_copy_frames(space, frames);
+    node->node_kind = FRAME_NODE_FRAMES;
+    return node;
+}
+
+/**
+ * @brief Counts the Frame leaves below a collection, recursively.
+ *
+ * @param frames The collection to inspect.
+ * @return The leaf count (0 for NULL/empty).
+ */
+size_t tkbc_frames_leaf_count(const Frames *frames) {
+    if (!frames) {
+        return 0;
+    }
+    size_t total = 0;
+    for (size_t i = 0; i < frames->count; ++i) {
+        const Frame_Element *element = &frames->elements[i];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            total += tkbc_frames_leaf_count(element->as.frames);
+        } else {
+            total += 1;
+        }
+    }
+    return total;
+}
+
+/**
+ * @brief Checks whether a collection contains a nested collection anywhere.
+ *
+ * @param frames The collection to inspect.
+ * @return True when any element is a nested Frames.
+ */
+bool tkbc_frames_contains_collection(const Frames *frames) {
+    if (!frames) {
+        return false;
+    }
+    for (size_t i = 0; i < frames->count; ++i) {
+        const Frame_Element *element = &frames->elements[i];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * @brief Resets playback state (durations, finished flags, node cursors) of
+ * a whole collection tree so it can be replayed or scrubbed from its start.
+ *
+ * @param frames The collection tree to reset.
+ */
+void tkbc_reset_frames_state_recursive(Frames *frames) {
+    if (!frames) {
+        return;
+    }
+    frames->finished = false;
+    frames->started = false;
+    frames->active_child = 0;
+    for (size_t i = 0; i < frames->count; ++i) {
+        Frame_Element *element = &frames->elements[i];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            tkbc_reset_frames_state_recursive(element->as.frames);
+        } else {
+            element->as.frame.duration = element->as.frame.original_duration;
+            element->as.frame.finished = false;
+            element->as.frame.anchored = false;
+        }
+    }
+}
+
+/**
+ * @brief Starts capturing every registered block into a fresh collection
+ * node instead of appending it to the script being built.
+ *
+ * Used by the bezier/team builders (and the .kite parser for EXTERN inside
+ * braces): while a capture is active, tkbc_register_frames_array() appends a
+ * deep copy of each block to the capture node on top of the stack.
+ *
+ * @param env The global state of the application.
+ * @param mode PARALLEL for a SET group, SEQUENTIAL for a bezier/team chain.
+ * @return The new capture node, or NULL when the stack is full.
+ */
+Frames *tkbc_frames_capture_begin(Env *env, Frames_Mode mode) {
+    if (!env || env->frames_capture_count >= 16) {
+        return NULL;
+    }
+    Frames *node = tkbc_frames_node_alloc(&env->scratch_buf_script.space, mode);
+    env->frames_capture_stack[env->frames_capture_count++] = node;
+    return node;
+}
+
+/**
+ * @brief Stops the innermost capture and returns its collection node.
+ *
+ * @param env The global state of the application.
+ * @return The captured node, or NULL when no capture was active.
+ */
+Frames *tkbc_frames_capture_end(Env *env) {
+    if (!env || env->frames_capture_count == 0) {
+        return NULL;
+    }
+    return env->frames_capture_stack[--env->frames_capture_count];
+}
+
+/**
+ * @brief Registers every segment of a SEQUENTIAL chain as its own script
+ * block, in order. This is the classic top-level bezier/team behaviour.
+ *
+ * @param env The global state of the application.
+ * @param chain The sequential chain whose segments should be registered.
+ */
+void tkbc_emit_frames_chain_as_blocks(Env *env, Frames *chain) {
+    if (!env || !chain) {
+        return;
+    }
+    if (chain->mode != FRAMES_SEQUENTIAL) {
+        tkbc_register_frames_array(env, chain);
+        return;
+    }
+    for (size_t i = 0; i < chain->count; ++i) {
+        Frame_Element *element = &chain->elements[i];
+        if (element->kind == FRAME_NODE_FRAMES && element->as.frames) {
+            tkbc_register_frames_array(env, element->as.frames);
+        } else if (element->kind == FRAME_NODE_FRAME) {
+            Frames *segment = tkbc_frames_node_alloc(&env->scratch_buf_script.space, FRAMES_PARALLEL);
+            tkbc_frames_node_push_frame(&env->scratch_buf_script.space, segment, element->as.frame);
+            tkbc_register_frames_array(env, segment);
+        }
+    }
 }
 
 /**
@@ -210,8 +439,13 @@ Frames tkbc_deep_copy_frames(Space *space, Frames *frames) {
     if (frames == NULL) {
         return new_frames;
     }
+    new_frames.node_kind = FRAME_NODE_FRAMES;
     new_frames.frames_index = frames->frames_index;
     new_frames.is_upscaled = frames->is_upscaled;
+    new_frames.mode = frames->mode;
+    new_frames.finished = frames->finished;
+    new_frames.started = frames->started;
+    new_frames.active_child = frames->active_child;
 
     if (frames->kite_frame_positions.count) {
         space_dapc(space, &new_frames.kite_frame_positions, frames->kite_frame_positions.elements,
@@ -223,8 +457,17 @@ Frames tkbc_deep_copy_frames(Space *space, Frames *frames) {
     }
 
     for (size_t i = 0; i < frames->count; ++i) {
-        Frame frame = tkbc_deep_copy_frame(space, &frames->elements[i]);
-        space_dap(space, &new_frames, frame);
+        Frame_Element *element = &frames->elements[i];
+        Frame_Element copy = {0};
+        copy.kind = element->kind;
+        copy.index = element->index;
+        if (element->kind == FRAME_NODE_FRAMES) {
+            copy.as.frames = tkbc_deep_copy_frames_node(space, element->as.frames);
+        } else {
+            copy.as.frame = tkbc_deep_copy_frame(space, &element->as.frame);
+            copy.as.frame.index = element->as.frame.index;
+        }
+        space_dap(space, &new_frames, copy);
     }
 
     return new_frames;
@@ -312,9 +555,11 @@ void tkbc_text_input_init(Text_Input *input, Space *space, const char *initial) 
  */
 Frame tkbc_deep_copy_frame(Space *space, Frame *frame) {
     Frame f = {0};
+    f.node_kind = FRAME_NODE_FRAME;
     f.duration = frame->duration;
     f.original_duration = frame->original_duration;
     f.finished = frame->finished;
+    f.anchored = frame->anchored;
     f.kind = frame->kind;
     f.index = frame->index;
     f.action = frame->action;
@@ -426,11 +671,18 @@ void tkbc_destroy_frames_internal_data(Frames *frames) {
     }
 
     for (size_t i = 0; i < frames->count; ++i) {
-        if (frames->elements[i].kite_id_array.elements) {
-            free(frames->elements[i].kite_id_array.elements);
-            frames->elements[i].kite_id_array.elements = NULL;
-            frames->elements[i].kite_id_array.count = 0;
-            frames->elements[i].kite_id_array.capacity = 0;
+        Frame_Element *element = &frames->elements[i];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            // The nested node struct itself is owned by an arena; only its
+            // internal arrays are released here.
+            tkbc_destroy_frames_internal_data(element->as.frames);
+            continue;
+        }
+        if (element->as.frame.kite_id_array.elements) {
+            free(element->as.frame.kite_id_array.elements);
+            element->as.frame.kite_id_array.elements = NULL;
+            element->as.frame.kite_id_array.count = 0;
+            element->as.frame.kite_id_array.capacity = 0;
         }
     }
 
@@ -463,9 +715,14 @@ void tkbc_reset_frames_internal_data(Frames *frames) {
     }
 
     for (size_t i = 0; i < frames->count; ++i) {
-        if (frames->elements[i].kite_id_array.elements) {
-            frames->elements[i].kite_id_array.count = 0;
-            frames->elements[i].kite_id_array.capacity = 0;
+        Frame_Element *element = &frames->elements[i];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            tkbc_reset_frames_internal_data(element->as.frames);
+            continue;
+        }
+        if (element->as.frame.kite_id_array.elements) {
+            element->as.frame.kite_id_array.count = 0;
+            element->as.frame.kite_id_array.capacity = 0;
         }
     }
 
@@ -481,18 +738,91 @@ void tkbc_reset_frames_internal_data(Frames *frames) {
  * @param kite_id The id of the kite to check.
  * @return True if a move frame exists for this kite, otherwise false.
  */
-static bool tkbc_kite_has_move_in_block(Env *env, Id kite_id) {
-    for (size_t i = 0; i < env->frames->count; ++i) {
-        Frame *f = &env->frames->elements[i];
-        if (f->kind == ACTION_KITE_MOVE || f->kind == ACTION_KITE_MOVE_ADD) {
-            for (size_t j = 0; j < f->kite_id_array.count; ++j) {
-                if (f->kite_id_array.elements[j] == kite_id) {
-                    return true;
-                }
+static bool tkbc_frame_contains_kite(const Frame *frame, Id kite_id) {
+    for (size_t j = 0; j < frame->kite_id_array.count; ++j) {
+        if (frame->kite_id_array.elements[j] == kite_id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Searches the currently active leaves below a node: parallel collections
+// contribute every child, sequential collections only their active child.
+// This is the set of leaves that run at the same time as the leaf being
+// rendered, so combined MOVE+TIP detection works through nesting.
+static bool tkbc_active_has_move(const Frames *node, Id kite_id) {
+    if (!node) {
+        return false;
+    }
+    if (node->mode == FRAMES_SEQUENTIAL) {
+        if (node->active_child >= node->count) {
+            return false;
+        }
+        const Frame_Element *element = &node->elements[node->active_child];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            return tkbc_active_has_move(element->as.frames, kite_id);
+        }
+        const Frame *f = &element->as.frame;
+        return (f->kind == ACTION_KITE_MOVE || f->kind == ACTION_KITE_MOVE_ADD) &&
+               tkbc_frame_contains_kite(f, kite_id);
+    }
+    for (size_t i = 0; i < node->count; ++i) {
+        const Frame_Element *element = &node->elements[i];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            if (tkbc_active_has_move(element->as.frames, kite_id)) {
+                return true;
+            }
+        } else {
+            const Frame *f = &element->as.frame;
+            if ((f->kind == ACTION_KITE_MOVE || f->kind == ACTION_KITE_MOVE_ADD) &&
+                tkbc_frame_contains_kite(f, kite_id)) {
+                return true;
             }
         }
     }
     return false;
+}
+
+static Frame *tkbc_active_tip_frame(const Frames *node, Id kite_id) {
+    if (!node) {
+        return NULL;
+    }
+    if (node->mode == FRAMES_SEQUENTIAL) {
+        if (node->active_child >= node->count) {
+            return NULL;
+        }
+        Frame_Element *element = &node->elements[node->active_child];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            return tkbc_active_tip_frame(element->as.frames, kite_id);
+        }
+        Frame *f = &element->as.frame;
+        if ((f->kind == ACTION_KITE_TIP_ROTATION || f->kind == ACTION_KITE_TIP_ROTATION_ADD) &&
+            tkbc_frame_contains_kite(f, kite_id)) {
+            return f;
+        }
+        return NULL;
+    }
+    for (size_t i = 0; i < node->count; ++i) {
+        Frame_Element *element = &node->elements[i];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            Frame *found = tkbc_active_tip_frame(element->as.frames, kite_id);
+            if (found) {
+                return found;
+            }
+        } else {
+            Frame *f = &element->as.frame;
+            if ((f->kind == ACTION_KITE_TIP_ROTATION || f->kind == ACTION_KITE_TIP_ROTATION_ADD) &&
+                tkbc_frame_contains_kite(f, kite_id)) {
+                return f;
+            }
+        }
+    }
+    return NULL;
+}
+
+static bool tkbc_kite_has_move_in_block(Env *env, Id kite_id) {
+    return tkbc_active_has_move(env->frames, kite_id);
 }
 
 /**
@@ -504,17 +834,7 @@ static bool tkbc_kite_has_move_in_block(Env *env, Id kite_id) {
  * @return The tip rotation frame for the kite or NULL if none exists.
  */
 static Frame *tkbc_kite_tip_rotation_in_block(Env *env, Id kite_id) {
-    for (size_t i = 0; i < env->frames->count; ++i) {
-        Frame *f = &env->frames->elements[i];
-        if (f->kind == ACTION_KITE_TIP_ROTATION || f->kind == ACTION_KITE_TIP_ROTATION_ADD) {
-            for (size_t j = 0; j < f->kite_id_array.count; ++j) {
-                if (f->kite_id_array.elements[j] == kite_id) {
-                    return f;
-                }
-            }
-        }
-    }
-    return NULL;
+    return tkbc_active_tip_frame(env->frames, kite_id);
 }
 
 /**
@@ -567,7 +887,7 @@ static Vector2 tkbc_combined_move_destination(Kite *kite, Frame *tip_frame, Vect
  */
 void tkbc_render_frame_with_dt(Env *env, Frame *frame, float dt) {
     Kite *kite = NULL;
-    Frame *env_frame = &env->frames->elements[frame->index];
+    Frame *env_frame = frame;
     // Interpolation keeps using the full action time while the remaining
     // duration is counted down separately as the hard finish guard.
     const float action_duration = frame->original_duration;
@@ -575,11 +895,12 @@ void tkbc_render_frame_with_dt(Env *env, Frame *frame, float dt) {
     assert(ACTION_KIND_COUNT == 9 && "NOT ALL THE Action_Kinds ARE IMPLEMENTED");
     switch (frame->kind) {
     case ACTION_KITE_QUIT: {
-        if (env->frames->count == 1 && !env->global_quit.is_script_quit) {
+        size_t total_leaves = env->frames ? tkbc_frames_leaf_count(env->frames) : 1;
+        if (total_leaves == 1 && !env->global_quit.is_script_quit) {
             env->global_quit.script_quit_duration = frame->duration;
             env->global_quit.is_script_quit = true;
         }
-        if (tkbc_check_finished_frames_count(env) == env->frames->count - 1) {
+        if (total_leaves > 0 && tkbc_check_finished_frames_count(env) + 1 >= total_leaves) {
             frame->finished = true;
             break;
         }
@@ -798,6 +1119,168 @@ void tkbc_render_frame_with_dt(Env *env, Frame *frame, float dt) {
     }
 }
 
+static bool tkbc_element_finished(const Frame_Element *element) {
+    if (!element) {
+        return true;
+    }
+    if (element->kind == FRAME_NODE_FRAMES) {
+        return !element->as.frames || element->as.frames->finished;
+    }
+    return element->as.frame.finished;
+}
+
+static bool tkbc_frames_all_finished(const Frames *frames) {
+    if (!frames) {
+        return true;
+    }
+    for (size_t i = 0; i < frames->count; ++i) {
+        if (!tkbc_element_finished(&frames->elements[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static size_t tkbc_frames_finished_leaf_count(const Frames *frames) {
+    if (!frames) {
+        return 0;
+    }
+    size_t total = 0;
+    for (size_t i = 0; i < frames->count; ++i) {
+        const Frame_Element *element = &frames->elements[i];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            total += tkbc_frames_finished_leaf_count(element->as.frames);
+        } else if (element->as.frame.finished) {
+            total += 1;
+        }
+    }
+    return total;
+}
+
+// Anchors every kite of the currently active frontier to its current state
+// and marks the anchored nodes started. Parallel collections anchor every
+// child; a sequential collection anchors only its active child, so later
+// segments anchor when they actually start.
+static void tkbc_anchor_frontier(Env *env, Frames *node) {
+    if (!node) {
+        return;
+    }
+    node->started = true;
+    if (node->mode == FRAMES_SEQUENTIAL) {
+        if (node->active_child >= node->count) {
+            return;
+        }
+        Frame_Element *element = &node->elements[node->active_child];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            tkbc_anchor_frontier(env, element->as.frames);
+        } else {
+            element->as.frame.anchored = true;
+            for (size_t j = 0; j < element->as.frame.kite_id_array.count; ++j) {
+                Kite *kite = tkbc_get_kite_by_id(env, element->as.frame.kite_id_array.elements[j]);
+                if (kite) {
+                    kite->old_angle = kite->angle;
+                    kite->old_center = kite->center;
+                }
+            }
+        }
+        return;
+    }
+    for (size_t i = 0; i < node->count; ++i) {
+        Frame_Element *element = &node->elements[i];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            tkbc_anchor_frontier(env, element->as.frames);
+        } else {
+            element->as.frame.anchored = true;
+            for (size_t j = 0; j < element->as.frame.kite_id_array.count; ++j) {
+                Kite *kite = tkbc_get_kite_by_id(env, element->as.frame.kite_id_array.elements[j]);
+                if (kite) {
+                    kite->old_angle = kite->angle;
+                    kite->old_center = kite->center;
+                }
+            }
+        }
+    }
+}
+
+/**
+ * @brief Renders one collection node with the given frame time.
+ *
+ * A PARALLEL node renders every child together. A SEQUENTIAL node renders
+ * only its active child and advances to the next segment once that child
+ * finished; the next segment starts on the following call, exactly like
+ * consecutive top-level blocks. Nodes anchor their kites (old_center /
+ * old_angle) when they first become active.
+ *
+ * @param env The global state of the application.
+ * @param frames The collection node to render.
+ * @param dt The frame time in seconds.
+ */
+void tkbc_render_frames_with_dt(Env *env, Frames *frames, float dt) {
+    if (!env || !frames || frames->finished) {
+        return;
+    }
+    if (!frames->started) {
+        tkbc_anchor_frontier(env, frames);
+    }
+
+    if (frames->mode == FRAMES_SEQUENTIAL) {
+        while (frames->active_child < frames->count &&
+               tkbc_element_finished(&frames->elements[frames->active_child])) {
+            frames->active_child += 1;
+        }
+        if (frames->active_child >= frames->count) {
+            frames->finished = true;
+            return;
+        }
+        Frame_Element *element = &frames->elements[frames->active_child];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            tkbc_render_frames_with_dt(env, element->as.frames, dt);
+        } else if (!element->as.frame.finished) {
+            if (!element->as.frame.anchored) {
+                // This leaf became active after the node started (a later
+                // sequential segment): anchor its kites at the current state.
+                element->as.frame.anchored = true;
+                for (size_t j = 0; j < element->as.frame.kite_id_array.count; ++j) {
+                    Kite *kite = tkbc_get_kite_by_id(env, element->as.frame.kite_id_array.elements[j]);
+                    if (kite) {
+                        kite->old_angle = kite->angle;
+                        kite->old_center = kite->center;
+                    }
+                }
+            }
+            tkbc_render_frame_with_dt(env, &element->as.frame, dt);
+        }
+        while (frames->active_child < frames->count &&
+               tkbc_element_finished(&frames->elements[frames->active_child])) {
+            frames->active_child += 1;
+        }
+        frames->finished = frames->active_child >= frames->count;
+        return;
+    }
+
+    for (size_t i = 0; i < frames->count; ++i) {
+        Frame_Element *element = &frames->elements[i];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            tkbc_render_frames_with_dt(env, element->as.frames, dt);
+        } else if (!element->as.frame.finished) {
+            if (!element->as.frame.anchored) {
+                // This leaf became active after the node started (a later
+                // sequential segment): anchor its kites at the current state.
+                element->as.frame.anchored = true;
+                for (size_t j = 0; j < element->as.frame.kite_id_array.count; ++j) {
+                    Kite *kite = tkbc_get_kite_by_id(env, element->as.frame.kite_id_array.elements[j]);
+                    if (kite) {
+                        kite->old_angle = kite->angle;
+                        kite->old_center = kite->center;
+                    }
+                }
+            }
+            tkbc_render_frame_with_dt(env, &element->as.frame, dt);
+        }
+    }
+    frames->finished = tkbc_frames_all_finished(frames);
+}
+
 /**
  * @brief The function sets the kite_ids in a given script to new values
  * provided in the kite_ids array passed into the function.
@@ -823,10 +1306,15 @@ void tkbc_remap_frames_kite_ids(Frames *frames, Kite_Ids current_kite_ids, Kite_
     // followed by 2->4 would also change the value just written. Snapshot every
     // id first, then write the whole array back in one pass.
     for (size_t j = 0; j < frames->count; ++j) {
-        if (frames->elements[j].kind == ACTION_KITE_WAIT || frames->elements[j].kind == ACTION_KITE_QUIT) {
+        if (frames->elements[j].kind == FRAME_NODE_FRAMES) {
+            tkbc_remap_frames_kite_ids(frames->elements[j].as.frames, current_kite_ids, kite_ids);
             continue;
         }
-        Kite_Ids *ids = &frames->elements[j].kite_id_array;
+        if (frames->elements[j].as.frame.kind == ACTION_KITE_WAIT ||
+            frames->elements[j].as.frame.kind == ACTION_KITE_QUIT) {
+            continue;
+        }
+        Kite_Ids *ids = &frames->elements[j].as.frame.kite_id_array;
         assert(ids->elements || ids->count == 0);
         if (ids->count == 0) {
             continue;
@@ -870,6 +1358,33 @@ void tkbc_remap_frames_kite_ids(Frames *frames, Kite_Ids current_kite_ids, Kite_
 }
 
 /**
+ * @brief Collects the kite ids of every frame leaf below a collection,
+ * recursively, without looking at stored positions.
+ *
+ * @param space The allocator used to grow the id collection.
+ * @param frames The collection to inspect.
+ * @param current_kite_ids The collection that receives the ids.
+ */
+void tkbc_collect_frames_leaf_kite_ids(Space *space, const Frames *frames, Kite_Ids *current_kite_ids) {
+    if (!frames) {
+        return;
+    }
+    for (size_t j = 0; j < frames->count; ++j) {
+        const Frame_Element *element = &frames->elements[j];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            tkbc_collect_frames_leaf_kite_ids(space, element->as.frames, current_kite_ids);
+            continue;
+        }
+        const Kite_Ids *ids = &element->as.frame.kite_id_array;
+        for (size_t k = 0; k < ids->count; ++k) {
+            if (!tkbc_contains_id(*current_kite_ids, ids->elements[k])) {
+                space_dap(space, current_kite_ids, ids->elements[k]);
+            }
+        }
+    }
+}
+
+/**
  * @brief Collects all unique kite ids that are used by the given script.
  *
  * @param space The allocator used to grow the id collection.
@@ -893,15 +1408,7 @@ void tkbc_collect_script_kite_ids(Space *space, const Script *script, Kite_Ids *
     // necessarily in owned_kite_ids. Frame actions (not positions) are used on
     // purpose: positions are geometry and may carry stale or foreign ids.
     for (size_t i = 0; i < script->count; ++i) {
-        const Frames *frames = &script->elements[i];
-        for (size_t fi = 0; fi < frames->count; ++fi) {
-            const Kite_Ids *ids = &frames->elements[fi].kite_id_array;
-            for (size_t ki = 0; ki < ids->count; ++ki) {
-                if (!tkbc_contains_id(*current_kite_ids, ids->elements[ki])) {
-                    space_dap(space, current_kite_ids, ids->elements[ki]);
-                }
-            }
-        }
+        tkbc_collect_frames_leaf_kite_ids(space, &script->elements[i], current_kite_ids);
     }
 
     // Legacy scripts created without an ownership set have to fall back to the
@@ -921,10 +1428,11 @@ void tkbc_collect_script_kite_ids(Space *space, const Script *script, Kite_Ids *
  * @param current_kite_ids The collection that receives the ids.
  */
 void tkbc_collect_frames_kite_ids(Space *space, const Frames *frames, Kite_Ids *current_kite_ids) {
-    // If the positions are available than it is faster to iterate the than looking into every frame individually. An
-    // every kite id is part of the kite_frame_positions  if their are available.
-    //
-    // This assumes that every id is also part of the positions array => that is currently the case.
+    if (!frames) {
+        return;
+    }
+    // Stored positions first (they also cover orphan kites), then every leaf
+    // below the collection recursively so nested ids are never missed.
     if (frames->kite_frame_positions.elements && frames->kite_frame_positions.count != 0) {
         for (size_t j = 0; j < frames->kite_frame_positions.count; ++j) {
             Id id = frames->kite_frame_positions.elements[j].kite_id;
@@ -932,18 +1440,8 @@ void tkbc_collect_frames_kite_ids(Space *space, const Frames *frames, Kite_Ids *
                 space_dap(space, current_kite_ids, id);
             }
         }
-    } else {
-        for (size_t j = 0; j < frames->count; ++j) {
-            const Frame *frame = &frames->elements[j];
-            for (size_t k = 0; k < frame->kite_id_array.count; ++k) {
-                Kite_Ids ids = frame->kite_id_array;
-                Id id = ids.elements[k];
-                if (!tkbc_contains_id(*current_kite_ids, id)) {
-                    space_dap(space, current_kite_ids, id);
-                }
-            }
-        }
     }
+    tkbc_collect_frames_leaf_kite_ids(space, frames, current_kite_ids);
 }
 
 /**
@@ -1082,16 +1580,7 @@ void tkbc_collect_script_orphan_kite_positions(Space *space, const Script *scrip
     // Every kite referenced by any frame action is a used kite.
     Kite_Ids frame_kite_ids = {0};
     for (size_t bi = 0; bi < block_count; ++bi) {
-        const Frames *block = &blocks[bi];
-        for (size_t fi = 0; fi < block->count; ++fi) {
-            const Frame *frame = &block->elements[fi];
-            for (size_t ki = 0; ki < frame->kite_id_array.count; ++ki) {
-                Id id = frame->kite_id_array.elements[ki];
-                if (!tkbc_contains_id(frame_kite_ids, id)) {
-                    space_dap(&temp_space, &frame_kite_ids, id);
-                }
-            }
-        }
+        tkbc_collect_frames_leaf_kite_ids(&temp_space, &blocks[bi], &frame_kite_ids);
     }
 
     // An orphan is a kite owned by this script that no frame action references.
@@ -1129,14 +1618,14 @@ void tkbc_collect_script_orphan_kite_positions(Space *space, const Script *scrip
  * current kite values.
  * @param space The space where the allocation should happen.
  */
-void tkbc_patch_frames_kite_positions(Env *env, Frames *frames, Space *space) {
-    for (size_t i = 0; i < frames->count; ++i) {
-        if (!frames->elements[i].kite_id_array.count) {
-            continue;
+static void tkbc_patch_leaf_kite_positions(Env *env, Frames *frames, const Frame *leaf, Space *space) {
+    {
+        if (!leaf->kite_id_array.count) {
+            return;
         }
 
-        for (size_t j = 0; j < frames->elements[i].kite_id_array.count; ++j) {
-            Index kite_id = frames->elements[i].kite_id_array.elements[j];
+        for (size_t j = 0; j < leaf->kite_id_array.count; ++j) {
+            Index kite_id = leaf->kite_id_array.elements[j];
             Kite *kite = tkbc_get_kite_by_id(env, kite_id);
             if (!kite) {
                 tkbc_fprintf(stderr, "WARNING", "Skipped patching missing kite %zu.\n", kite_id);
@@ -1169,6 +1658,26 @@ void tkbc_patch_frames_kite_positions(Env *env, Frames *frames, Space *space) {
     }
 }
 
+static void tkbc_patch_frames_subtree(Env *env, Frames *frames, const Frames *node, Space *space) {
+    if (!node) {
+        return;
+    }
+    for (size_t i = 0; i < node->count; ++i) {
+        const Frame_Element *element = &node->elements[i];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            tkbc_patch_frames_subtree(env, frames, element->as.frames, space);
+        } else {
+            tkbc_patch_leaf_kite_positions(env, frames, &element->as.frame, space);
+        }
+    }
+}
+
+void tkbc_patch_frames_kite_positions(Env *env, Frames *frames, Space *space) {
+    // Positions are only stored on the node this call was given (the script
+    // block); nested collections contribute their leaves to it.
+    tkbc_patch_frames_subtree(env, frames, frames, space);
+}
+
 /**
  * @brief The function can be used to get the state of the current executed
  * frame.
@@ -1178,12 +1687,10 @@ void tkbc_patch_frames_kite_positions(Env *env, Frames *frames, Space *space) {
  * false.
  */
 bool tkbc_check_finished_frames(Env *env) {
-    for (size_t i = 0; i < env->frames->count; ++i) {
-        if (!env->frames->elements[i].finished) {
-            return false;
-        }
+    if (!env || !env->frames) {
+        return true;
     }
-    return true;
+    return tkbc_frames_all_finished(env->frames);
 }
 
 /**
@@ -1195,14 +1702,10 @@ bool tkbc_check_finished_frames(Env *env) {
  * finished yet.
  */
 size_t tkbc_check_finished_frames_count(Env *env) {
-    int count = 0;
-    for (size_t i = 0; i < env->frames->count; ++i) {
-        if (env->frames->elements[i].finished) {
-            count++;
-        }
+    if (!env || !env->frames) {
+        return 0;
     }
-
-    return count;
+    return tkbc_frames_finished_leaf_count(env->frames);
 }
 
 /**
@@ -1661,8 +2164,11 @@ size_t tkbc_calculate_frames_byte_size(Frames frames) {
     result += sizeof(frames);
 
     for (size_t i = 0; i < frames.count; ++i) {
-        Frame frame = frames.elements[i];
-        result += tkbc_calculate_frame_byte_size(frame);
+        if (frames.elements[i].kind == FRAME_NODE_FRAMES) {
+            result += tkbc_calculate_frames_byte_size(*frames.elements[i].as.frames);
+        } else {
+            result += tkbc_calculate_frame_byte_size(frames.elements[i].as.frame);
+        }
     }
 
     result += frames.kite_frame_positions.count * sizeof(*frames.kite_frame_positions.elements);
@@ -1707,18 +2213,28 @@ size_t tkbc_calculate_script_byte_size(Script script) {
  * @return The maximum original_duration over non-QUIT frames.
  */
 float tkbc_original_duration_across_frames_collection(const Frames *frames) {
-    float max = 0;
+    float result = 0;
     if (!frames) {
         return 0;
     }
     for (size_t i = 0; i < frames->count; ++i) {
-        if (frames->elements[i].kind == ACTION_KITE_QUIT) {
-            continue;
+        const Frame_Element *element = &frames->elements[i];
+        float child_duration = 0;
+        if (element->kind == FRAME_NODE_FRAMES) {
+            child_duration = tkbc_original_duration_across_frames_collection(element->as.frames);
+        } else {
+            if (element->as.frame.kind == ACTION_KITE_QUIT) {
+                continue;
+            }
+            child_duration = element->as.frame.original_duration;
         }
-        float d = frames->elements[i].original_duration;
-        max = fmaxf(max, d);
+        if (frames->mode == FRAMES_SEQUENTIAL) {
+            result += child_duration;
+        } else {
+            result = fmaxf(result, child_duration);
+        }
     }
-    return max;
+    return result;
 }
 
 // Safety cap for upscaling one block: so many steps are ~166s at 60fps and
@@ -1880,54 +2396,240 @@ static Upscale_Kite *upscale_find_kite(const Upscale_Kites *upscale_kites, Id id
     return NULL;
 }
 
-/**
- * @brief Checks whether a frames block contains an absolute or relative move
- * for the given kite.
- *
- * @param frames The frames block to inspect.
- * @param id The id of the kite to look for.
- * @return True if the block contains a MOVE or MOVE_ADD frame for the kite,
- * otherwise false.
- */
-static bool upscale_block_has_move(const Frames *frames, Id id) {
-    for (size_t i = 0; i < frames->count; ++i) {
-        const Frame *f = &frames->elements[i];
-        if (f->kind == ACTION_KITE_MOVE || f->kind == ACTION_KITE_MOVE_ADD) {
-            for (size_t j = 0; j < f->kite_id_array.count; ++j) {
-                if (f->kite_id_array.elements[j] == id) {
-                    return true;
-                }
+typedef struct {
+    const Frame *frame;
+    float start;
+} Upscale_Leaf;
+
+typedef struct {
+    Upscale_Leaf *elements;
+    size_t count;
+    size_t capacity;
+} Upscale_Leaves;
+
+typedef struct {
+    size_t leaf;
+    Id id;
+    Vector2 position;
+    float angle;
+} Upscale_Leaf_Snapshot;
+
+typedef struct {
+    Upscale_Leaf_Snapshot *elements;
+    size_t count;
+    size_t capacity;
+} Upscale_Leaf_Snapshots;
+
+static float upscale_leaf_duration(const Upscale_Leaf *leaf) {
+    return leaf->frame ? leaf->frame->original_duration : 0.0f;
+}
+
+// Flattens a (possibly nested) block into its frame leaves with the time
+// window each leaf runs in. Parallel children share their start offset,
+// sequential children accumulate behind each other.
+static void upscale_collect_leaves(Space *space, const Frames *node, float offset, Upscale_Leaves *leaves) {
+    if (!node) {
+        return;
+    }
+    if (node->mode == FRAMES_SEQUENTIAL) {
+        float cursor = offset;
+        for (size_t i = 0; i < node->count; ++i) {
+            const Frame_Element *element = &node->elements[i];
+            float child_duration = 0.0f;
+            if (element->kind == FRAME_NODE_FRAMES) {
+                child_duration = tkbc_original_duration_across_frames_collection(element->as.frames);
+                upscale_collect_leaves(space, element->as.frames, cursor, leaves);
+            } else {
+                child_duration =
+                    element->as.frame.kind == ACTION_KITE_QUIT ? 0.0f : element->as.frame.original_duration;
+                Upscale_Leaf leaf = {.frame = &element->as.frame, .start = cursor};
+                space_dap(space, leaves, leaf);
             }
+            cursor += child_duration;
+        }
+        return;
+    }
+    for (size_t i = 0; i < node->count; ++i) {
+        const Frame_Element *element = &node->elements[i];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            upscale_collect_leaves(space, element->as.frames, offset, leaves);
+        } else {
+            Upscale_Leaf leaf = {.frame = &element->as.frame, .start = offset};
+            space_dap(space, leaves, leaf);
+        }
+    }
+}
+
+static bool upscale_leaves_overlap(const Upscale_Leaf *a, const Upscale_Leaf *b) {
+    float a_start = a->start;
+    float a_end = a_start + upscale_leaf_duration(a);
+    float b_start = b->start;
+    float b_end = b_start + upscale_leaf_duration(b);
+    if (upscale_leaf_duration(a) <= 0.0f && upscale_leaf_duration(b) <= 0.0f) {
+        return fabsf(a_start - b_start) <= 1e-6f;
+    }
+    if (upscale_leaf_duration(a) <= 0.0f) {
+        return a_start >= b_start - 1e-6f && a_start <= b_end + 1e-6f;
+    }
+    if (upscale_leaf_duration(b) <= 0.0f) {
+        return b_start >= a_start - 1e-6f && b_start <= a_end + 1e-6f;
+    }
+    float overlap = fminf(a_end, b_end) - fmaxf(a_start, b_start);
+    return overlap > 1e-6f;
+}
+
+static ssize_t upscale_find_tip_leaf(const Upscale_Leaves *leaves, size_t self, Id id) {
+    const Upscale_Leaf *self_leaf = &leaves->elements[self];
+    for (size_t i = 0; i < leaves->count; ++i) {
+        if (i == self) {
+            continue;
+        }
+        const Frame *frame = leaves->elements[i].frame;
+        if (frame->kind != ACTION_KITE_TIP_ROTATION && frame->kind != ACTION_KITE_TIP_ROTATION_ADD) {
+            continue;
+        }
+        if (!tkbc_frame_contains_kite(frame, id)) {
+            continue;
+        }
+        if (upscale_leaves_overlap(self_leaf, &leaves->elements[i])) {
+            return (ssize_t) i;
+        }
+    }
+    return -1;
+}
+
+static ssize_t upscale_find_last_move_add_leaf(const Upscale_Leaves *leaves, size_t self, Id id) {
+    const Upscale_Leaf *self_leaf = &leaves->elements[self];
+    ssize_t found = -1;
+    for (size_t i = 0; i < leaves->count; ++i) {
+        const Frame *frame = leaves->elements[i].frame;
+        if (frame->kind != ACTION_KITE_MOVE_ADD || !tkbc_frame_contains_kite(frame, id)) {
+            continue;
+        }
+        if (upscale_leaves_overlap(self_leaf, &leaves->elements[i])) {
+            found = (ssize_t) i;
+        }
+    }
+    return found;
+}
+
+static bool upscale_has_overlapping_move(const Upscale_Leaves *leaves, size_t self, Id id, bool absolute_only) {
+    const Upscale_Leaf *self_leaf = &leaves->elements[self];
+    for (size_t i = 0; i < leaves->count; ++i) {
+        if (i == self) {
+            continue;
+        }
+        const Frame *frame = leaves->elements[i].frame;
+        bool is_move = frame->kind == ACTION_KITE_MOVE || frame->kind == ACTION_KITE_MOVE_ADD;
+        if (absolute_only) {
+            is_move = frame->kind == ACTION_KITE_MOVE;
+        }
+        if (!is_move || !tkbc_frame_contains_kite(frame, id)) {
+            continue;
+        }
+        if (upscale_leaves_overlap(self_leaf, &leaves->elements[i])) {
+            return true;
         }
     }
     return false;
 }
 
-/**
- * @brief Finds the first tip rotation frame of the given kite in the block.
- *
- * The playback combines a move with a tip rotation of the same kite by using
- * the first tip frame it finds for that kite, see
- * tkbc_kite_tip_rotation_in_block(). The upscaling has to pick the very same
- * frame, otherwise the baked destination differs from the rendered one.
- *
- * @param frames The block to inspect.
- * @param id The kite to look for.
- * @return The first tip rotation frame of the kite or NULL when there is none.
- */
-static const Frame *upscale_block_tip_frame(const Frames *frames, Id id) {
-    for (size_t i = 0; i < frames->count; ++i) {
-        const Frame *f = &frames->elements[i];
-        if (f->kind != ACTION_KITE_TIP_ROTATION && f->kind != ACTION_KITE_TIP_ROTATION_ADD) {
+// Stable insertion sort of leaf indices by window start.
+static size_t *upscale_leaf_order(Space *space, const Upscale_Leaves *leaves) {
+    if (leaves->count == 0) {
+        return NULL;
+    }
+    size_t *order = space_malloc(space, leaves->count * sizeof(*order));
+    if (!order) {
+        abort();
+    }
+    for (size_t i = 0; i < leaves->count; ++i) {
+        order[i] = i;
+    }
+    for (size_t i = 1; i < leaves->count; ++i) {
+        size_t key = order[i];
+        float key_start = leaves->elements[key].start;
+        size_t j = i;
+        while (j > 0 && leaves->elements[order[j - 1]].start > key_start) {
+            order[j] = order[j - 1];
+            j -= 1;
+        }
+        order[j] = key;
+    }
+    return order;
+}
+
+static void upscale_apply_leaf_instant(Upscale_Kites *map, const Frame *frame) {
+    if (!frame || frame->kind == ACTION_KITE_WAIT || frame->kind == ACTION_KITE_QUIT) {
+        return;
+    }
+    for (size_t j = 0; j < frame->kite_id_array.count; ++j) {
+        Upscale_Kite *uk = upscale_find_kite(map, frame->kite_id_array.elements[j]);
+        if (!uk) {
             continue;
         }
-        for (size_t j = 0; j < f->kite_id_array.count; ++j) {
-            if (f->kite_id_array.elements[j] == id) {
-                return f;
-            }
+        switch (frame->kind) {
+        case ACTION_KITE_MOVE: {
+            Vector2 target = frame->action.as_move.position;
+            tkbc_center_rotation(&uk->kite, &target, uk->kite.angle);
+        } break;
+        case ACTION_KITE_MOVE_ADD: {
+            Vector2 np = Vector2Add(uk->kite.center, frame->action.as_move_add.position);
+            tkbc_kite_update_position(&uk->kite, &np);
+        } break;
+        case ACTION_KITE_ROTATION: tkbc_kite_update_angle(&uk->kite, frame->action.as_rotation.angle); break;
+        case ACTION_KITE_ROTATION_ADD:
+            tkbc_kite_update_angle(&uk->kite, uk->kite.angle + frame->action.as_rotation_add.angle);
+            break;
+        case ACTION_KITE_TIP_ROTATION:
+            tkbc_tip_rotation(&uk->kite, NULL, frame->action.as_tip_rotation.angle, frame->action.as_tip_rotation.tip);
+            break;
+        case ACTION_KITE_TIP_ROTATION_ADD:
+            tkbc_tip_rotation(&uk->kite, NULL, uk->kite.angle + frame->action.as_tip_rotation_add.angle,
+                              frame->action.as_tip_rotation_add.tip);
+            break;
+        default: break;
         }
     }
-    return NULL;
+}
+
+// Applies leaves group by group (same window start), rotations/tips before
+// moves inside a group, on a kite map. Advances the chain to the block end.
+static void upscale_apply_leaves_instant(Upscale_Kites *map, const Upscale_Leaves *leaves, const size_t *order) {
+    size_t gi = 0;
+    while (gi < leaves->count) {
+        size_t gj = gi + 1;
+        while (gj < leaves->count &&
+               fabsf(leaves->elements[order[gj]].start - leaves->elements[order[gi]].start) <= 1e-6f) {
+            gj += 1;
+        }
+        for (size_t pass = 0; pass < 2; ++pass) {
+            for (size_t k = gi; k < gj; ++k) {
+                const Frame *frame = leaves->elements[order[k]].frame;
+                bool is_move = frame->kind == ACTION_KITE_MOVE || frame->kind == ACTION_KITE_MOVE_ADD;
+                if (pass == 0 && is_move) continue;
+                if (pass == 1 && !is_move) continue;
+                upscale_apply_leaf_instant(map, frame);
+            }
+        }
+        gi = gj;
+    }
+    for (size_t i = 0; i < map->count; ++i) {
+        map->elements[i].kite.old_center = map->elements[i].kite.center;
+        map->elements[i].kite.old_angle = map->elements[i].kite.angle;
+    }
+}
+
+static bool upscale_find_snapshot(const Upscale_Leaf_Snapshots *snapshots, size_t leaf, Id id, Vector2 *position,
+                                  float *angle) {
+    for (size_t i = 0; i < snapshots->count; ++i) {
+        if (snapshots->elements[i].leaf == leaf && snapshots->elements[i].id == id) {
+            *position = snapshots->elements[i].position;
+            *angle = snapshots->elements[i].angle;
+            return true;
+        }
+    }
+    return false;
 }
 
 /**
@@ -1976,60 +2678,6 @@ static Vector2 upscale_tip_center_at_angle(const Kite *kite, Vector2 start_pos, 
     tkbc_kite_update_internal(&tmp);
     tkbc_tip_rotation(&tmp, &start_pos, final_tip_angle, tip);
     return tmp.center;
-}
-
-/**
- * @brief Finds the last relative move frame (MOVE_ADD) of the given kite in
- * the block.
- *
- * Only one move can win the center of a kite, and the playback lets the last
- * processed move frame of the block determine the destination. The upscaling
- * picks the same frame so the baked destination matches the rendered one.
- *
- * @param frames The block to inspect.
- * @param id The kite to look for.
- * @return The last MOVE_ADD frame of the kite or NULL when there is none.
- */
-static const Frame *upscale_block_last_move_add(const Frames *frames, Id id) {
-    const Frame *found = NULL;
-    for (size_t i = 0; i < frames->count; ++i) {
-        const Frame *f = &frames->elements[i];
-        if (f->kind != ACTION_KITE_MOVE_ADD) {
-            continue;
-        }
-        for (size_t j = 0; j < f->kite_id_array.count; ++j) {
-            if (f->kite_id_array.elements[j] == id) {
-                found = f;
-            }
-        }
-    }
-    return found;
-}
-
-/**
- * @brief Checks if the given kite has an absolute move frame (MOVE) in the
- * block.
- *
- * An absolute move owns the center of the kite completely, the playback never
- * folds a tip rotation displacement into it.
- *
- * @param frames The block to inspect.
- * @param id The kite to look for.
- * @return True if an absolute MOVE frame exists for this kite.
- */
-static bool upscale_block_has_absolute_move(const Frames *frames, Id id) {
-    for (size_t i = 0; i < frames->count; ++i) {
-        const Frame *f = &frames->elements[i];
-        if (f->kind != ACTION_KITE_MOVE) {
-            continue;
-        }
-        for (size_t j = 0; j < f->kite_id_array.count; ++j) {
-            if (f->kite_id_array.elements[j] == id) {
-                return true;
-            }
-        }
-    }
-    return false;
 }
 
 /**
@@ -2098,62 +2746,6 @@ static void add_upscale_kite_with_current_frame_position(Env *env, Space *space,
 }
 
 /**
- * @brief Instantly applies a whole block to the temp kite map for chaining.
- *
- * Used for blocks that are kept as-is (N <= 1) so the next block still starts
- * from the correct end positions. Rotations/tips run first, moves second, so
- * a combined MOVE_ADD + TIP_ROTATION ends at tip_end + offset like the live
- * combined destination.
- */
-static void upscale_apply_frames_action_instant(Upscale_Kites *upscale_kites, const Frames *frames) {
-    for (size_t pass = 0; pass < 2; ++pass) {
-        for (size_t i = 0; i < frames->count; ++i) {
-            const Frame *f = &frames->elements[i];
-            if (f->kind == ACTION_KITE_WAIT || f->kind == ACTION_KITE_QUIT) {
-                continue;
-            }
-
-            bool is_move = f->kind == ACTION_KITE_MOVE || f->kind == ACTION_KITE_MOVE_ADD;
-            // pass 0: rotations/tips only, pass 1: moves only.
-            if (pass == 0 && is_move) continue;
-            if (pass == 1 && !is_move) continue;
-
-            for (size_t j = 0; j < f->kite_id_array.count; ++j) {
-                Upscale_Kite *uk = upscale_find_kite(upscale_kites, f->kite_id_array.elements[j]);
-                if (!uk) continue;
-
-                switch (f->kind) {
-                case ACTION_KITE_MOVE: {
-                    Vector2 target = f->action.as_move.position;
-                    tkbc_center_rotation(&uk->kite, &target, uk->kite.angle);
-                } break;
-                case ACTION_KITE_MOVE_ADD: {
-                    Vector2 np = Vector2Add(uk->kite.center, f->action.as_move_add.position);
-                    tkbc_kite_update_position(&uk->kite, &np);
-                } break;
-                case ACTION_KITE_ROTATION: tkbc_kite_update_angle(&uk->kite, f->action.as_rotation.angle); break;
-                case ACTION_KITE_ROTATION_ADD:
-                    tkbc_kite_update_angle(&uk->kite, uk->kite.angle + f->action.as_rotation_add.angle);
-                    break;
-                case ACTION_KITE_TIP_ROTATION:
-                    tkbc_tip_rotation(&uk->kite, NULL, f->action.as_tip_rotation.angle, f->action.as_tip_rotation.tip);
-                    break;
-                case ACTION_KITE_TIP_ROTATION_ADD:
-                    tkbc_tip_rotation(&uk->kite, NULL, uk->kite.angle + f->action.as_tip_rotation_add.angle,
-                                      f->action.as_tip_rotation_add.tip);
-                    break;
-                default: break;
-                }
-            }
-        }
-    }
-    for (size_t i = 0; i < upscale_kites->count; ++i) {
-        upscale_kites->elements[i].kite.old_center = upscale_kites->elements[i].kite.center;
-        upscale_kites->elements[i].kite.old_angle = upscale_kites->elements[i].kite.angle;
-    }
-}
-
-/**
  * @brief Appends a frame for a single kite to a frames block.
  *
  * @param space The allocator used to grow the frames block.
@@ -2177,7 +2769,8 @@ static void tkbc_push_one_id_frame(Space *space, Frames *frames, Action_Kind kin
         space_dap(space, &f.kite_id_array, kite_id);
     }
 
-    space_dap(space, frames, f);
+    f.node_kind = FRAME_NODE_FRAME;
+    space_dap(space, frames, tkbc_frame_element_from_frame(f));
 }
 
 /**
@@ -2204,7 +2797,8 @@ static void tkbc_push_frame(Space *space, Frames *frames, Action_Kind kind, Acti
         space_dapc(space, &f.kite_id_array, kite_ids.elements, kite_ids.count);
     }
 
-    space_dap(space, frames, f);
+    f.node_kind = FRAME_NODE_FRAME;
+    space_dap(space, frames, tkbc_frame_element_from_frame(f));
 }
 
 /**
@@ -2221,6 +2815,12 @@ static void tkbc_push_frame(Space *space, Frames *frames, Action_Kind kind, Acti
  * would create single-QUIT slices sharing the global countdown and kill the
  * script early.
  *
+ * Nested collections are flattened into frame leaves with time windows:
+ * parallel leaves share a window start, sequential leaves accumulate. Every
+ * leaf then contributes the intersection of its window with each slice,
+ * using the kite state at its window start (recorded by a pre-simulation)
+ * as the interpolation origin, exactly like the flat block start did.
+ *
  * The script is rebuilt in its dedicated upscale_space. Resetting that space
  * drops the whole upscaled timeline in one step and reuses its memory. The
  * authored blocks stay in script->space and are always used as the source, so
@@ -2236,8 +2836,6 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
         return;
     }
 
-    // Prefer the authored originals. They live in script->space, so the
-    // upscale arena can be reset before generating the new timeline.
     Frames *source = script->original_elements ? script->original_elements : script->elements;
     size_t source_count = script->original_elements ? script->original_count : script->count;
     size_t source_capacity = script->original_elements ? script->original_capacity : script->capacity;
@@ -2256,28 +2854,14 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
 
         float D = tkbc_original_duration_across_frames_collection(base_frames);
         size_t N = tkbc_upscale_step_count(D, fps);
-        // Safety cap so a pathological WAIT (e.g. 1000s) cannot OOM the script.
         if (N > TKBC_UPSCALE_MAX_STEPS_PER_BLOCK) N = TKBC_UPSCALE_MAX_STEPS_PER_BLOCK;
 
-        // Collect motion kite ids and wait/quit presence. QUIT frames are
-        // tracked separately: a QUIT in a multi-frame block finishes
-        // alongside the other frames without gating time, and a lone QUIT
-        // drives the global quit timer, so QUIT must never be split into
-        // per-tick single-QUIT slices.
         Kite_Ids involved_kids = {0};
         tkbc_collect_frames_kite_ids(tspace, base_frames, &involved_kids);
         for (size_t k = 0; k < involved_kids.count; ++k) {
             Id id = involved_kids.elements[k];
             add_upscale_kite_with_current_frame_position(env, tspace, &upscale_kites, id, base_frames);
         }
-
-        // Sync existing map entries to the carried end positions: old = current.
-        // New entries were already initialized to the stored block start.
-        // For existing entries the current center already holds the previous
-        // block end, which is the correct start here (stale stored starts are
-        // ignored, fixing pre-playback scrub positions as well).
-
-        // TODO: This was already done in upscale_ensure_kite ?
         for (size_t k = 0; k < involved_kids.count; ++k) {
             Id id = involved_kids.elements[k];
             Upscale_Kite *uk = upscale_find_kite(&upscale_kites, id);
@@ -2287,24 +2871,19 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
             }
         }
 
+        Upscale_Leaves leaves = {0};
+        upscale_collect_leaves(tspace, base_frames, 0.0f, &leaves);
+        size_t *order = upscale_leaf_order(tspace, &leaves);
+
         if (N <= 1 || D <= 0) {
-            // Keep as-is, but advance the chain so later blocks start correctly.
-            upscale_apply_frames_action_instant(&upscale_kites, base_frames);
+            upscale_apply_leaves_instant(&upscale_kites, &leaves, order);
 
             Frames kept = tkbc_deep_copy_frames(uspace, base_frames);
             kept.frames_index = upscaled.count;
-
-            // TODO: This is not needed is should stay the same,because nothing has changed in the frames collection.
-            // for (size_t i = 0; i < kept.count; ++i) {
-            //     kept.elements[i].index = i;
-            // }
-
             space_dap(uspace, &upscaled, kept);
-            involved_kids.count = 0;
             continue;
         }
 
-        // N > 1: bake per-kite start snapshots and iterative cursors.
         float step = D / (float) N;
 
         typedef struct {
@@ -2314,29 +2893,10 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
             Vector2 current_position;
             float current_angle;
             Kite kite;
-            // How the playback resolves a move and a tip rotation of the same
-            // kite inside one block: both run at the same time. The tip
-            // rotation only drives the angle and the move carries the center,
-            // including the displacement the tip rotation causes. See
-            // tkbc_combined_move_destination() and the has_move branches of
-            // tkbc_render_frame_with_dt().
-            const Frame *tip_frame;
-            bool has_move;
-            bool has_absolute_move;
-            // Center the kite has when the block finished. A relative move
-            // interpolates towards it, which is what makes the move and the
-            // tip rotation of a block contribute at the same time: the tip
-            // displacement is part of the destination instead of being applied
-            // after (or before) the move.
-            Vector2 move_end_center;
-            // State of the slice that is currently baked. The center the slice
-            // starts with is the pivot for the tip rotation geometry, exactly
-            // like kite->old_center in the playback, and the already emitted
-            // move offsets keep the sum of the slices equal to the intended
-            // displacement.
             Vector2 slice_start_pos;
             float slice_start_angle;
             Vector2 slice_emitted_offset;
+            ssize_t last_move_leaf;
         } Cursor;
 
         Cursor *cursors = space_malloc(tspace, involved_kids.count * sizeof(*cursors));
@@ -2351,36 +2911,64 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
             cursors[k].current_position = uk->kite.center;
             cursors[k].current_angle = uk->kite.angle;
             cursors[k].kite = uk->kite;
-            cursors[k].tip_frame = upscale_block_tip_frame(base_frames, cursors[k].id);
-            cursors[k].has_move = upscale_block_has_move(base_frames, cursors[k].id);
-            cursors[k].has_absolute_move = upscale_block_has_absolute_move(base_frames, cursors[k].id);
             cursors[k].slice_start_pos = uk->kite.center;
             cursors[k].slice_start_angle = uk->kite.angle;
             cursors[k].slice_emitted_offset = Vector2Zero();
-
-            // A relative move and a tip rotation of the same kite run at the
-            // same time during playback, so the center the move animates to is
-            // the center of the finished tip rotation plus the move offset.
-            // See tkbc_combined_move_destination().
-            Vector2 end_center = cursors[k].start_pos;
-            if (cursors[k].tip_frame) {
-                end_center =
-                    upscale_tip_center_at_angle(&cursors[k].kite, cursors[k].start_pos, cursors[k].start_angle,
-                                                upscale_tip_final_angle(cursors[k].tip_frame, cursors[k].start_angle),
-                                                cursors[k].tip_frame->action.as_tip_rotation.tip);
-            }
-            const Frame *move_add_frame = upscale_block_last_move_add(base_frames, cursors[k].id);
-            if (move_add_frame) {
-                end_center = Vector2Add(end_center, move_add_frame->action.as_move_add.position);
-            }
-            cursors[k].move_end_center = end_center;
+            cursors[k].last_move_leaf = -1;
         }
 
-        // Precompute per (frame,kite) absolute travel for rotations.
+        // Pre-simulate the block group by group to record the kite state at
+        // every leaf's window start.
+        Upscale_Leaf_Snapshots snapshots = {0};
+        {
+            Upscale_Kites sim = {0};
+            for (size_t k = 0; k < involved_kids.count; ++k) {
+                Upscale_Kite *uk = upscale_find_kite(&upscale_kites, involved_kids.elements[k]);
+                if (uk) {
+                    space_dap(tspace, &sim, *uk);
+                }
+            }
+            size_t gi = 0;
+            while (gi < leaves.count) {
+                size_t gj = gi + 1;
+                while (gj < leaves.count &&
+                       fabsf(leaves.elements[order[gj]].start - leaves.elements[order[gi]].start) <= 1e-6f) {
+                    gj += 1;
+                }
+                for (size_t k = gi; k < gj; ++k) {
+                    size_t leaf_index = order[k];
+                    const Frame *frame = leaves.elements[leaf_index].frame;
+                    for (size_t j = 0; j < frame->kite_id_array.count; ++j) {
+                        Upscale_Kite *uk = upscale_find_kite(&sim, frame->kite_id_array.elements[j]);
+                        if (!uk) {
+                            continue;
+                        }
+                        Upscale_Leaf_Snapshot snap = {
+                            .leaf = leaf_index,
+                            .id = frame->kite_id_array.elements[j],
+                            .position = uk->kite.center,
+                            .angle = uk->kite.angle,
+                        };
+                        space_dap(tspace, &snapshots, snap);
+                    }
+                }
+                for (size_t pass = 0; pass < 2; ++pass) {
+                    for (size_t k = gi; k < gj; ++k) {
+                        const Frame *frame = leaves.elements[order[k]].frame;
+                        bool is_move = frame->kind == ACTION_KITE_MOVE || frame->kind == ACTION_KITE_MOVE_ADD;
+                        if (pass == 0 && is_move) continue;
+                        if (pass == 1 && !is_move) continue;
+                        upscale_apply_leaf_instant(&sim, frame);
+                    }
+                }
+                gi = gj;
+            }
+        }
+
         for (size_t s = 0; s < N; ++s) {
             Frames new_frames = {0};
+            new_frames.node_kind = FRAME_NODE_FRAMES;
             new_frames.is_upscaled = true;
-            // Slice start positions for scrubbing.
             for (size_t k = 0; k < involved_kids.count; ++k) {
                 Kite_Position kp = {
                     .kite_id = cursors[k].id,
@@ -2388,104 +2976,110 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
                     .angle = cursors[k].current_angle,
                 };
                 space_dap(uspace, &new_frames.kite_frame_positions, kp);
-                // The slice is a block of its own in the upscaled script, so
-                // its start is the pivot the tip rotation geometry uses, like
-                // kite->old_center during the playback of the slice.
                 cursors[k].slice_start_pos = cursors[k].current_position;
                 cursors[k].slice_start_angle = cursors[k].current_angle;
                 cursors[k].slice_emitted_offset = Vector2Zero();
+                cursors[k].last_move_leaf = -1;
             }
 
-            for (size_t i = 0; i < base_frames->count; ++i) {
-                Frame *f = &base_frames->elements[i];
+            float slice_lo = (float) s * step;
+            float slice_hi = fminf(slice_lo + step, D);
+
+            for (size_t li = 0; li < leaves.count; ++li) {
+                const Frame *f = leaves.elements[li].frame;
                 float frame_duration = f->original_duration;
+                float window_start = leaves.elements[li].start;
+
                 if (f->kind == ACTION_KITE_QUIT) {
-                    // A QUIT in a multi-frame block finishes alongside the
-                    // other frames without gating time; emitting it into the
-                    // slices would create single-QUIT blocks that share and
-                    // exhaust the global quit countdown and kill the script.
-                    // Pure QUIT blocks never reach the slice loop (kept as-is).
                     continue;
                 }
 
                 if (frame_duration <= 0) {
-                    // Instant action: apply once at block start, not on every slice.
-                    // Repeating a 0-duration ADD action across slices would re-apply
-                    // the same delta over and over while a longer frame (e.g. WAIT)
-                    // keeps the block alive.
-                    if (s == 0) {
-                        tkbc_push_frame(uspace, &new_frames, f->kind, f->action, 0, f->kite_id_array);
-                        for (size_t j = 0; j < f->kite_id_array.count; ++j) {
-                            Cursor *cu = NULL;
-                            Id kid = f->kite_id_array.elements[j];
-                            for (size_t k = 0; k < involved_kids.count; ++k) {
-                                if (cursors[k].id == kid) { cu = &cursors[k]; break; }
+                    size_t apply_slice = 0;
+                    if (step > 0.0f) {
+                        apply_slice = (size_t) floorf(window_start / step);
+                        if (apply_slice >= N) {
+                            apply_slice = N - 1;
+                        }
+                    }
+                    if (s != apply_slice) {
+                        continue;
+                    }
+                    tkbc_push_frame(uspace, &new_frames, f->kind, f->action, 0, f->kite_id_array);
+                    for (size_t j = 0; j < f->kite_id_array.count; ++j) {
+                        Cursor *cu = NULL;
+                        Id kid = f->kite_id_array.elements[j];
+                        for (size_t k = 0; k < involved_kids.count; ++k) {
+                            if (cursors[k].id == kid) { cu = &cursors[k]; break; }
+                        }
+                        if (!cu) continue;
+                        Vector2 snap_pos = cu->start_pos;
+                        float snap_angle = cu->start_angle;
+                        upscale_find_snapshot(&snapshots, li, kid, &snap_pos, &snap_angle);
+                        switch (f->kind) {
+                        case ACTION_KITE_MOVE:
+                            cu->current_position = f->action.as_move.position;
+                            break;
+                        case ACTION_KITE_MOVE_ADD:
+                            cu->current_position = Vector2Add(cu->current_position, f->action.as_move_add.position);
+                            cu->slice_emitted_offset = Vector2Add(cu->slice_emitted_offset, f->action.as_move_add.position);
+                            break;
+                        case ACTION_KITE_ROTATION:
+                            cu->current_angle = f->action.as_rotation.angle;
+                            break;
+                        case ACTION_KITE_ROTATION_ADD:
+                            cu->current_angle += f->action.as_rotation_add.angle;
+                            break;
+                        case ACTION_KITE_TIP_ROTATION: {
+                            float orig_angle = f->action.as_tip_rotation.angle;
+                            TIP tip = f->action.as_tip_rotation.tip;
+                            if (upscale_has_overlapping_move(&leaves, li, kid, false)) {
+                                cu->current_angle = orig_angle;
+                            } else {
+                                cu->current_position = upscale_tip_center_at_angle(&cu->kite, snap_pos, snap_angle,
+                                                                                    orig_angle, tip);
+                                cu->current_angle = orig_angle;
                             }
-                            if (!cu) continue;
-                            switch (f->kind) {
-                            case ACTION_KITE_MOVE:
-                                cu->current_position = f->action.as_move.position;
-                                break;
-                            case ACTION_KITE_MOVE_ADD:
-                                cu->current_position = Vector2Add(cu->current_position, f->action.as_move_add.position);
-                                cu->slice_emitted_offset = Vector2Add(cu->slice_emitted_offset, f->action.as_move_add.position);
-                                break;
-                            case ACTION_KITE_ROTATION:
-                                cu->current_angle = f->action.as_rotation.angle;
-                                break;
-                            case ACTION_KITE_ROTATION_ADD:
-                                cu->current_angle += f->action.as_rotation_add.angle;
-                                break;
-                            case ACTION_KITE_TIP_ROTATION: {
-                                float orig_angle = f->action.as_tip_rotation.angle;
-                                TIP tip = f->action.as_tip_rotation.tip;
-                                if (cu->has_move) {
-                                    cu->current_angle = orig_angle;
-                                } else {
-                                    cu->current_position = upscale_tip_center_at_angle(
-                                        &cu->kite, cu->slice_start_pos, cu->slice_start_angle, orig_angle, tip);
-                                    cu->current_angle = orig_angle;
-                                }
-                            } break;
-                            case ACTION_KITE_TIP_ROTATION_ADD: {
-                                float angle = f->action.as_tip_rotation_add.angle;
-                                TIP tip = f->action.as_tip_rotation_add.tip;
-                                if (cu->has_move) {
-                                    cu->current_angle += angle;
-                                } else {
-                                    float tip_angle = cu->current_angle + angle;
-                                    cu->current_position = upscale_tip_center_at_angle(
-                                        &cu->kite, cu->slice_start_pos, cu->slice_start_angle, tip_angle, tip);
-                                    cu->current_angle = tip_angle;
-                                }
-                            } break;
-                            default: break;
+                        } break;
+                        case ACTION_KITE_TIP_ROTATION_ADD: {
+                            float angle = f->action.as_tip_rotation_add.angle;
+                            TIP tip = f->action.as_tip_rotation_add.tip;
+                            if (upscale_has_overlapping_move(&leaves, li, kid, false)) {
+                                cu->current_angle += angle;
+                            } else {
+                                float tip_angle = cu->current_angle + angle;
+                                cu->current_position = upscale_tip_center_at_angle(&cu->kite, snap_pos, snap_angle,
+                                                                                    tip_angle, tip);
+                                cu->current_angle = tip_angle;
                             }
+                        } break;
+                        default: break;
                         }
                     }
                     continue;
                 }
 
-                size_t Ni = (size_t) ceilf(frame_duration / step - 1e-6f);
-                Ni = tkbc_clamp(Ni, 1, N);
-                if (s >= Ni) {
+                float window_lo = window_start;
+                float window_hi = window_start + frame_duration;
+                float inter_lo = fmaxf(slice_lo, window_lo);
+                float inter_hi = fminf(slice_hi, window_hi);
+                if (inter_hi <= inter_lo + 1e-9f) {
                     continue;
                 }
-                float new_duration = (s == Ni - 1) ? (frame_duration - (Ni - 1) * step) : step;
-                if (new_duration <= 0) {
-                    new_duration = step;
-                }
+                float new_duration = inter_hi - inter_lo;
+                float elapsed_prev = inter_lo - window_lo;
+                float elapsed_next = inter_hi - window_lo;
+                bool is_first = elapsed_prev <= 1e-6f;
+                bool is_last = elapsed_next >= frame_duration - 1e-6f;
+                bool single = is_first && is_last;
+
                 if (f->kind == ACTION_KITE_WAIT) {
-                    // Keep waits spanning the block timeline.
                     tkbc_push_frame(uspace, &new_frames, f->kind, (Action){}, new_duration, (Kite_Ids){0});
                     continue;
                 }
 
-                float elapsed_next = (s == Ni - 1) ? frame_duration : (s + 1) * step;
-                float elapsed_prev = elapsed_next - new_duration;
                 for (size_t j = 0; j < f->kite_id_array.count; ++j) {
                     Cursor *cu = NULL;
-
                     Id kid = f->kite_id_array.elements[j];
                     for (size_t k = 0; k < involved_kids.count; ++k) {
                         if (cursors[k].id == kid) {
@@ -2497,70 +3091,79 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
                         continue;
                     }
 
-                    // Block start for this kite (for absolute lerps).
-                    //
-                    // map currently holds block start (old == start). Use the
-                    // saved cursor start instead, which is exactly that.
                     Vector2 start_pos = cu->start_pos;
                     float start_angle = cu->start_angle;
+                    upscale_find_snapshot(&snapshots, li, kid, &start_pos, &start_angle);
 
                     switch (f->kind) {
                     case ACTION_KITE_MOVE: {
-                        assert(frame_duration);
                         float t = elapsed_next / frame_duration;
                         if (t > 1) {
                             t = 1;
                         }
                         Vector2 target = Vector2Lerp(start_pos, f->action.as_move.position, t);
                         Action action = {.as_move.position = target};
-                        tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_MOVE, action, new_duration,
-                                               kid);
+                        tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_MOVE, action, new_duration, kid);
                         cu->current_position = target;
                     } break;
                     case ACTION_KITE_MOVE_ADD: {
                         Vector2 offset;
-                        if (cu->has_absolute_move) {
-                            // An absolute move of the same block owns the
-                            // center, keep the plain relative share.
+                        if (upscale_has_overlapping_move(&leaves, li, kid, true)) {
                             offset = Vector2Scale(f->action.as_move_add.position, new_duration / frame_duration);
                             cu->current_position = Vector2Add(cu->current_position, offset);
                         } else {
-                            // The move interpolates towards the combined block
-                            // destination (the finished tip rotation plus the
-                            // move offset) exactly like the playback does it
-                            // with tkbc_combined_move_destination(). The slice
-                            // carries the part of that path it covers, so the
-                            // move and the tip rotation of the block are
-                            // accounted for at the same time.
+                            Vector2 end_center = start_pos;
+                            ssize_t tip_index = upscale_find_tip_leaf(&leaves, li, kid);
+                            if (tip_index >= 0) {
+                                const Frame *tip_frame = leaves.elements[tip_index].frame;
+                                end_center = upscale_tip_center_at_angle(
+                                    &cu->kite, start_pos, start_angle,
+                                    upscale_tip_final_angle(tip_frame, start_angle),
+                                    tip_frame->action.as_tip_rotation.tip);
+                            }
+                            ssize_t move_add_index = upscale_find_last_move_add_leaf(&leaves, li, kid);
+                            if (move_add_index >= 0) {
+                                end_center = Vector2Add(end_center,
+                                                        leaves.elements[move_add_index].frame->action.as_move_add.position);
+                            }
                             float t_prev = tkbc_clamp(elapsed_prev / frame_duration, 0, 1);
                             float t_next = tkbc_clamp(elapsed_next / frame_duration, 0, 1);
-                            Vector2 slice_end = Vector2Lerp(start_pos, cu->move_end_center, t_next);
-                            offset = Vector2Subtract(slice_end, Vector2Lerp(start_pos, cu->move_end_center, t_prev));
-                            // Slices of several move frames of one block add
-                            // up to the intended displacement of the slice.
+                            Vector2 slice_end = Vector2Lerp(start_pos, end_center, t_next);
+                            offset = Vector2Subtract(slice_end, Vector2Lerp(start_pos, end_center, t_prev));
+                            if (cu->last_move_leaf != (ssize_t) li) {
+                                bool share = false;
+                                if (cu->last_move_leaf >= 0 &&
+                                    upscale_leaves_overlap(&leaves.elements[cu->last_move_leaf],
+                                                           &leaves.elements[li])) {
+                                    share = true;
+                                }
+                                if (!share) {
+                                    cu->slice_emitted_offset = Vector2Zero();
+                                }
+                            }
                             offset = Vector2Subtract(offset, cu->slice_emitted_offset);
                             cu->slice_emitted_offset = Vector2Add(cu->slice_emitted_offset, offset);
+                            cu->last_move_leaf = (ssize_t) li;
                             cu->current_position = slice_end;
                         }
                         Action action = {.as_move_add.position = offset};
-                        tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_MOVE_ADD, action, new_duration,
-                                               kid);
+                        tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_MOVE_ADD, action, new_duration, kid);
                     } break;
                     case ACTION_KITE_ROTATION_ADD: {
                         float angle = f->action.as_rotation_add.angle * (new_duration / frame_duration);
                         Action action = {.as_rotation_add.angle = angle};
-                        tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION_ADD, action,
-                                               new_duration, kid);
+                        tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION_ADD, action, new_duration,
+                                               kid);
                         cu->current_angle += angle;
                     } break;
                     case ACTION_KITE_ROTATION: {
                         float orig_angle = f->action.as_rotation.angle;
-                        if (Ni == 1) {
+                        if (single) {
                             Action action = {.as_rotation.angle = orig_angle};
-                            tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION, action,
-                                                   new_duration, kid);
+                            tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION, action, new_duration,
+                                                   kid);
                             cu->current_angle = orig_angle;
-                        } else if (s < Ni - 1) {
+                        } else if (!is_last) {
                             float delta;
                             if (orig_angle == 0) {
                                 Kite tmp = cu->kite;
@@ -2572,26 +3175,20 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
                             }
                             float angle = delta * (new_duration / frame_duration);
                             Action a = {.as_rotation_add.angle = angle};
-                            tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION_ADD, a,
-                                                   new_duration, kid);
+                            tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION_ADD, a, new_duration,
+                                                   kid);
                             cu->current_angle += angle;
                         } else {
                             Action action = {.as_rotation.angle = orig_angle};
-                            tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION, action,
-                                                   new_duration, kid);
+                            tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION, action, new_duration,
+                                                   kid);
                             cu->current_angle = orig_angle;
                         }
                     } break;
                     case ACTION_KITE_TIP_ROTATION_ADD: {
                         float angle = f->action.as_tip_rotation_add.angle * (new_duration / frame_duration);
                         TIP tip = f->action.as_tip_rotation_add.tip;
-                        if (cu->has_move) {
-                            // A move of the same block runs at the same time and
-                            // carries the center, including the displacement
-                            // this tip rotation causes. So the tip rotation is
-                            // angle only here, which is exactly what the
-                            // has_move branch of tkbc_render_frame_with_dt()
-                            // does during the playback.
+                        if (upscale_has_overlapping_move(&leaves, li, kid, false)) {
                             Action action = {.as_rotation_add.angle = angle};
                             tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION_ADD, action,
                                                    new_duration, kid);
@@ -2603,30 +3200,21 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
                             };
                             tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_TIP_ROTATION_ADD, action,
                                                    new_duration, kid);
-
-                            // Advance the cursor via the real tip geometry. The
-                            // rotation pivots around the center the slice
-                            // starts with, like the playback passes
-                            // kite->old_center to tkbc_tip_rotation().
                             float tip_angle = cu->current_angle + angle;
                             cu->current_position = upscale_tip_center_at_angle(&cu->kite, cu->slice_start_pos,
-                                                                               cu->slice_start_angle, tip_angle, tip);
+                                                                                cu->slice_start_angle, tip_angle, tip);
                             cu->current_angle = tip_angle;
                         }
                     } break;
                     case ACTION_KITE_TIP_ROTATION: {
                         float orig_angle = f->action.as_tip_rotation.angle;
                         TIP tip = f->action.as_tip_rotation.tip;
-                        // A tip rotation that shares the block with a move is
-                        // played back angle only (the move handles the full
-                        // center animation), so mirror that by emitting
-                        // ROTATION slices here.
-                        bool angle_only = cu->has_move;
-                        if (Ni == 1) {
+                        bool angle_only = upscale_has_overlapping_move(&leaves, li, kid, false);
+                        if (single) {
                             if (angle_only) {
                                 Action a = {.as_rotation.angle = orig_angle};
-                                tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION, a,
-                                                       new_duration, kid);
+                                tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_ROTATION, a, new_duration,
+                                                       kid);
                                 cu->current_angle = orig_angle;
                             } else {
                                 Action a = {
@@ -2639,7 +3227,7 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
                                     &cu->kite, cu->slice_start_pos, cu->slice_start_angle, orig_angle, tip);
                                 cu->current_angle = orig_angle;
                             }
-                        } else if (s < Ni - 1) {
+                        } else if (!is_last) {
                             float delta;
                             if (orig_angle == 0) {
                                 Kite tmp = cu->kite;
@@ -2663,11 +3251,8 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
                                     .as_tip_rotation_add.angle = angle,
                                     .as_tip_rotation_add.tip = tip,
                                 };
-                                tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_TIP_ROTATION_ADD,
-                                                       action, new_duration, kid);
-                                // The tip angle after the slice, used as
-                                // rotation angle and as rotation target of the
-                                // geometry.
+                                tkbc_push_one_id_frame(uspace, &new_frames, ACTION_KITE_TIP_ROTATION_ADD, action,
+                                                       new_duration, kid);
                                 float tip_angle = cu->current_angle + angle;
                                 cu->current_position = upscale_tip_center_at_angle(
                                     &cu->kite, cu->slice_start_pos, cu->slice_start_angle, tip_angle, tip);
@@ -2701,9 +3286,8 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
             space_dap(uspace, &upscaled, new_frames);
         }
 
-        // Commit cursor ends to the chain map.
         for (size_t k = 0; k < involved_kids.count; ++k) {
-            Upscale_Kite *uk = upscale_find_kite(&upscale_kites, cursors[k].id);
+            Upscale_Kite *uk = upscale_find_kite(&upscale_kites, involved_kids.elements[k]);
             if (uk) {
                 Vector2 position = cursors[k].current_position;
                 float angle = cursors[k].current_angle;
@@ -2797,37 +3381,21 @@ void tkbc_simulate_script_and_bake_positions(Env *env, Space *tspace, Script *sc
                       }));
         }
 
-        Frames tmp = {0};
-        for (size_t i = 0; i < frames->count; ++i) {
-            space_dap(tspace, &tmp, frames->elements[i]);
-            tmp.elements[tmp.count - 1].duration = tmp.elements[tmp.count - 1].original_duration;
-            tmp.elements[tmp.count - 1].finished = false;
+        Frames *tmp_frames = tkbc_deep_copy_frames_node(tspace, frames);
+        if (!tmp_frames) {
+            continue;
         }
-
-        // Pull data from the original and the replace the Frame array ptr.
-        Frames tmp_frames = *frames;
-        tmp_frames.elements = tmp.elements;
+        tkbc_reset_frames_state_recursive(tmp_frames);
 
         Env tmp_env = {
             .kite_array = states,
-            .frames = &tmp_frames,
+            .frames = tmp_frames,
         };
 
         size_t guard = 0;
         for (;;) {
-            for (size_t i = 0; i < tmp_frames.count; ++i) {
-                if (!tmp.elements[i].finished) {
-                    tkbc_render_frame_with_dt(&tmp_env, &tmp.elements[i], dt);
-                }
-            }
-            bool all = true;
-            for (size_t i = 0; i < tmp_frames.count; ++i) {
-                if (!tmp.elements[i].finished) {
-                    all = false;
-                    break;
-                }
-            }
-            if (all) {
+            tkbc_render_frames_with_dt(&tmp_env, tmp_frames, dt);
+            if (tkbc_frames_all_finished(tmp_frames)) {
                 break;
             }
 
@@ -3147,10 +3715,124 @@ void tkbc_live_editor_clear_actions(Env *env) {
     editor->actions_changed = false;
 }
 
+static void live_load_collection(Env *env, Live_Editor *editor, const Frames *node, int depth, int sequence_group,
+                                 int seq_depth, bool first_same_set, int *next_sequence_group) {
+    if (!node) {
+        return;
+    }
+    if (node->mode == FRAMES_SEQUENTIAL) {
+        int group_id = (*next_sequence_group)++;
+        for (size_t i = 0; i < node->count; ++i) {
+            const Frame_Element *element = &node->elements[i];
+            if (element->kind == FRAME_NODE_FRAMES) {
+                const Frames *child = element->as.frames;
+                if (child && child->mode == FRAMES_SEQUENTIAL) {
+                    live_load_collection(env, editor, child, seq_depth, 0, seq_depth, i > 0, next_sequence_group);
+                } else {
+                    live_load_collection(env, editor, child, seq_depth, group_id, seq_depth,
+                                         i == 0 ? first_same_set : false, next_sequence_group);
+                }
+                continue;
+            }
+            const Frame *frame = &element->as.frame;
+            if (!tkbc_is_valid_action_kind(frame->kind)) {
+                continue;
+            }
+            Live_Action action = {0};
+            action.kind = frame->kind;
+            action.same_set_as_previous = i == 0 ? first_same_set : false;
+            action.nesting_depth = seq_depth;
+            action.sequence_group = group_id;
+            action.sequence_depth = seq_depth;
+            live_copy_kite_ids(&editor->actions_space, &frame->kite_id_array, &action.kite_ids);
+            action.duration = frame->original_duration > 0.0f ? frame->original_duration : frame->duration;
+            switch (frame->kind) {
+            case ACTION_KITE_MOVE:
+            case ACTION_KITE_MOVE_ADD:
+                action.x = frame->action.as_move.position.x;
+                action.y = frame->action.as_move.position.y;
+                break;
+            case ACTION_KITE_ROTATION:
+            case ACTION_KITE_ROTATION_ADD:
+                action.angle = frame->action.as_rotation.angle;
+                break;
+            case ACTION_KITE_TIP_ROTATION:
+            case ACTION_KITE_TIP_ROTATION_ADD:
+                action.angle = frame->action.as_tip_rotation.angle;
+                action.tip =
+                    tkbc_is_valid_tip(frame->action.as_tip_rotation.tip) ? frame->action.as_tip_rotation.tip : LEFT_TIP;
+                break;
+            case ACTION_KITE_QUIT:
+            case ACTION_KITE_WAIT:
+            case ACTION_KIND_NULL:
+            case ACTION_KIND_COUNT: break;
+            }
+            space_dap(&editor->actions_space, &editor->actions, action);
+        }
+        return;
+    }
+
+    for (size_t i = 0; i < node->count; ++i) {
+        const Frame_Element *element = &node->elements[i];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            const Frames *child = element->as.frames;
+            int child_depth = depth + 1;
+            if (child && child->mode == FRAMES_SEQUENTIAL) {
+                // A chain is an element of this group, so it is inserted at
+                // this group's depth, not one level deeper.
+                live_load_collection(env, editor, child, depth, 0, depth, i > 0, next_sequence_group);
+            } else {
+                live_load_collection(env, editor, child, child_depth, sequence_group, seq_depth, i > 0, next_sequence_group);
+            }
+            continue;
+        }
+        const Frame *frame = &element->as.frame;
+        // An invalid kind cannot be represented in the editor or regenerated
+        // safely, so drop it instead of letting it survive a later rebuild.
+        if (!tkbc_is_valid_action_kind(frame->kind)) {
+            continue;
+        }
+        Live_Action action = {0};
+        action.kind = frame->kind;
+        action.same_set_as_previous = i == 0 ? first_same_set : true;
+        action.nesting_depth = depth;
+        action.sequence_group = sequence_group;
+        action.sequence_depth = sequence_group != 0 ? seq_depth : 0;
+        live_copy_kite_ids(&editor->actions_space, &frame->kite_id_array, &action.kite_ids);
+        action.duration = frame->original_duration > 0.0f ? frame->original_duration : frame->duration;
+        switch (frame->kind) {
+        case ACTION_KITE_MOVE:
+        case ACTION_KITE_MOVE_ADD:
+            action.x = frame->action.as_move.position.x;
+            action.y = frame->action.as_move.position.y;
+            break;
+        case ACTION_KITE_ROTATION:
+        case ACTION_KITE_ROTATION_ADD:
+            action.angle = frame->action.as_rotation.angle;
+            break;
+        case ACTION_KITE_TIP_ROTATION:
+        case ACTION_KITE_TIP_ROTATION_ADD:
+            action.angle = frame->action.as_tip_rotation.angle;
+            action.tip =
+                tkbc_is_valid_tip(frame->action.as_tip_rotation.tip) ? frame->action.as_tip_rotation.tip : LEFT_TIP;
+            break;
+        case ACTION_KITE_QUIT:
+        case ACTION_KITE_WAIT:
+        case ACTION_KIND_NULL:
+        case ACTION_KIND_COUNT: break;
+        }
+        space_dap(&editor->actions_space, &editor->actions, action);
+    }
+}
+
 /**
  * @brief Restores the editable representation of a live script from the frames
  * that are currently stored in it. This is what makes edits survive closing and
  * reopening the live editor.
+ *
+ * Nested collections become rows with a nesting depth; the segments of a
+ * sequential (bezier/team) chain inside a group share a sequence group so the
+ * rebuild recreates the chain instead of flattening it.
  *
  * @param env The global state of the application.
  */
@@ -3167,43 +3849,11 @@ void tkbc_live_editor_load_actions(Env *env) {
     }
     const Frames *blocks = script->original_elements ? script->original_elements : script->elements;
     size_t block_count = script->original_elements ? script->original_count : script->count;
+    int next_sequence_group = 1;
     for (size_t bi = 0; bi < block_count; ++bi) {
-        for (size_t fi = 0; fi < blocks[bi].count; ++fi) {
-            const Frame *frame = &blocks[bi].elements[fi];
-            // An invalid kind cannot be represented in the editor or regenerated
-            // safely, so drop it instead of letting it survive a later rebuild.
-            if (!tkbc_is_valid_action_kind(frame->kind)) {
-                continue;
-            }
-            Live_Action action = {0};
-            action.kind = frame->kind;
-            action.same_set_as_previous = fi > 0;
-            live_copy_kite_ids(&editor->actions_space, &frame->kite_id_array, &action.kite_ids);
-            action.duration = frame->duration;
-            switch (frame->kind) {
-            case ACTION_KITE_MOVE:
-            case ACTION_KITE_MOVE_ADD:
-                action.x = frame->action.as_move.position.x;
-                action.y = frame->action.as_move.position.y;
-                break;
-            case ACTION_KITE_ROTATION:
-            case ACTION_KITE_ROTATION_ADD:
-                action.angle = frame->action.as_rotation.angle;
-                break;
-            case ACTION_KITE_TIP_ROTATION:
-            case ACTION_KITE_TIP_ROTATION_ADD:
-                action.angle = frame->action.as_tip_rotation.angle;
-                action.tip = tkbc_is_valid_tip(frame->action.as_tip_rotation.tip)
-                                 ? frame->action.as_tip_rotation.tip
-                                 : LEFT_TIP;
-                break;
-            case ACTION_KITE_QUIT:
-            case ACTION_KITE_WAIT:
-            case ACTION_KIND_NULL:
-            case ACTION_KIND_COUNT: break;
-            }
-            space_dap(&editor->actions_space, &editor->actions, action);
-        }
+        bool single_leaf = blocks[bi].count == 1 && blocks[bi].elements &&
+                           blocks[bi].elements[0].kind == FRAME_NODE_FRAME;
+        live_load_collection(env, editor, &blocks[bi], single_leaf ? 0 : 1, 0, 0, false, &next_sequence_group);
     }
     // No row is active right after loading, so the first action supplies the
     // current kite selection (and with it the checked boxes in the kite list).
@@ -3239,63 +3889,73 @@ static Frame *live_create_frame(Env *env, const Live_Action *source) {
     return tkbc__frame_generate(env, source->kind, source->kite_ids, action, source->duration);
 }
 
-static void live_register_frame_group(Env *env, Frame **frames, size_t count) {
-    if (!count) {
-        return;
+static void live_close_stack_to(Env *env, Frames **stack, size_t *sp, size_t target) {
+    while (*sp > target) {
+        Frames *done = stack[--(*sp)];
+        if (*sp > 0) {
+            tkbc_frames_node_push_frames(&env->scratch_buf_script.space, stack[*sp - 1], done);
+        } else {
+            tkbc_register_frames_array(env, done);
+        }
     }
-    tkbc_reset_frames_internal_data(&env->scratch_buf_frames);
-    for (size_t i = 0; i < count; ++i) {
-        Frame copy = tkbc_deep_copy_frame(&env->scratch_buf_script.space, frames[i]);
-        space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, copy);
-    }
-    tkbc_register_frames_array(env, &env->scratch_buf_frames);
 }
 
-static void live_emit_bezier(Env *env, const Live_Action *source) {
+static void live_ensure_stack_height(Env *env, Frames **stack, size_t *sp, size_t height) {
+    while (*sp < height) {
+        stack[*sp] = tkbc_frames_node_alloc(&env->scratch_buf_script.space, FRAMES_PARALLEL);
+        *sp += 1;
+    }
+}
+
+static Frames *live_bezier_build(Env *env, const Live_Action *source) {
     Kite_Ids ids = {0};
     live_copy_kite_ids(&env->scratch_buf_script.space, &source->kite_ids, &ids);
     switch (source->bezier_kind) {
     case LIVE_BEZIER_QUADRATIC:
-        tkbc_kite_bezier_quadratic(env, ids, source->p1, source->p2, source->p3, source->duration, source->angle,
-                                   source->rotation_duration);
-        break;
+        return tkbc_kite_bezier_quadratic_build(env, ids, source->p1, source->p2, source->p3, source->duration,
+                                                source->angle, source->rotation_duration);
     case LIVE_BEZIER_CUBIC:
-        tkbc_kite_bezier_cubic(env, ids, source->p1, source->p2, source->p3, source->p4, source->duration,
-                               source->angle, source->rotation_duration);
-        break;
+        return tkbc_kite_bezier_cubic_build(env, ids, source->p1, source->p2, source->p3, source->p4, source->duration,
+                                            source->angle, source->rotation_duration);
     case LIVE_BEZIER_QUADRATIC_ADD:
-        tkbc_kite_bezier_quadratic_add(env, ids, source->p2, source->p3, source->duration, source->angle,
-                                       source->rotation_duration);
-        break;
+        return tkbc_kite_bezier_quadratic_add_build(env, ids, source->p2, source->p3, source->duration, source->angle,
+                                                    source->rotation_duration);
     case LIVE_BEZIER_CUBIC_ADD:
-        tkbc_kite_bezier_cubic_add(env, ids, source->p2, source->p3, source->p4, source->duration, source->angle,
-                                   source->rotation_duration);
-        break;
+        return tkbc_kite_bezier_cubic_add_build(env, ids, source->p2, source->p3, source->p4, source->duration,
+                                                source->angle, source->rotation_duration);
     case LIVE_BEZIER_NONE: break;
     }
+    return NULL;
+}
+
+// Depth at which a (non-loaded) row is inserted: its loaded nesting depth
+// wins, then an explicit SET join, then being the first row of a SET group
+// whose following row joins it.
+static int live_item_effective_depth(const Live_Action *row, const Live_Action *next) {
+    if (row->nesting_depth > 0) {
+        return row->nesting_depth;
+    }
+    if (row->same_set_as_previous) {
+        return 1;
+    }
+    if (next && next->same_set_as_previous && next->nesting_depth == 0 && next->sequence_group == 0) {
+        return 1;
+    }
+    return 0;
 }
 
 /**
  * @brief Keeps SET flags consistent with the current action order. The first
- * action can never join a previous one, and Bezier steps always form their own
- * sequential blocks.
+ * action can never join a previous one. Bezier rows may join a SET like any
+ * other row: their curve chain then runs inside that group.
  */
 void tkbc_live_editor_normalize_set_flags(Live_Editor *editor) {
     if (!editor || editor->actions.count == 0) {
         return;
     }
     editor->actions.elements[0].same_set_as_previous = false;
-    for (size_t i = 1; i < editor->actions.count; ++i) {
-        Live_Action *action = &editor->actions.elements[i];
-        if (!action->same_set_as_previous) {
-            continue;
-        }
-        if (action->bezier_kind != LIVE_BEZIER_NONE ||
-            editor->actions.elements[i - 1].bezier_kind != LIVE_BEZIER_NONE) {
-            action->same_set_as_previous = false;
-        }
-    }
 }
+
 
 /**
  * @brief Reloads a script that was executing before a live-editor rebuild and
@@ -3401,33 +4061,79 @@ void tkbc_live_editor_apply_actions(Env *env) {
     env->script_setup = true;
     env->script_interrupt = true;
 
-    Frame **group = NULL;
-    if (editor->actions.count) {
-        group = space_malloc(&env->scratch_buf_script.space, editor->actions.count * sizeof(*group));
-    }
-    size_t group_count = 0;
+    Frames *stack[16] = {0};
+    size_t sp = 0;
 
-    for (size_t i = 0; i < editor->actions.count; ++i) {
+    size_t i = 0;
+    while (i < editor->actions.count) {
         const Live_Action *source = &editor->actions.elements[i];
-        if (source->bezier_kind != LIVE_BEZIER_NONE) {
-            live_register_frame_group(env, group, group_count);
-            group_count = 0;
-            live_emit_bezier(env, source);
-            continue;
-        }
-
-        Frame *frame = live_create_frame(env, source);
-        if (frame) {
-            group[group_count++] = frame;
-        }
-
         const Live_Action *next = i + 1 < editor->actions.count ? &editor->actions.elements[i + 1] : NULL;
-        bool continues_set = next && next->same_set_as_previous && next->bezier_kind == LIVE_BEZIER_NONE;
-        if (!continues_set) {
-            live_register_frame_group(env, group, group_count);
-            group_count = 0;
+
+        Frames *chain = NULL;
+        Frame *leaf = NULL;
+        int eff = 0;
+        bool first_same_set = true;
+
+        if (source->sequence_group != 0) {
+            int group_id = source->sequence_group;
+            eff = source->sequence_depth;
+            chain = tkbc_frames_node_alloc(&env->scratch_buf_script.space, FRAMES_SEQUENTIAL);
+            Frames *segment = NULL;
+            bool first = true;
+            while (i < editor->actions.count && editor->actions.elements[i].sequence_group == group_id) {
+                const Live_Action *row = &editor->actions.elements[i];
+                if (first || !row->same_set_as_previous) {
+                    segment = tkbc_frames_node_alloc(&env->scratch_buf_script.space, FRAMES_PARALLEL);
+                    tkbc_frames_node_push_frames(&env->scratch_buf_script.space, chain, segment);
+                }
+                if (first) {
+                    first_same_set = row->same_set_as_previous;
+                }
+                Frame *frame = live_create_frame(env, row);
+                if (frame && segment) {
+                    tkbc_frames_node_push_frame(&env->scratch_buf_script.space, segment, *frame);
+                }
+                first = false;
+                i += 1;
+            }
+        } else if (source->bezier_kind != LIVE_BEZIER_NONE) {
+            chain = live_bezier_build(env, source);
+            eff = live_item_effective_depth(source, next);
+            first_same_set = source->same_set_as_previous;
+            i += 1;
+        } else {
+            leaf = live_create_frame(env, source);
+            eff = live_item_effective_depth(source, next);
+            first_same_set = source->same_set_as_previous;
+            i += 1;
+        }
+
+        if (eff <= 0) {
+            live_close_stack_to(env, stack, &sp, 0);
+            if (chain) {
+                tkbc_emit_frames_chain_as_blocks(env, chain);
+            } else if (leaf) {
+                Frames *wrap = tkbc_frames_node_alloc(&env->scratch_buf_script.space, FRAMES_PARALLEL);
+                tkbc_frames_node_push_frame(&env->scratch_buf_script.space, wrap, *leaf);
+                tkbc_register_frames_array(env, wrap);
+            }
+        } else {
+            if (eff == 1 && !first_same_set && sp > 0 && (stack[0]->count > 0 || sp > 1)) {
+                live_close_stack_to(env, stack, &sp, 0);
+            }
+            if (eff > 16) {
+                eff = 16;
+            }
+            live_close_stack_to(env, stack, &sp, (size_t) eff);
+            live_ensure_stack_height(env, stack, &sp, (size_t) eff);
+            if (chain) {
+                tkbc_frames_node_push_frames(&env->scratch_buf_script.space, stack[eff - 1], chain);
+            } else if (leaf) {
+                tkbc_frames_node_push_frame(&env->scratch_buf_script.space, stack[eff - 1], *leaf);
+            }
         }
     }
+    live_close_stack_to(env, stack, &sp, 0);
 
     // Keep every live script a valid script, even with no authored actions.
     if (env->scratch_buf_script.count == 0) {
@@ -3976,11 +4682,7 @@ void tkbc_restore_script_frame_states(Env *env) {
     }
 
     for (size_t i = 0; i < env->script->count; ++i) {
-        Frames *frames = &env->script->elements[i];
-        for (size_t j = 0; j < frames->count; ++j) {
-            frames->elements[j].duration = frames->elements[j].original_duration;
-            frames->elements[j].finished = false;
-        }
+        tkbc_reset_frames_state_recursive(&env->script->elements[i]);
     }
 
     env->global_quit.is_script_quit = false;

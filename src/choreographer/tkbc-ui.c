@@ -3269,7 +3269,13 @@ static const char *tkbc_live_editor_bezier_name(Live_Bezier_Kind kind) {
  * @brief Formats one action of the live script for its list row.
  */
 static void tkbc_live_editor_action_text(const Live_Action *action, char *buffer, size_t buffer_size) {
-    const char *set = action->same_set_as_previous ? "SET " : "";
+    const char *indent = action->nesting_depth >= 3  ? "      "
+                         : action->nesting_depth == 2 ? "    "
+                         : action->nesting_depth == 1 ? "  "
+                                                      : "";
+    char set_buf[24];
+    snprintf(set_buf, sizeof(set_buf), "%s%s", indent, action->same_set_as_previous ? "SET " : "");
+    const char *set = set_buf;
     size_t kite_count = action->kite_ids.count;
 
     if (action->bezier_kind != LIVE_BEZIER_NONE) {
@@ -3418,8 +3424,18 @@ static void tkbc_live_editor_store_current_action(Env *env) {
     if (editor->selected_action >= 0 && (size_t) editor->selected_action < editor->actions.count) {
         size_t index = (size_t) editor->selected_action;
         bool was_selected = editor->actions.elements[index].selected;
+        int old_depth = editor->actions.elements[index].nesting_depth;
+        int old_seq_group = editor->actions.elements[index].sequence_group;
+        int old_seq_depth = editor->actions.elements[index].sequence_depth;
+        Action_Kind old_kind = editor->actions.elements[index].kind;
         editor->actions.elements[index] = action;
         editor->actions.elements[index].selected = was_selected;
+        // Editing values must not flatten a loaded nested/sequential row.
+        editor->actions.elements[index].nesting_depth = old_depth;
+        if (action.bezier_kind == LIVE_BEZIER_NONE && old_seq_group != 0 && action.kind == old_kind) {
+            editor->actions.elements[index].sequence_group = old_seq_group;
+            editor->actions.elements[index].sequence_depth = old_seq_depth;
+        }
         if (index == 0) {
             editor->actions.elements[index].same_set_as_previous = false;
         }
@@ -3641,8 +3657,8 @@ static bool tkbc_live_editor_joins_previous(const Live_Editor *editor, size_t in
         return false;
     }
     const Live_Action *action = &editor->actions.elements[index];
-    return action->same_set_as_previous && action->bezier_kind == LIVE_BEZIER_NONE &&
-           editor->actions.elements[index - 1].bezier_kind == LIVE_BEZIER_NONE;
+    // Bezier rows may be group members too: their chain runs inside the SET.
+    return action->same_set_as_previous;
 }
 
 /**

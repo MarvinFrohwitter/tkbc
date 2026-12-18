@@ -191,13 +191,7 @@ void tkbc_script_update_frames(Env *env) {
     if (!env || !env->frames) {
         return;
     }
-    for (size_t i = 0; i < env->frames->count; ++i) {
-        Frame *frame = &env->frames->elements[i];
-        assert(frame != NULL);
-        if (!frame->finished) {
-            tkbc_render_frame_with_dt(env, frame, tkbc_get_frame_time());
-        }
-    }
+    tkbc_render_frames_with_dt(env, env->frames, tkbc_get_frame_time());
 
     // This handles the possibility to quit/ stop a script after a period of
     // time.
@@ -315,21 +309,64 @@ Frame *tkbc__frame_generate(Env *env, Action_Kind kind, Kite_Ids kite_ids, Actio
 }
 
 /**
- * @brief The function can be used to collect all given frames into one frame
- * list and register them as a new frame block. The provided memory is freed
- * while internal use.
+ * @brief Marks one SET collection begin. Every SET evaluation increments the
+ * collector depth first (sequenced by the comma operator in the SET macro),
+ * so a register call deeper than the outermost one knows it is nested and
+ * returns its collection instead of registering a script block.
  *
  * @param env The environment that holds the current state of the application.
  */
-void tkbc__register_frames(Env *env, ...) {
-    tkbc_reset_frames_internal_data(&env->scratch_buf_frames);
+void tkbc__set_begin(Env *env) {
+    if (env) {
+        env->frames_collect_depth += 1;
+    }
+}
+
+/**
+ * @brief The function can be used to collect all given frames into one frame
+ * list. Arguments are Frame leaves (from the KITE_* macros) or nested Frames
+ * collections (from a nested SET or a bezier builder), discriminated by the
+ * node_kind tag both types carry as their first field.
+ *
+ * At the outermost level the collected parallel collection is registered as
+ * a script block. Nested inside another SET the collection is returned and
+ * becomes an element of the outer collection, so groups of groups run in
+ * parallel. While a bezier/team capture is active the collection is appended
+ * to the capture chain instead.
+ *
+ * @param env The environment that holds the current state of the application.
+ * @return The collected collection (registered at the outermost level).
+ */
+Frames *tkbc__register_frames(Env *env, ...) {
+    if (!env) {
+        return NULL;
+    }
+    bool capturing = env->frames_capture_count > 0;
+    bool nested = !capturing && env->frames_collect_depth > 1;
+
+    Frames *node = tkbc_frames_node_alloc(&env->scratch_buf_script.space, FRAMES_PARALLEL);
+    if (!node) {
+        return NULL;
+    }
 
     va_list args;
     va_start(args, env);
-    Frame *frame = va_arg(args, Frame *);
-    while (frame != NULL) {
+    for (;;) {
+        void *arg = va_arg(args, void *);
+        if (arg == NULL) {
+            break;
+        }
+        Frame_Node_Kind tag = *(Frame_Node_Kind *) arg;
+        if (tag == FRAME_NODE_FRAMES) {
+            Frames *child = (Frames *) arg;
+            if (child) {
+                tkbc_frames_node_push_frames(&env->scratch_buf_script.space, node, child);
+            }
+            continue;
+        }
+        Frame *frame = (Frame *) arg;
         Frame f = tkbc_deep_copy_frame(&env->scratch_buf_script.space, frame);
-        space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, f);
+        tkbc_frames_node_push_frame(&env->scratch_buf_script.space, node, f);
 
         if (frame->kite_id_array.script_id_append) {
             frame->kite_id_array.script_id_append = false;
@@ -340,39 +377,36 @@ void tkbc__register_frames(Env *env, ...) {
         if (space_find_planet_from_ptr(&env->scratch_buf_script.space, frame).id == 0) {
             free(frame);
         }
-        frame = va_arg(args, Frame *);
     }
     va_end(args);
-    tkbc_register_frames_array(env, &env->scratch_buf_frames);
+
+    if (env->frames_collect_depth > 0) {
+        env->frames_collect_depth -= 1;
+    }
+
+    if (!nested && node->count > 0) {
+        tkbc_register_frames_array(env, node);
+    }
+    return node;
 }
 
-/**
- * @brief The function registers the given frames array into the global env
- * state that holds the script. It is also responsible for patching
- * corresponding block frame positions and frame indices.
- *
- * @param env The global state of the application.
- * @param frames The collect frames that should be registered as a
- * script.
- */
-void tkbc_register_frames_array(Env *env, Frames *frames) {
-    assert(frames != NULL);
-    if (frames->count == 0) {
-        return;
-    }
-    bool isscratch = false;
-    if (&env->scratch_buf_frames == frames) {
-        isscratch = true;
-    }
-
+static void tkbc_patch_frames_indexes_and_marks(Env *env, Frames *frames) {
     for (size_t i = 0; i < frames->count; ++i) {
-        // Patching frames
-        Frame *frame = &frames->elements[i];
+        Frame_Element *element = &frames->elements[i];
+        element->index = i;
+        if (element->kind == FRAME_NODE_FRAMES) {
+            if (element->as.frames) {
+                element->as.frames->node_kind = FRAME_NODE_FRAMES;
+                tkbc_patch_frames_indexes_and_marks(env, element->as.frames);
+            }
+            continue;
+        }
+        Frame *frame = &element->as.frame;
+        frame->node_kind = FRAME_NODE_FRAME;
         frame->index = i;
         if (frame->kind == ACTION_KITE_WAIT || frame->kind == ACTION_KITE_QUIT) {
             continue;
         }
-
         for (size_t j = 0; j < frame->kite_id_array.count; ++j) {
             Kite_State *state = tkbc_get_kite_state_by_id(env, frame->kite_id_array.elements[j]);
             assert(state);
@@ -384,11 +418,45 @@ void tkbc_register_frames_array(Env *env, Frames *frames) {
             state->is_script_kite = true;
         }
     }
+}
 
-    //
-    // TODO: Think about removing it is slow and bakeing will maybe work without it.
-    //
-    // Marvin Frohwitter 21.10.2026
+/**
+ * @brief The function registers the given frames array into the global env
+ * state that holds the script. It is also responsible for patching
+ * corresponding block frame positions and frame indices.
+ *
+ * While a capture is active (bezier/team builders) the collection is
+ * appended to the capture chain instead of becoming a script block.
+ *
+ * @param env The global state of the application.
+ * @param frames The collect frames that should be registered as a
+ * script.
+ */
+void tkbc_register_frames_array(Env *env, Frames *frames) {
+    assert(frames != NULL);
+    if (frames->count == 0) {
+        return;
+    }
+    bool isscratch = (&env->scratch_buf_frames == frames);
+
+    if (env->frames_capture_count > 0) {
+        Frames *capture = env->frames_capture_stack[env->frames_capture_count - 1];
+        Frames *copy = tkbc_deep_copy_frames_node(&env->scratch_buf_script.space, frames);
+        if (copy) {
+            tkbc_frames_node_push_frames(&env->scratch_buf_script.space, capture, copy);
+        }
+        if (isscratch || space_find_planet_from_ptr(&env->scratch_buf_script.space, frames).id != 0) {
+            // Scratch/space-owned collections are reset only; their arrays
+            // belong to the arena and must not go through free().
+            tkbc_reset_frames_internal_data(frames);
+        } else {
+            tkbc_destroy_frames_internal_data(frames);
+        }
+        return;
+    }
+
+    tkbc_patch_frames_indexes_and_marks(env, frames);
+
     tkbc_patch_frames_kite_positions(env, frames, &env->scratch_buf_script.space);
 
     Frames copy_frames = tkbc_deep_copy_frames(&env->scratch_buf_script.space, frames);
@@ -399,7 +467,9 @@ void tkbc_register_frames_array(Env *env, Frames *frames) {
     env->scratch_buf_script.elements[env->scratch_buf_script.count - 1].frames_index =
         env->scratch_buf_script.count - 1;
 
-    if (!isscratch) {
+    if (!isscratch && space_find_planet_from_ptr(&env->scratch_buf_script.space, frames).id == 0) {
+        // Only caller-owned (non-arena) collections are destroyed; arena
+        // nodes are reset above and freed with the arena.
         tkbc_destroy_frames_internal_data(frames);
     }
 }
@@ -708,12 +778,32 @@ static void tkbc_kite_bezier_emit(Env *env, Kite_Ids kite_index_array, Vector2 p
  * @param angle The angle in degrees the kites should rotate while moving.
  * @param rotation_duration The time that the rotation should take in seconds.
  */
-void tkbc_kite_bezier_quadratic(Env *env, Kite_Ids kite_index_array, Vector2 p1, Vector2 p2, Vector2 p3,
+Frames *tkbc_kite_bezier_quadratic_build(Env *env, Kite_Ids kite_index_array, Vector2 p1, Vector2 p2, Vector2 p3,
                                 float move_duration, float angle, float rotation_duration) {
     float control_polygon_length = Vector2Distance(p1, p2) + Vector2Distance(p2, p3);
     size_t segment_count = tkbc_bezier_segment_count(control_polygon_length);
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
     tkbc_kite_bezier_emit(env, kite_index_array, p1, p2, p3, (Vector2){0}, tkbc_bezier_quadratic_at, segment_count,
                           move_duration, angle, rotation_duration, false);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return captured ? captured : chain;
+}
+
+static Frames *tkbc_bezier_finish(Env *env, Frames *chain) {
+    if (!chain) {
+        return NULL;
+    }
+    if (env && (env->frames_collect_depth > 0 || env->frames_capture_count > 0)) {
+        return chain;
+    }
+    tkbc_emit_frames_chain_as_blocks(env, chain);
+    return chain;
+}
+
+Frames *tkbc_kite_bezier_quadratic(Env *env, Kite_Ids kite_index_array, Vector2 p1, Vector2 p2, Vector2 p3,
+                                   float move_duration, float angle, float rotation_duration) {
+    return tkbc_bezier_finish(env, tkbc_kite_bezier_quadratic_build(env, kite_index_array, p1, p2, p3, move_duration,
+                                                                    angle, rotation_duration));
 }
 
 /**
@@ -734,13 +824,22 @@ void tkbc_kite_bezier_quadratic(Env *env, Kite_Ids kite_index_array, Vector2 p1,
  * @param angle The angle in degrees the kites should rotate while moving.
  * @param rotation_duration The time that the rotation should take in seconds.
  */
-void tkbc_kite_bezier_quadratic_add(Env *env, Kite_Ids kite_index_array, Vector2 p2, Vector2 p3, float move_duration,
-                                    float angle, float rotation_duration) {
+Frames *tkbc_kite_bezier_quadratic_add_build(Env *env, Kite_Ids kite_index_array, Vector2 p2, Vector2 p3,
+                                            float move_duration, float angle, float rotation_duration) {
     Vector2 p1 = {0};
     float control_polygon_length = Vector2Length(p2) + Vector2Distance(p2, p3);
     size_t segment_count = tkbc_bezier_segment_count(control_polygon_length);
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
     tkbc_kite_bezier_emit(env, kite_index_array, p1, p2, p3, (Vector2){0}, tkbc_bezier_quadratic_at, segment_count,
                           move_duration, angle, rotation_duration, true);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return captured ? captured : chain;
+}
+
+Frames *tkbc_kite_bezier_quadratic_add(Env *env, Kite_Ids kite_index_array, Vector2 p2, Vector2 p3,
+                                       float move_duration, float angle, float rotation_duration) {
+    return tkbc_bezier_finish(env, tkbc_kite_bezier_quadratic_add_build(env, kite_index_array, p2, p3, move_duration,
+                                                                        angle, rotation_duration));
 }
 
 /**
@@ -762,12 +861,21 @@ void tkbc_kite_bezier_quadratic_add(Env *env, Kite_Ids kite_index_array, Vector2
  * @param angle The angle in degrees the kites should rotate while moving.
  * @param rotation_duration The time that the rotation should take in seconds.
  */
-void tkbc_kite_bezier_cubic(Env *env, Kite_Ids kite_index_array, Vector2 p1, Vector2 p2, Vector2 p3, Vector2 p4,
-                            float move_duration, float angle, float rotation_duration) {
+Frames *tkbc_kite_bezier_cubic_build(Env *env, Kite_Ids kite_index_array, Vector2 p1, Vector2 p2, Vector2 p3,
+                                    Vector2 p4, float move_duration, float angle, float rotation_duration) {
     float control_polygon_length = Vector2Distance(p1, p2) + Vector2Distance(p2, p3) + Vector2Distance(p3, p4);
     size_t segment_count = tkbc_bezier_segment_count(control_polygon_length);
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
     tkbc_kite_bezier_emit(env, kite_index_array, p1, p2, p3, p4, tkbc_bezier_cubic_at, segment_count, move_duration,
                           angle, rotation_duration, false);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return captured ? captured : chain;
+}
+
+Frames *tkbc_kite_bezier_cubic(Env *env, Kite_Ids kite_index_array, Vector2 p1, Vector2 p2, Vector2 p3, Vector2 p4,
+                               float move_duration, float angle, float rotation_duration) {
+    return tkbc_bezier_finish(env, tkbc_kite_bezier_cubic_build(env, kite_index_array, p1, p2, p3, p4, move_duration,
+                                                                angle, rotation_duration));
 }
 
 /**
@@ -790,13 +898,130 @@ void tkbc_kite_bezier_cubic(Env *env, Kite_Ids kite_index_array, Vector2 p1, Vec
  * @param angle The angle in degrees the kites should rotate while moving.
  * @param rotation_duration The time that the rotation should take in seconds.
  */
-void tkbc_kite_bezier_cubic_add(Env *env, Kite_Ids kite_index_array, Vector2 p2, Vector2 p3, Vector2 p4,
-                                float move_duration, float angle, float rotation_duration) {
+Frames *tkbc_kite_bezier_cubic_add_build(Env *env, Kite_Ids kite_index_array, Vector2 p2, Vector2 p3, Vector2 p4,
+                                        float move_duration, float angle, float rotation_duration) {
     Vector2 p1 = {0};
     float control_polygon_length = Vector2Length(p2) + Vector2Distance(p2, p3) + Vector2Distance(p3, p4);
     size_t segment_count = tkbc_bezier_segment_count(control_polygon_length);
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
     tkbc_kite_bezier_emit(env, kite_index_array, p1, p2, p3, p4, tkbc_bezier_cubic_at, segment_count, move_duration,
                           angle, rotation_duration, true);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return captured ? captured : chain;
+}
+
+Frames *tkbc_kite_bezier_cubic_add(Env *env, Kite_Ids kite_index_array, Vector2 p2, Vector2 p3, Vector2 p4,
+                                   float move_duration, float angle, float rotation_duration) {
+    return tkbc_bezier_finish(env, tkbc_kite_bezier_cubic_add_build(env, kite_index_array, p2, p3, p4, move_duration,
+                                                                    angle, rotation_duration));
+}
+
+static void tkbc_print_frame_element(FILE *stream, const Frame_Element *element, int depth);
+
+static void tkbc_print_frames_node(FILE *stream, const Frames *node, int depth) {
+    for (size_t i = 0; i < (size_t) depth; ++i) {
+        fprintf(stream, "  ");
+    }
+    fprintf(stream, "%s (mode=%s):\n", node->mode == FRAMES_SEQUENTIAL ? "Frames-Chain" : "Frames",
+            node->mode == FRAMES_SEQUENTIAL ? "SEQUENTIAL" : "PARALLEL");
+    for (size_t i = 0; i < node->count; ++i) {
+        tkbc_print_frame_element(stream, &node->elements[i], depth + 1);
+    }
+}
+
+static void tkbc_print_frame_element(FILE *stream, const Frame_Element *element, int depth) {
+    if (element->kind == FRAME_NODE_FRAMES) {
+        tkbc_print_frames_node(stream, element->as.frames, depth);
+        return;
+    }
+    const Frame *frame = &element->as.frame;
+    for (size_t i = 0; i < (size_t) depth; ++i) {
+        fprintf(stream, "  ");
+    }
+    fprintf(stream, "{\n");
+    for (size_t i = 0; i < (size_t) depth; ++i) {
+        fprintf(stream, "  ");
+    }
+    fprintf(stream, "Index:%zu\n", frame->index);
+
+    for (size_t i = 0; i < (size_t) depth; ++i) {
+        fprintf(stream, "  ");
+    }
+    if (frame->kite_id_array.count) {
+        fprintf(stream, "Kite-Ids: [%zu", frame->kite_id_array.elements[0]);
+        for (size_t index = 1; index < frame->kite_id_array.count; ++index) {
+            fprintf(stream, ", %zu", frame->kite_id_array.elements[index]);
+        }
+    } else {
+        fprintf(stream, "Kite-Indies: [");
+    }
+    fprintf(stream, "]\n");
+
+    for (size_t i = 0; i < (size_t) depth; ++i) {
+        fprintf(stream, "  ");
+    }
+    fprintf(stream, "Duration:%fs\n", frame->duration);
+    for (size_t i = 0; i < (size_t) depth; ++i) {
+        fprintf(stream, "  ");
+    }
+    fprintf(stream, "Finished:%s\n", frame->finished ? "TRUE" : "FALSE");
+    int kind = frame->kind;
+    switch (kind) {
+    case ACTION_KITE_QUIT: {
+        fprintf(stream, "Action-Kind: KITE_QUIT\n");
+    } break;
+
+    case ACTION_KITE_WAIT: {
+        fprintf(stream, "Action-Kind: KITE_WAIT\n");
+    } break;
+
+    case ACTION_KITE_MOVE: {
+        fprintf(stream, "Action-Kind: Kite_Move\n");
+        Move_Action action = frame->action.as_move;
+        fprintf(stream, "  Position:(%f,%f)\n", action.position.x, action.position.y);
+    } break;
+
+    case ACTION_KITE_MOVE_ADD: {
+        fprintf(stream, "Action-Kind: KITE_MOVE_ADD\n");
+        Move_Add_Action action = frame->action.as_move_add;
+        fprintf(stream, "  Position:(%f,%f)\n", action.position.x, action.position.y);
+    } break;
+
+    case ACTION_KITE_ROTATION: {
+        fprintf(stream, "Action-Kind: KITE_ROTATION\n");
+        Rotation_Action action = frame->action.as_rotation;
+        fprintf(stream, "  Angle:%f\n", action.angle);
+    } break;
+
+    case ACTION_KITE_ROTATION_ADD: {
+        fprintf(stream, "Action-Kind: KITE_ROTATION_ADD\n");
+        Rotation_Add_Action action = frame->action.as_rotation_add;
+        fprintf(stream, "  Angle:%f\n", action.angle);
+    } break;
+
+    case ACTION_KITE_TIP_ROTATION: {
+        fprintf(stream, "Action-Kind: KITE_TIP_ROTATION\n");
+        Tip_Rotation_Action action = frame->action.as_tip_rotation;
+        fprintf(stream, "  Angle:%f\n", action.angle);
+        fprintf(stream, "  Tip:%s\n", action.tip == LEFT_TIP ? "LEFT_TIP" : "RIGHT_TIP");
+    } break;
+
+    case ACTION_KITE_TIP_ROTATION_ADD: {
+        fprintf(stream, "Action-Kind: KITE_TIP_ROTATION_ADD\n");
+        Tip_Rotation_Add_Action action = frame->action.as_tip_rotation_add;
+        fprintf(stream, "  Angle:%f\n", action.angle);
+        fprintf(stream, "  Tip:%s\n", action.tip == LEFT_TIP ? "LEFT_TIP" : "RIGHT_TIP");
+    } break;
+
+    default: {
+        assert(0 && "UNREACHABLE tkbc_print_script");
+    } break;
+    }
+
+    for (size_t i = 0; i < (size_t) depth; ++i) {
+        fprintf(stream, "  ");
+    }
+    fprintf(stream, "}\n");
 }
 
 /**
@@ -820,80 +1045,7 @@ void tkbc_print_script(FILE *stream, Script *script) {
                 script->elements[block].is_upscaled ? " (upscaled)" : "");
 
         fprintf(stream, "    Kite-Frames:\n");
-        for (size_t frame = 0; frame < script->elements[block].count; ++frame) {
-            fprintf(stream, "      {\n");
-            fprintf(stream, "      Index:%zu\n", script->elements[block].elements[frame].index);
-
-            if (script->elements[block].elements[frame].kite_id_array.count) {
-                fprintf(stream, "      Kite-Ids: [%zu",
-                        script->elements[block].elements[frame].kite_id_array.elements[0]);
-
-                for (size_t index = 1; index < script->elements[block].elements[frame].kite_id_array.count; ++index) {
-                    fprintf(stream, ", %zu", script->elements[block].elements[frame].kite_id_array.elements[index]);
-                }
-            } else {
-                fprintf(stream, "      Kite-Indies: [");
-            }
-            fprintf(stream, "]\n");
-
-            fprintf(stream, "      Duration:%fs\n", script->elements[block].elements[frame].duration);
-            fprintf(stream, "      Finished:%s\n", script->elements[block].elements[frame].finished ? "TRUE" : "FALSE");
-            int kind = script->elements[block].elements[frame].kind;
-            switch (kind) {
-
-            case ACTION_KITE_QUIT: {
-                fprintf(stream, "      Action-Kind: KITE_QUIT\n");
-            } break;
-
-            case ACTION_KITE_WAIT: {
-                fprintf(stream, "      Action-Kind: KITE_WAIT\n");
-            } break;
-
-            case ACTION_KITE_MOVE: {
-                fprintf(stream, "      Action-Kind: Kite_Move\n");
-                Move_Action action = script->elements[block].elements[frame].action.as_move;
-                fprintf(stream, "        Position:(%f,%f)\n", action.position.x, action.position.y);
-            } break;
-
-            case ACTION_KITE_MOVE_ADD: {
-                fprintf(stream, "      Action-Kind: KITE_MOVE_ADD\n");
-                Move_Add_Action action = script->elements[block].elements[frame].action.as_move_add;
-                fprintf(stream, "        Position:(%f,%f)\n", action.position.x, action.position.y);
-            } break;
-
-            case ACTION_KITE_ROTATION: {
-                fprintf(stream, "      Action-Kind: KITE_ROTATION\n");
-                Rotation_Action action = script->elements[block].elements[frame].action.as_rotation;
-                fprintf(stream, "        Angle:%f\n", action.angle);
-            } break;
-
-            case ACTION_KITE_ROTATION_ADD: {
-                fprintf(stream, "      Action-Kind: KITE_ROTATION_ADD\n");
-                Rotation_Add_Action action = script->elements[block].elements[frame].action.as_rotation_add;
-                fprintf(stream, "        Angle:%f\n", action.angle);
-            } break;
-
-            case ACTION_KITE_TIP_ROTATION: {
-                fprintf(stream, "      Action-Kind: KITE_TIP_ROTATION\n");
-                Tip_Rotation_Action action = script->elements[block].elements[frame].action.as_tip_rotation;
-                fprintf(stream, "        Angle:%f\n", action.angle);
-                fprintf(stream, "        Tip:%s\n", action.tip == LEFT_TIP ? "LEFT_TIP" : "RIGHT_TIP");
-            } break;
-
-            case ACTION_KITE_TIP_ROTATION_ADD: {
-                fprintf(stream, "      Action-Kind: KITE_TIP_ROTATION_ADD\n");
-                Tip_Rotation_Add_Action action = script->elements[block].elements[frame].action.as_tip_rotation_add;
-                fprintf(stream, "        Angle:%f\n", action.angle);
-                fprintf(stream, "        Tip:%s\n", action.tip == LEFT_TIP ? "LEFT_TIP" : "RIGHT_TIP");
-            } break;
-
-            default: {
-                assert(0 && "UNREACHABLE tkbc_print_script");
-            } break;
-            }
-
-            fprintf(stream, "      }\n");
-        }
+        tkbc_print_frames_node(stream, &script->elements[block], 2);
 
         fprintf(stream, "    Kite-Frame-Positions:\n");
         fprintf(stream, "    {\n");
@@ -910,6 +1062,7 @@ void tkbc_print_script(FILE *stream, Script *script) {
         fprintf(stream, "    }\n");
     }
 }
+
 
 /**
  * @brief The function prints all scripts that are in memory to the specified

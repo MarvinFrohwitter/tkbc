@@ -449,6 +449,72 @@ check:
     return ok;
 }
 
+static bool tkbc_write_frames_node(Space *space, Message *message, const Frames *frames) {
+    tkbc_message_write_u64(message, space, (uint64_t) frames->frames_index);
+    tkbc_message_write_u8(message, space, (uint8_t) frames->mode);
+    tkbc_message_write_u64(message, space, (uint64_t) frames->count);
+
+    for (size_t k = 0; k < frames->count; ++k) {
+        const Frame_Element *element = &frames->elements[k];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            tkbc_message_write_u8(message, space, 2);
+            if (!tkbc_write_frames_node(space, message, element->as.frames)) {
+                return false;
+            }
+            continue;
+        }
+
+        tkbc_message_write_u8(message, space, 1);
+        const Frame *frame = &element->as.frame;
+        tkbc_message_write_u64(message, space, (uint64_t) frame->index);
+        tkbc_message_write_bool(message, space, frame->finished);
+        tkbc_message_write_u8(message, space, (uint8_t) frame->kind);
+
+        static_assert(ACTION_KIND_COUNT == 9, "NOT ALL THE Action_Kinds ARE IMPLEMENTED");
+        switch (frame->kind) {
+        case ACTION_KITE_QUIT:
+        case ACTION_KITE_WAIT: {
+        } break;
+        case ACTION_KITE_MOVE:
+        case ACTION_KITE_MOVE_ADD: {
+            Move_Action action = frame->action.as_move;
+            tkbc_message_write_f32(message, space, action.position.x);
+            tkbc_message_write_f32(message, space, action.position.y);
+        } break;
+        case ACTION_KITE_ROTATION:
+        case ACTION_KITE_ROTATION_ADD: {
+            Rotation_Action action = frame->action.as_rotation;
+            tkbc_message_write_f32(message, space, action.angle);
+        } break;
+        case ACTION_KITE_TIP_ROTATION:
+        case ACTION_KITE_TIP_ROTATION_ADD: {
+            Tip_Rotation_Action action = frame->action.as_tip_rotation;
+            if (!tkbc_is_valid_tip(action.tip)) {
+                assert(0 && "INVALID TIP in tkbc_message_append_script()");
+                return false;
+            }
+            tkbc_message_write_u8(message, space, (uint8_t) action.tip);
+            tkbc_message_write_f32(message, space, action.angle);
+        } break;
+        default: {
+            assert(0 && "UNREACHABLE tkbc_message_append_script()");
+            return false;
+        }
+        }
+
+        tkbc_message_write_f32(message, space, frame->duration);
+
+        // The kite ids count is always written, even when it is 0, so
+        // the receiver never has to guess whether the list is there.
+        const Kite_Ids *kite_ids = &frame->kite_id_array;
+        tkbc_message_write_u64(message, space, (uint64_t) kite_ids->count);
+        for (size_t id = 0; id < kite_ids->count; ++id) {
+            tkbc_message_write_u64(message, space, (uint64_t) kite_ids->elements[id]);
+        }
+    }
+    return true;
+}
+
 /**
  * @brief The function appends the script found from the given script_id in
  * the scripts to the given message structure.
@@ -481,59 +547,10 @@ bool tkbc_message_append_script(Space *space, Message *message, UUID script_id) 
         tkbc_redirect_script_elements(script);
         tkbc_message_write_u64(message, space, (uint64_t) script->original_count);
         for (size_t j = 0; j < script->original_count; ++j) {
-            Frames *frames = &script->original_elements[j];
-            tkbc_message_write_u64(message, space, (uint64_t) frames->frames_index);
-            tkbc_message_write_u64(message, space, (uint64_t) frames->count);
-
-            for (size_t k = 0; k < frames->count; ++k) {
-                Frame *frame = &frames->elements[k];
-                tkbc_message_write_u64(message, space, (uint64_t) frame->index);
-                tkbc_message_write_bool(message, space, frame->finished);
-                tkbc_message_write_u8(message, space, (uint8_t) frame->kind);
-
-                static_assert(ACTION_KIND_COUNT == 9, "NOT ALL THE Action_Kinds ARE IMPLEMENTED");
-                switch (frame->kind) {
-                case ACTION_KITE_QUIT:
-                case ACTION_KITE_WAIT: {
-                } break;
-                case ACTION_KITE_MOVE:
-                case ACTION_KITE_MOVE_ADD: {
-                    Move_Action action = frame->action.as_move;
-                    tkbc_message_write_f32(message, space, action.position.x);
-                    tkbc_message_write_f32(message, space, action.position.y);
-                } break;
-                case ACTION_KITE_ROTATION:
-                case ACTION_KITE_ROTATION_ADD: {
-                    Rotation_Action action = frame->action.as_rotation;
-                    tkbc_message_write_f32(message, space, action.angle);
-                } break;
-                case ACTION_KITE_TIP_ROTATION:
-                case ACTION_KITE_TIP_ROTATION_ADD: {
-                    Tip_Rotation_Action action = frame->action.as_tip_rotation;
-                    if (!tkbc_is_valid_tip(action.tip)) {
-                        assert(0 && "INVALID TIP in tkbc_message_append_script()");
-                        tkbc_remove_redirect_script_elements(script);
-                        return false;
-                    }
-                    tkbc_message_write_u8(message, space, (uint8_t) action.tip);
-                    tkbc_message_write_f32(message, space, action.angle);
-                } break;
-                default: {
-                    assert(0 && "UNREACHABLE tkbc_message_append_script()");
-                    tkbc_remove_redirect_script_elements(script);
-                    return false;
-                }
-                }
-
-                tkbc_message_write_f32(message, space, frame->duration);
-
-                // The kite ids count is always written, even when it is 0, so
-                // the receiver never has to guess whether the list is there.
-                Kite_Ids *kite_ids = &frame->kite_id_array;
-                tkbc_message_write_u64(message, space, (uint64_t) kite_ids->count);
-                for (size_t id = 0; id < kite_ids->count; ++id) {
-                    tkbc_message_write_u64(message, space, (uint64_t) kite_ids->elements[id]);
-                }
+            if (!tkbc_write_frames_node(space, message, &script->original_elements[j])) {
+                tkbc_remove_redirect_script_elements(script);
+                message->count = payload_offset;
+                return false;
             }
         }
 

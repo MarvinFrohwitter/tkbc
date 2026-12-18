@@ -9,6 +9,30 @@
 #include "raymath.h"
 #include "tkbc-script-handler.h"
 
+// Forward declarations for the emit implementations below; the public
+// Frames*-returning wrappers at the end of this file capture them.
+static bool tkbc_script_team_roll_two_diffrent_angle_emit(Env *env, Kite_Ids kite_index_array, float radius, size_t begin_angle_1, size_t end_angle_1, size_t begin_angle_2, size_t end_angle_2, float move_duration_1, float move_duration_2);
+static bool tkbc_script_team_roll_split_up_emit(Env *env, Kite_Ids kite_index_array, ODD_EVEN odd_even, float radius, size_t begin_angle, size_t end_angle, float move_duration);
+static bool tkbc_script_team_roll_split_down_emit(Env *env, Kite_Ids kite_index_array, ODD_EVEN odd_even, float radius, size_t begin_angle, size_t end_angle, float move_duration);
+static bool tkbc_script_team_roll_up_anti_clockwise_emit(Env *env, Kite_Ids kite_index_array, float radius, size_t begin_angle, size_t end_angle, float move_duration);
+static bool tkbc_script_team_roll_up_clockwise_emit(Env *env, Kite_Ids kite_index_array, float radius, size_t begin_angle, size_t end_angle, float move_duration);
+static bool tkbc_script_team_roll_down_anti_clockwise_emit(Env *env, Kite_Ids kite_index_array, float radius, size_t begin_angle, size_t end_angle, float move_duration);
+static bool tkbc_script_team_roll_down_clockwise_emit(Env *env, Kite_Ids kite_index_array, float radius, size_t begin_angle, size_t end_angle, float move_duration);
+static bool tkbc_script_team_line_emit(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float h_padding, float move_duration);
+static bool tkbc_script_team_grid_emit(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float v_padding, float h_padding, size_t rows, size_t columns, float move_duration);
+static bool tkbc_script_team_ball_emit(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float radius, float move_duration, float rotation_duration);
+static bool tkbc_script_team_mountain_emit(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float v_padding, float h_padding, float move_duration, float rotation_duration);
+static bool tkbc_script_team_valley_emit(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float v_padding, float h_padding, float move_duration, float rotation_duration);
+static bool tkbc_script_team_arc_emit(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float v_padding, float h_padding, float angle, float move_duration, float rotation_duration);
+static bool tkbc_script_team_mouth_emit(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float v_padding, float h_padding, float angle, float move_duration, float rotation_duration);
+static void tkbc_script_team_box_emit(Env *env, Kite_Ids kite_index_array, DIRECTION direction, float angle, float box_size, float move_duration, float rotation_duration);
+static void tkbc_script_team_box_left_emit(Env *env, Kite_Ids kite_index_array, float box_size, float move_duration, float rotation_duration);
+static void tkbc_script_team_box_right_emit(Env *env, Kite_Ids kite_index_array, float box_size, float move_duration, float rotation_duration);
+static bool tkbc_script_team_split_box_up_emit(Env *env, Kite_Ids kite_index_array, ODD_EVEN odd_even, float box_size, float move_duration, float rotation_duration);
+static void tkbc_script_team_diamond_emit(Env *env, Kite_Ids kite_index_array, DIRECTION direction, float angle, float box_size, float move_duration, float rotation_duration);
+static void tkbc_script_team_diamond_left_emit(Env *env, Kite_Ids kite_index_array, float box_size, float move_duration, float rotation_duration);
+static void tkbc_script_team_diamond_right_emit(Env *env, Kite_Ids kite_index_array, float box_size, float move_duration, float rotation_duration);
+
 /**
  * @brief The function can be used to let the kites roll up but at a different
  * starting position.
@@ -31,7 +55,7 @@
  * @return True if the internal frame actions could be created with no errors,
  * otherwise false.
  */
-bool tkbc_script_team_roll_two_diffrent_angle(Env *env, Kite_Ids kite_index_array, float radius, size_t begin_angle_1,
+static bool tkbc_script_team_roll_two_diffrent_angle_emit(Env *env, Kite_Ids kite_index_array, float radius, size_t begin_angle_1,
                                               size_t end_angle_1, size_t begin_angle_2, size_t end_angle_2,
                                               float move_duration_1, float move_duration_2) {
     assert(kite_index_array.count == 2);
@@ -61,12 +85,12 @@ bool tkbc_script_team_roll_two_diffrent_angle(Env *env, Kite_Ids kite_index_arra
         {
             frame = KITE_MOVE_ADD(ID(kite_index_array.elements[0]), position.x, position.y, duration_1);
             if (frame == NULL) return false;
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         {
             frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[0]), 1, duration_1);
             if (frame == NULL) return false;
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
 
         position = (Vector2){
@@ -77,12 +101,12 @@ bool tkbc_script_team_roll_two_diffrent_angle(Env *env, Kite_Ids kite_index_arra
         {
             frame = KITE_MOVE_ADD(ID(kite_index_array.elements[1]), position.x, position.y, duration_2);
             if (frame == NULL) return false;
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         {
             frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[1]), 1, duration_2);
             if (frame == NULL) return false;
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
     }
@@ -109,7 +133,7 @@ bool tkbc_script_team_roll_two_diffrent_angle(Env *env, Kite_Ids kite_index_arra
  * @return True if the internal frame actions could be created with no errors,
  * otherwise false.
  */
-bool tkbc_script_team_roll_split_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN odd_even, float radius,
+static bool tkbc_script_team_roll_split_up_emit(Env *env, Kite_Ids kite_index_array, ODD_EVEN odd_even, float radius,
                                     size_t begin_angle, size_t end_angle, float move_duration) {
     Frame *frame = NULL;
     float duration = move_duration / (end_angle - begin_angle);
@@ -124,12 +148,12 @@ bool tkbc_script_team_roll_split_up(Env *env, Kite_Ids kite_index_array, ODD_EVE
                 {
                     frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i]), position.x, position.y, duration);
                     if (frame == NULL) return false;
-                    space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+                    space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
                 }
                 {
                     frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i]), 1, duration);
                     if (frame == NULL) return false;
-                    space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+                    space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
                 }
             } else {
                 Vector2 position = (Vector2){
@@ -139,12 +163,12 @@ bool tkbc_script_team_roll_split_up(Env *env, Kite_Ids kite_index_array, ODD_EVE
                 {
                     frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i]), position.x, position.y, duration);
                     if (frame == NULL) return false;
-                    space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+                    space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
                 }
                 {
                     frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i]), -1, duration);
                     if (frame == NULL) return false;
-                    space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+                    space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
                 }
             }
         }
@@ -172,7 +196,7 @@ bool tkbc_script_team_roll_split_up(Env *env, Kite_Ids kite_index_array, ODD_EVE
  * @return True if the internal frame actions could be created with no errors,
  * otherwise false.
  */
-bool tkbc_script_team_roll_split_down(Env *env, Kite_Ids kite_index_array, ODD_EVEN odd_even, float radius,
+static bool tkbc_script_team_roll_split_down_emit(Env *env, Kite_Ids kite_index_array, ODD_EVEN odd_even, float radius,
                                       size_t begin_angle, size_t end_angle, float move_duration) {
     Frame *frame = NULL;
     float duration = move_duration / (end_angle - begin_angle);
@@ -189,12 +213,12 @@ bool tkbc_script_team_roll_split_down(Env *env, Kite_Ids kite_index_array, ODD_E
             {
                 frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i]), position.x, position.y, duration);
                 if (frame == NULL) return false;
-                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             }
             {
                 frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i]), sign, duration);
                 if (frame == NULL) return false;
-                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             }
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
@@ -218,7 +242,7 @@ bool tkbc_script_team_roll_split_down(Env *env, Kite_Ids kite_index_array, ODD_E
  * @return True if the internal frame actions could be created with no errors,
  * otherwise false.
  */
-bool tkbc_script_team_roll_up_anti_clockwise(Env *env, Kite_Ids kite_index_array, float radius, size_t begin_angle,
+static bool tkbc_script_team_roll_up_anti_clockwise_emit(Env *env, Kite_Ids kite_index_array, float radius, size_t begin_angle,
                                              size_t end_angle, float move_duration) {
     Frame *frame = NULL;
     float duration = move_duration / (end_angle - begin_angle);
@@ -232,12 +256,12 @@ bool tkbc_script_team_roll_up_anti_clockwise(Env *env, Kite_Ids kite_index_array
             {
                 frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i]), position.x, position.y, duration);
                 if (frame == NULL) return false;
-                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             }
             {
                 frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i]), 1, duration);
                 if (frame == NULL) return false;
-                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             }
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
@@ -261,7 +285,7 @@ bool tkbc_script_team_roll_up_anti_clockwise(Env *env, Kite_Ids kite_index_array
  * @return True if the internal frame actions could be created with no errors,
  * otherwise false.
  */
-bool tkbc_script_team_roll_up_clockwise(Env *env, Kite_Ids kite_index_array, float radius, size_t begin_angle,
+static bool tkbc_script_team_roll_up_clockwise_emit(Env *env, Kite_Ids kite_index_array, float radius, size_t begin_angle,
                                         size_t end_angle, float move_duration) {
     Frame *frame = NULL;
     float duration = move_duration / (end_angle - begin_angle);
@@ -275,12 +299,12 @@ bool tkbc_script_team_roll_up_clockwise(Env *env, Kite_Ids kite_index_array, flo
             {
                 frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i]), position.x, position.y, duration);
                 if (frame == NULL) return false;
-                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             }
             {
                 frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i]), -1, duration);
                 if (frame == NULL) return false;
-                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             }
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
@@ -304,7 +328,7 @@ bool tkbc_script_team_roll_up_clockwise(Env *env, Kite_Ids kite_index_array, flo
  * @return True if the internal frame actions could be created with no errors,
  * otherwise false.
  */
-bool tkbc_script_team_roll_down_anti_clockwise(Env *env, Kite_Ids kite_index_array, float radius, size_t begin_angle,
+static bool tkbc_script_team_roll_down_anti_clockwise_emit(Env *env, Kite_Ids kite_index_array, float radius, size_t begin_angle,
                                                size_t end_angle, float move_duration) {
     Frame *frame = NULL;
     float duration = move_duration / (end_angle - begin_angle);
@@ -318,12 +342,12 @@ bool tkbc_script_team_roll_down_anti_clockwise(Env *env, Kite_Ids kite_index_arr
             {
                 frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i]), position.x, position.y, duration);
                 if (frame == NULL) return false;
-                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             }
             {
                 frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i]), 1, duration);
                 if (frame == NULL) return false;
-                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             }
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
@@ -347,7 +371,7 @@ bool tkbc_script_team_roll_down_anti_clockwise(Env *env, Kite_Ids kite_index_arr
  * @return True if the internal frame actions could be created with no errors,
  * otherwise false.
  */
-bool tkbc_script_team_roll_down_clockwise(Env *env, Kite_Ids kite_index_array, float radius, size_t begin_angle,
+static bool tkbc_script_team_roll_down_clockwise_emit(Env *env, Kite_Ids kite_index_array, float radius, size_t begin_angle,
                                           size_t end_angle, float move_duration) {
     Frame *frame = NULL;
     float duration = move_duration / (end_angle - begin_angle);
@@ -361,12 +385,12 @@ bool tkbc_script_team_roll_down_clockwise(Env *env, Kite_Ids kite_index_array, f
             {
                 frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i]), position.x, position.y, duration);
                 if (frame == NULL) return false;
-                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             }
             {
                 frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i]), -1, duration);
                 if (frame == NULL) return false;
-                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+                space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             }
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
@@ -392,7 +416,7 @@ bool tkbc_script_team_roll_down_clockwise(Env *env, Kite_Ids kite_index_array, f
  * @return True if the internal frame actions could be created with no errors,
  * otherwise false.
  */
-bool tkbc_script_team_ball(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float radius,
+static bool tkbc_script_team_ball_emit(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float radius,
                            float move_duration, float rotation_duration) {
 
     position = Vector2Add(position, offset);
@@ -414,12 +438,12 @@ bool tkbc_script_team_ball(Env *env, Kite_Ids kite_index_array, Vector2 position
         {
             frame = KITE_MOVE(ID(kite_index_array.elements[i]), place.x, place.y, move_duration);
             if (frame == NULL) return false;
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         {
             frame = KITE_ROTATION(ID(kite_index_array.elements[i]), deg_angle, rotation_duration);
             if (frame == NULL) return false;
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
     }
 
@@ -443,7 +467,7 @@ bool tkbc_script_team_ball(Env *env, Kite_Ids kite_index_array, Vector2 position
  * @return True if the internal frame actions could be created with no errors,
  * otherwise false.
  */
-bool tkbc_script_team_mountain(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float v_padding,
+static bool tkbc_script_team_mountain_emit(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float v_padding,
                                float h_padding, float move_duration, float rotation_duration) {
 
     assert(env->kite_array.count > 0 && "No kites in the kite array!");
@@ -474,12 +498,12 @@ bool tkbc_script_team_mountain(Env *env, Kite_Ids kite_index_array, Vector2 posi
             frame = KITE_MOVE(ID(kite_index_array.elements[i]), anchor.x + x_space * column, anchor.y + y_space * row,
                               move_duration);
             if (frame == NULL) return false;
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         {
             frame = KITE_ROTATION(ID(kite_index_array.elements[i]), 0, rotation_duration);
             if (frame == NULL) return false;
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
 
         if (column + 1 == columns / 2.0) {
@@ -511,7 +535,7 @@ bool tkbc_script_team_mountain(Env *env, Kite_Ids kite_index_array, Vector2 posi
  * @return True if the internal frame actions could be created with no errors,
  * otherwise false.
  */
-bool tkbc_script_team_valley(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float v_padding,
+static bool tkbc_script_team_valley_emit(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float v_padding,
                              float h_padding, float move_duration, float rotation_duration) {
 
     assert(env->kite_array.count > 0 && "No kites in the kite array!");
@@ -543,13 +567,13 @@ bool tkbc_script_team_valley(Env *env, Kite_Ids kite_index_array, Vector2 positi
                               move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         {
             frame = KITE_ROTATION(ID(kite_index_array.elements[i]), 0, rotation_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
 
         if (column + 1 == columns / 2.0) {
@@ -582,7 +606,7 @@ bool tkbc_script_team_valley(Env *env, Kite_Ids kite_index_array, Vector2 positi
  * @return True if the internal frame actions could be created with no errors,
  * otherwise false.
  */
-bool tkbc_script_team_arc(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float v_padding,
+static bool tkbc_script_team_arc_emit(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float v_padding,
                           float h_padding, float angle, float move_duration, float rotation_duration) {
     float start_angle = angle;
 
@@ -619,7 +643,7 @@ bool tkbc_script_team_arc(Env *env, Kite_Ids kite_index_array, Vector2 position,
                               move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         if (column + 1 == (columns + 1) / 2) {
             angle = 0;
@@ -628,7 +652,7 @@ bool tkbc_script_team_arc(Env *env, Kite_Ids kite_index_array, Vector2 position,
             frame = KITE_ROTATION(ID(kite_index_array.elements[i]), angle, rotation_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
 
         if (column + 1 == columns / 2.0) {
@@ -664,7 +688,7 @@ bool tkbc_script_team_arc(Env *env, Kite_Ids kite_index_array, Vector2 position,
  * @return True if the internal frame actions could be created with no errors,
  * otherwise false.
  */
-bool tkbc_script_team_mouth(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float v_padding,
+static bool tkbc_script_team_mouth_emit(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float v_padding,
                             float h_padding, float angle, float move_duration, float rotation_duration) {
     angle = -angle;
     float start_angle = angle;
@@ -702,7 +726,7 @@ bool tkbc_script_team_mouth(Env *env, Kite_Ids kite_index_array, Vector2 positio
                               move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         if (column + 1 == (columns + 1) / 2) {
             angle = 0;
@@ -711,7 +735,7 @@ bool tkbc_script_team_mouth(Env *env, Kite_Ids kite_index_array, Vector2 positio
             frame = KITE_ROTATION(ID(kite_index_array.elements[i]), angle, rotation_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
 
         if (column + 1 == columns / 2.0) {
@@ -744,10 +768,10 @@ bool tkbc_script_team_mouth(Env *env, Kite_Ids kite_index_array, Vector2 positio
  * @return True if the internal frame actions could be created with no errors,
  * otherwise false.
  */
-bool tkbc_script_team_line(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float h_padding,
+static bool tkbc_script_team_line_emit(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float h_padding,
                            float move_duration) {
 
-    return tkbc_script_team_grid(env, kite_index_array, position, offset, 0, h_padding, 1, kite_index_array.count,
+    return tkbc_script_team_grid_emit(env, kite_index_array, position, offset, 0, h_padding, 1, kite_index_array.count,
                                  move_duration);
 }
 
@@ -767,7 +791,7 @@ bool tkbc_script_team_line(Env *env, Kite_Ids kite_index_array, Vector2 position
  * @return True if the internal frame actions could be created with no errors,
  * otherwise false.
  */
-bool tkbc_script_team_grid(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float v_padding,
+static bool tkbc_script_team_grid_emit(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float v_padding,
                            float h_padding, size_t rows, size_t columns, float move_duration) {
 
     assert(env->kite_array.count > 0 && "No kites in the kite array!");
@@ -795,7 +819,7 @@ bool tkbc_script_team_grid(Env *env, Kite_Ids kite_index_array, Vector2 position
                               move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
     }
 
@@ -816,7 +840,7 @@ bool tkbc_script_team_grid(Env *env, Kite_Ids kite_index_array, Vector2 position
  * @param rotation_duration The time that the rotation to the correct angle
  * should take in seconds.
  */
-void tkbc_script_team_box(Env *env, Kite_Ids kite_index_array, DIRECTION direction, float angle, float box_size,
+static void tkbc_script_team_box_emit(Env *env, Kite_Ids kite_index_array, DIRECTION direction, float angle, float box_size,
                           float move_duration, float rotation_duration) {
 
     if (direction == RIGHT) {
@@ -858,9 +882,9 @@ void tkbc_script_team_box(Env *env, Kite_Ids kite_index_array, DIRECTION directi
  * @param rotation_duration The time that the rotation to the correct angle
  * should take in seconds.
  */
-void tkbc_script_team_box_left(Env *env, Kite_Ids kite_index_array, float box_size, float move_duration,
+static void tkbc_script_team_box_left_emit(Env *env, Kite_Ids kite_index_array, float box_size, float move_duration,
                                float rotation_duration) {
-    tkbc_script_team_box(env, kite_index_array, LEFT, 90, box_size, move_duration, rotation_duration);
+    tkbc_script_team_box_emit(env, kite_index_array, LEFT, 90, box_size, move_duration, rotation_duration);
 }
 
 /**
@@ -875,9 +899,9 @@ void tkbc_script_team_box_left(Env *env, Kite_Ids kite_index_array, float box_si
  * @param rotation_duration The time that the rotation to the correct angle
  * should take in seconds.
  */
-void tkbc_script_team_box_right(Env *env, Kite_Ids kite_index_array, float box_size, float move_duration,
+static void tkbc_script_team_box_right_emit(Env *env, Kite_Ids kite_index_array, float box_size, float move_duration,
                                 float rotation_duration) {
-    tkbc_script_team_box(env, kite_index_array, RIGHT, 90, box_size, move_duration, rotation_duration);
+    tkbc_script_team_box_emit(env, kite_index_array, RIGHT, 90, box_size, move_duration, rotation_duration);
 }
 
 /**
@@ -896,7 +920,7 @@ void tkbc_script_team_box_right(Env *env, Kite_Ids kite_index_array, float box_s
  * @return True if the internal frame actions could be created with no errors,
  * otherwise false.
  */
-bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN odd_even, float box_size,
+static bool tkbc_script_team_split_box_up_emit(Env *env, Kite_Ids kite_index_array, ODD_EVEN odd_even, float box_size,
                                    float move_duration, float rotation_duration) {
     tkbc_reset_frames_internal_data(&env->scratch_buf_frames);
     Frame *frame = NULL;
@@ -907,7 +931,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
         for (int i = kite_index_array.count - 1; i >= 0;) {
             frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i--]), angle, rotation_duration);
             if (frame == NULL) return false;
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
 
             if (i < 0) {
                 break;
@@ -915,7 +939,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
 
             frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i--]), -angle, rotation_duration);
             if (frame == NULL) return false;
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
 
@@ -923,7 +947,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i--]), 0, -box_size, move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             if (i < 0) {
                 break;
             }
@@ -931,7 +955,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i--]), 0, box_size, move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
 
@@ -939,7 +963,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i--]), angle, rotation_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             if (i < 0) {
                 break;
             }
@@ -947,7 +971,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i--]), -angle, rotation_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
 
@@ -955,7 +979,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i--]), -box_size, 0, move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             if (i < 0) {
                 break;
             }
@@ -963,7 +987,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i--]), -box_size, 0, move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
 
@@ -971,7 +995,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i--]), angle, rotation_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             if (i < 0) {
                 break;
             }
@@ -979,7 +1003,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i--]), -angle, rotation_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
 
@@ -987,7 +1011,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i--]), 0, box_size, move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             if (i < 0) {
                 break;
             }
@@ -995,7 +1019,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i--]), 0, -box_size, move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
 
@@ -1003,7 +1027,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i--]), angle, rotation_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             if (i < 0) {
                 break;
             }
@@ -1011,7 +1035,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i--]), -angle, rotation_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
 
@@ -1019,7 +1043,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i--]), box_size, 0, move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             if (i < 0) {
                 break;
             }
@@ -1027,7 +1051,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i--]), box_size, 0, move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
     } break;
@@ -1036,7 +1060,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i--]), -angle, rotation_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             if (i < 0) {
                 break;
             }
@@ -1044,7 +1068,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i--]), angle, rotation_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
 
@@ -1052,14 +1076,14 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i--]), 0, box_size, move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             if (i < 0) {
                 break;
             }
             frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i--]), 0, -box_size, move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
 
@@ -1067,7 +1091,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i--]), -angle, rotation_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             if (i < 0) {
                 break;
             }
@@ -1075,7 +1099,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i--]), angle, rotation_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
 
@@ -1083,7 +1107,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i--]), -box_size, 0, move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             if (i < 0) {
                 break;
             }
@@ -1091,7 +1115,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i--]), -box_size, 0, move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
 
@@ -1099,7 +1123,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i--]), -angle, rotation_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             if (i < 0) {
                 break;
             }
@@ -1107,7 +1131,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i--]), angle, rotation_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
 
@@ -1115,14 +1139,14 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i--]), 0, -box_size, move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             if (i < 0) {
                 break;
             }
             frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i--]), 0, box_size, move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
 
@@ -1130,7 +1154,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i--]), -angle, rotation_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             if (i < 0) {
                 break;
             }
@@ -1138,7 +1162,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_ROTATION_ADD(ID(kite_index_array.elements[i--]), angle, rotation_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
 
@@ -1146,7 +1170,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i--]), box_size, 0, move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
             if (i < 0) {
                 break;
             }
@@ -1154,7 +1178,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
             frame = KITE_MOVE_ADD(ID(kite_index_array.elements[i--]), box_size, 0, move_duration);
             if (frame == NULL) return false;
 
-            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, *frame);
+            space_dap(&env->scratch_buf_script.space, &env->scratch_buf_frames, tkbc_frame_element_from_frame(*frame));
         }
         tkbc_register_frames_array(env, &env->scratch_buf_frames);
     } break;
@@ -1176,7 +1200,7 @@ bool tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN
  * @param rotation_duration The time that the rotation to the correct angle
  * should take in seconds.
  */
-void tkbc_script_team_diamond(Env *env, Kite_Ids kite_index_array, DIRECTION direction, float angle, float box_size,
+static void tkbc_script_team_diamond_emit(Env *env, Kite_Ids kite_index_array, DIRECTION direction, float angle, float box_size,
                               float move_duration, float rotation_duration) {
 
     int sign = -1;
@@ -1218,9 +1242,9 @@ void tkbc_script_team_diamond(Env *env, Kite_Ids kite_index_array, DIRECTION dir
  * @param rotation_duration The time that the rotation to the correct angle
  * should take in seconds.
  */
-void tkbc_script_team_diamond_left(Env *env, Kite_Ids kite_index_array, float box_size, float move_duration,
+static void tkbc_script_team_diamond_left_emit(Env *env, Kite_Ids kite_index_array, float box_size, float move_duration,
                                    float rotation_duration) {
-    tkbc_script_team_diamond(env, kite_index_array, LEFT, 90, box_size, move_duration, rotation_duration);
+    tkbc_script_team_diamond_emit(env, kite_index_array, LEFT, 90, box_size, move_duration, rotation_duration);
 }
 
 /**
@@ -1235,7 +1259,216 @@ void tkbc_script_team_diamond_left(Env *env, Kite_Ids kite_index_array, float bo
  * @param rotation_duration The time that the rotation to the correct angle
  * should take in seconds.
  */
-void tkbc_script_team_diamond_right(Env *env, Kite_Ids kite_index_array, float box_size, float move_duration,
+static void tkbc_script_team_diamond_right_emit(Env *env, Kite_Ids kite_index_array, float box_size, float move_duration,
                                     float rotation_duration) {
-    tkbc_script_team_diamond(env, kite_index_array, RIGHT, 90, box_size, move_duration, rotation_duration);
+    tkbc_script_team_diamond_emit(env, kite_index_array, RIGHT, 90, box_size, move_duration, rotation_duration);
+}
+
+/**
+ * @brief Finishes a captured team chain like the bezier builders do: inside
+ * SET(...) the chain is returned as a collection element, inside an outer
+ * capture (the .kite parser) it is appended to that capture, and at top
+ * level its segments are registered as consecutive script blocks.
+ *
+ * @param env The global state of the application.
+ * @param chain The captured sequential chain.
+ * @param ok False when the figure could not be built (bool team functions).
+ * @return The chain, or NULL when the figure failed / could not be captured.
+ */
+static Frames *tkbc_emit_team_chain(Env *env, Frames *chain, bool ok) {
+    if (!chain || !ok) {
+        return NULL;
+    }
+    if (env->frames_collect_depth > 0) {
+        return chain;
+    }
+    if (env->frames_capture_count > 0) {
+        Frames *outer = env->frames_capture_stack[env->frames_capture_count - 1];
+        if (outer->mode == FRAMES_SEQUENTIAL && chain->mode == FRAMES_SEQUENTIAL) {
+            // Splice the segments into the outer chain instead of nesting a
+            // sequential chain inside a sequential chain.
+            for (size_t i = 0; i < chain->count; ++i) {
+                Frame_Element *element = &chain->elements[i];
+                if (element->kind == FRAME_NODE_FRAMES) {
+                    tkbc_frames_node_push_frames(&env->scratch_buf_script.space, outer, element->as.frames);
+                } else {
+                    tkbc_frames_node_push_frame(&env->scratch_buf_script.space, outer, element->as.frame);
+                }
+            }
+        } else {
+            tkbc_frames_node_push_frames(&env->scratch_buf_script.space, outer, chain);
+        }
+        return chain;
+    }
+    tkbc_emit_frames_chain_as_blocks(env, chain);
+    return chain;
+}
+
+Frames *tkbc_script_team_roll_two_diffrent_angle(Env *env, Kite_Ids kite_index_array, float radius, size_t
+    begin_angle_1, size_t end_angle_1, size_t begin_angle_2, size_t end_angle_2, float move_duration_1, float
+    move_duration_2) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    bool ok = tkbc_script_team_roll_two_diffrent_angle_emit(env, kite_index_array, radius, begin_angle_1, end_angle_1, begin_angle_2, end_angle_2, move_duration_1, move_duration_2);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, ok);
+}
+
+Frames *tkbc_script_team_roll_split_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN odd_even, float radius,
+    size_t begin_angle, size_t end_angle, float move_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    bool ok = tkbc_script_team_roll_split_up_emit(env, kite_index_array, odd_even, radius, begin_angle, end_angle, move_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, ok);
+}
+
+Frames *tkbc_script_team_roll_split_down(Env *env, Kite_Ids kite_index_array, ODD_EVEN odd_even, float radius,
+    size_t begin_angle, size_t end_angle, float move_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    bool ok = tkbc_script_team_roll_split_down_emit(env, kite_index_array, odd_even, radius, begin_angle, end_angle, move_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, ok);
+}
+
+Frames *tkbc_script_team_roll_up_anti_clockwise(Env *env, Kite_Ids kite_index_array, float radius, size_t
+    begin_angle, size_t end_angle, float move_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    bool ok = tkbc_script_team_roll_up_anti_clockwise_emit(env, kite_index_array, radius, begin_angle, end_angle, move_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, ok);
+}
+
+Frames *tkbc_script_team_roll_up_clockwise(Env *env, Kite_Ids kite_index_array, float radius, size_t
+    begin_angle, size_t end_angle, float move_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    bool ok = tkbc_script_team_roll_up_clockwise_emit(env, kite_index_array, radius, begin_angle, end_angle, move_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, ok);
+}
+
+Frames *tkbc_script_team_roll_down_anti_clockwise(Env *env, Kite_Ids kite_index_array, float radius, size_t
+    begin_angle, size_t end_angle, float move_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    bool ok = tkbc_script_team_roll_down_anti_clockwise_emit(env, kite_index_array, radius, begin_angle, end_angle, move_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, ok);
+}
+
+Frames *tkbc_script_team_roll_down_clockwise(Env *env, Kite_Ids kite_index_array, float radius, size_t
+    begin_angle, size_t end_angle, float move_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    bool ok = tkbc_script_team_roll_down_clockwise_emit(env, kite_index_array, radius, begin_angle, end_angle, move_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, ok);
+}
+
+Frames *tkbc_script_team_line(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float
+    h_padding, float move_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    bool ok = tkbc_script_team_line_emit(env, kite_index_array, position, offset, h_padding, move_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, ok);
+}
+
+Frames *tkbc_script_team_grid(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float
+    v_padding, float h_padding, size_t rows, size_t columns, float move_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    bool ok = tkbc_script_team_grid_emit(env, kite_index_array, position, offset, v_padding, h_padding, rows, columns, move_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, ok);
+}
+
+Frames *tkbc_script_team_ball(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float
+    radius, float move_duration, float rotation_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    bool ok = tkbc_script_team_ball_emit(env, kite_index_array, position, offset, radius, move_duration, rotation_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, ok);
+}
+
+Frames *tkbc_script_team_mountain(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float
+    v_padding, float h_padding, float move_duration, float rotation_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    bool ok = tkbc_script_team_mountain_emit(env, kite_index_array, position, offset, v_padding, h_padding, move_duration, rotation_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, ok);
+}
+
+Frames *tkbc_script_team_valley(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float
+    v_padding, float h_padding, float move_duration, float rotation_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    bool ok = tkbc_script_team_valley_emit(env, kite_index_array, position, offset, v_padding, h_padding, move_duration, rotation_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, ok);
+}
+
+Frames *tkbc_script_team_arc(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float
+    v_padding, float h_padding, float angle, float move_duration, float rotation_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    bool ok = tkbc_script_team_arc_emit(env, kite_index_array, position, offset, v_padding, h_padding, angle, move_duration, rotation_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, ok);
+}
+
+Frames *tkbc_script_team_mouth(Env *env, Kite_Ids kite_index_array, Vector2 position, Vector2 offset, float
+    v_padding, float h_padding, float angle, float move_duration, float rotation_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    bool ok = tkbc_script_team_mouth_emit(env, kite_index_array, position, offset, v_padding, h_padding, angle, move_duration, rotation_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, ok);
+}
+
+Frames *tkbc_script_team_box(Env *env, Kite_Ids kite_index_array, DIRECTION direction, float angle, float
+    box_size, float move_duration, float rotation_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    tkbc_script_team_box_emit(env, kite_index_array, direction, angle, box_size, move_duration, rotation_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, true);
+}
+
+Frames *tkbc_script_team_box_left(Env *env, Kite_Ids kite_index_array, float box_size, float move_duration,
+    float rotation_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    tkbc_script_team_box_left_emit(env, kite_index_array, box_size, move_duration, rotation_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, true);
+}
+
+Frames *tkbc_script_team_box_right(Env *env, Kite_Ids kite_index_array, float box_size, float move_duration,
+    float rotation_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    tkbc_script_team_box_right_emit(env, kite_index_array, box_size, move_duration, rotation_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, true);
+}
+
+Frames *tkbc_script_team_split_box_up(Env *env, Kite_Ids kite_index_array, ODD_EVEN odd_even, float box_size,
+    float move_duration, float rotation_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    bool ok = tkbc_script_team_split_box_up_emit(env, kite_index_array, odd_even, box_size, move_duration, rotation_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, ok);
+}
+
+Frames *tkbc_script_team_diamond(Env *env, Kite_Ids kite_index_array, DIRECTION direction, float angle, float
+    box_size, float move_duration, float rotation_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    tkbc_script_team_diamond_emit(env, kite_index_array, direction, angle, box_size, move_duration, rotation_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, true);
+}
+
+Frames *tkbc_script_team_diamond_left(Env *env, Kite_Ids kite_index_array, float box_size, float
+    move_duration, float rotation_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    tkbc_script_team_diamond_left_emit(env, kite_index_array, box_size, move_duration, rotation_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, true);
+}
+
+Frames *tkbc_script_team_diamond_right(Env *env, Kite_Ids kite_index_array, float box_size, float
+    move_duration, float rotation_duration) {
+    Frames *chain = tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL);
+    tkbc_script_team_diamond_right_emit(env, kite_index_array, box_size, move_duration, rotation_duration);
+    Frames *captured = tkbc_frames_capture_end(env);
+    return tkbc_emit_team_chain(env, captured ? captured : chain, true);
 }

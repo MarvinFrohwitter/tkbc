@@ -8,6 +8,19 @@
 // ===========================================================================
 
 Frame *tkbc_init_frame(Space *space);
+Frame_Element tkbc_frame_element_from_frame(Frame frame);
+Frame_Element tkbc_frame_element_from_frames(Frames *frames);
+Frames *tkbc_frames_node_alloc(Space *space, Frames_Mode mode);
+Frames *tkbc_deep_copy_frames_node(Space *space, Frames *frames);
+void tkbc_frames_node_push_frame(Space *space, Frames *node, Frame frame);
+void tkbc_frames_node_push_frames(Space *space, Frames *node, Frames *child);
+void tkbc_reset_frames_state_recursive(Frames *frames);
+size_t tkbc_frames_leaf_count(const Frames *frames);
+bool tkbc_frames_contains_collection(const Frames *frames);
+Frames *tkbc_frames_capture_begin(Env *env, Frames_Mode mode);
+Frames *tkbc_frames_capture_end(Env *env);
+void tkbc_emit_frames_chain_as_blocks(Env *env, Frames *chain);
+void tkbc_render_frames_with_dt(Env *env, Frames *frames, float dt);
 Kite_State *tkbc_get_kite_state_by_id(Env *env, size_t id);
 Kite *tkbc_get_kite_by_id(Env *env, size_t id);
 Kite *tkbc_get_kite_by_id_unwrap(Env *env, size_t id);
@@ -28,6 +41,7 @@ void tkbc_render_frame(Env *env, Frame *frame);
 void tkbc_remap_frames_kite_ids(Frames *frames, Kite_Ids current_kite_ids, Kite_Ids kite_ids);
 void tkbc_collect_script_kite_ids(Space *space, const Script *script, Kite_Ids *current_kite_ids);
 void tkbc_collect_frames_kite_ids(Space *space, const Frames *frames, Kite_Ids *current_kite_ids);
+void tkbc_collect_frames_leaf_kite_ids(Space *space, const Frames *frames, Kite_Ids *current_kite_ids);
 void tkbc_collect_script_orphan_kite_positions(Space *space, const Script *script, Kite_Positions *orphan_positions);
 void tkbc_remap_script_kite_id_arrays_to_kite_ids(Script *script, Kite_Ids current_kite_ids, Kite_Ids kite_ids);
 

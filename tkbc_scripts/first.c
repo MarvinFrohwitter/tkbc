@@ -167,5 +167,40 @@ skystep_script {
 
     script_end();
 
+    script_begin("Multi Set Example");
+
+    SET(
+
+        SET(KITE_TIP_ROTATION(ki, 180, RIGHT_TIP, 2)),
+
+        SET(KITE_ROTATION(ki, 90, 1), KITE_MOVE(ki, 100, 50, 3)),
+
+        KITE_MOVE_ADD(ki, 10, 10, 1),
+
+        KITE_WAIT(0.5)
+
+    );
+
+    SET(KITE_WAIT(1));
+
+    SET(
+
+        KITE_MOVE(ID(zero), env->window_width / 2.0, env->window_height - kite.height - 500 - kite.width * 3, 0),
+        KITE_MOVE(ID(one), env->window_width / 2.0, env->window_height - kite.height - 500 - kite.width * 2, 0),
+        KITE_MOVE(ID(two), env->window_width / 2.0, env->window_height - kite.height - 500 - kite.width * 1, 0),
+        KITE_MOVE(ID(three), env->window_width / 2.0, env->window_height - kite.height - 500 - kite.width * 0, 0),
+
+        KITE_ROTATION(ki, 0, 0)
+
+    );
+
+    SET(
+
+        TEAM_BOX_LEFT(ki, 300, move_duration, rotation_duration),
+        TEAM_DIAMOND_LEFT(ki, 300, move_duration, rotation_duration)
+
+    );
+    script_end();
+
     free(ki.elements);
 }

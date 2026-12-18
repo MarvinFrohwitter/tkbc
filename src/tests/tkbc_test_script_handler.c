@@ -4,6 +4,7 @@
 #include "../choreographer/tkbc-script-converter.h"
 #include "../choreographer/tkbc-script-handler.h"
 #include "../choreographer/tkbc.h"
+#include "../network/tkbc-network-common.h"
 #include "../global/tkbc-types.h"
 #include "../global/tkbc-utils.h"
 #include <math.h>
@@ -194,7 +195,7 @@ Test deep_copy_frames(void) {
     frame->kite_id_array = tkbc_indexs_range(1, 3);
     frame->kind = ACTION_KITE_MOVE;
     frame->action.as_move.position = (Vector2){.x = 300, .y = 400};
-    cassert_dap(frames, *frame);
+    cassert_dap(frames, tkbc_frame_element_from_frame(*frame));
     cassert_dap(&frames->kite_frame_positions,
                 ((Kite_Position){.kite_id = 1, .position.x = 100, .position.y = 200, .angle = 90}));
     cassert_dap(&frames->kite_frame_positions,
@@ -218,27 +219,27 @@ Test deep_copy_frames(void) {
     cassert_float_eq(frames->kite_frame_positions.elements->angle, new_frames.kite_frame_positions.elements->angle);
 
     cassert_ptr_neq(frames->elements, new_frames.elements);
-    cassert_ptr_neq(&frames->elements->kite_id_array, &new_frames.elements->kite_id_array);
-    cassert_ptr_neq(frames->elements->kite_id_array.elements, new_frames.elements->kite_id_array.elements);
+    cassert_ptr_neq(&frames->elements[0].as.frame.kite_id_array, &new_frames.elements[0].as.frame.kite_id_array);
+    cassert_ptr_neq(frames->elements[0].as.frame.kite_id_array.elements, new_frames.elements[0].as.frame.kite_id_array.elements);
 
-    cassert_int_eq(frames->elements->kite_id_array.count, new_frames.elements->kite_id_array.count);
-    cassert_int_eq(frames->elements->kite_id_array.capacity, new_frames.elements->kite_id_array.capacity);
+    cassert_int_eq(frames->elements[0].as.frame.kite_id_array.count, new_frames.elements[0].as.frame.kite_id_array.count);
+    cassert_int_eq(frames->elements[0].as.frame.kite_id_array.capacity, new_frames.elements[0].as.frame.kite_id_array.capacity);
 
-    cassert_bool_eq(frames->elements->finished, new_frames.elements->finished);
+    cassert_bool_eq(frames->elements[0].as.frame.finished, new_frames.elements[0].as.frame.finished);
     cassert_int_eq(frames->elements->index, new_frames.elements->index);
-    cassert_int_eq(frames->elements->kind, new_frames.elements->kind);
-    cassert_float_eq(frames->elements->duration, new_frames.elements->duration);
-    cassert_float_eq(frames->elements->action.as_move.position.x, new_frames.elements->action.as_move.position.x);
-    cassert_float_eq(frames->elements->action.as_move.position.y, new_frames.elements->action.as_move.position.y);
+    cassert_int_eq(frames->elements[0].as.frame.kind, new_frames.elements[0].as.frame.kind);
+    cassert_float_eq(frames->elements[0].as.frame.duration, new_frames.elements[0].as.frame.duration);
+    cassert_float_eq(frames->elements[0].as.frame.action.as_move.position.x, new_frames.elements[0].as.frame.action.as_move.position.x);
+    cassert_float_eq(frames->elements[0].as.frame.action.as_move.position.y, new_frames.elements[0].as.frame.action.as_move.position.y);
 
     free(frame);
 
-    free(frames->elements->kite_id_array.elements);
+    free(frames->elements[0].as.frame.kite_id_array.elements);
     free(frames->elements);
     free(frames->kite_frame_positions.elements);
     free(frames);
 
-    free(new_frames.elements->kite_id_array.elements);
+    free(new_frames.elements[0].as.frame.kite_id_array.elements);
     free(new_frames.elements);
     free(new_frames.kite_frame_positions.elements);
     space_free_space_internals_without_freeing_data(&space);
@@ -254,7 +255,7 @@ Test deep_copy_script(void) {
     frame.kite_id_array = tkbc_indexs_range(0, 3);
     frame.kind = ACTION_KITE_MOVE;
     frame.action.as_move.position = (Vector2){.x = 300, .y = 400};
-    cassert_dap(&frames, frame);
+    cassert_dap(&frames, tkbc_frame_element_from_frame(frame));
 
     cassert_dap(&frames.kite_frame_positions,
                 ((Kite_Position){.kite_id = 1, .position.x = 100, .position.y = 200, .angle = 90}));
@@ -320,7 +321,7 @@ Test destroy_frames_internal_data(void) {
     frame.kite_id_array = tkbc_indexs_range(0, 3);
     frame.kind = ACTION_KITE_MOVE;
     frame.action.as_move.position = (Vector2){.x = 300, .y = 400};
-    cassert_dap(&frames, frame);
+    cassert_dap(&frames, tkbc_frame_element_from_frame(frame));
 
     cassert_dap(&frames.kite_frame_positions,
                 ((Kite_Position){.kite_id = 1, .position.x = 100, .position.y = 200, .angle = 90}));
@@ -334,11 +335,11 @@ Test destroy_frames_internal_data(void) {
     cassert_size_t_neq(frames.kite_frame_positions.count, (size_t) 0);
     cassert_size_t_neq(frames.kite_frame_positions.capacity, (size_t) 0);
 
-    Kite_Ids *ids = &frames.elements->kite_id_array;
+    Kite_Ids *ids = &frames.elements[0].as.frame.kite_id_array;
 
-    cassert_ptr_neq(frames.elements->kite_id_array.elements, NULL);
-    cassert_size_t_neq(frames.elements->kite_id_array.count, (size_t) 0);
-    cassert_size_t_neq(frames.elements->kite_id_array.capacity, (size_t) 0);
+    cassert_ptr_neq(frames.elements[0].as.frame.kite_id_array.elements, NULL);
+    cassert_size_t_neq(frames.elements[0].as.frame.kite_id_array.count, (size_t) 0);
+    cassert_size_t_neq(frames.elements[0].as.frame.kite_id_array.capacity, (size_t) 0);
 
     tkbc_destroy_frames_internal_data(&frames);
 
@@ -370,7 +371,7 @@ Test reset_frames_internal_data(void) {
     frame.kite_id_array = tkbc_indexs_range(0, 3);
     frame.kind = ACTION_KITE_MOVE;
     frame.action.as_move.position = (Vector2){.x = 300, .y = 400};
-    cassert_dap(&frames, frame);
+    cassert_dap(&frames, tkbc_frame_element_from_frame(frame));
 
     cassert_dap(&frames.kite_frame_positions,
                 ((Kite_Position){.kite_id = 1, .position.x = 100, .position.y = 200, .angle = 90}));
@@ -383,11 +384,11 @@ Test reset_frames_internal_data(void) {
     cassert_ptr_neq(frames.kite_frame_positions.elements, NULL);
     cassert_size_t_neq(frames.kite_frame_positions.count, (size_t) 0);
     cassert_size_t_neq(frames.kite_frame_positions.capacity, (size_t) 0);
-    Kite_Ids *ids = &frames.elements->kite_id_array;
+    Kite_Ids *ids = &frames.elements[0].as.frame.kite_id_array;
 
-    cassert_ptr_neq(frames.elements->kite_id_array.elements, NULL);
-    cassert_size_t_neq(frames.elements->kite_id_array.count, (size_t) 0);
-    cassert_size_t_neq(frames.elements->kite_id_array.capacity, (size_t) 0);
+    cassert_ptr_neq(frames.elements[0].as.frame.kite_id_array.elements, NULL);
+    cassert_size_t_neq(frames.elements[0].as.frame.kite_id_array.count, (size_t) 0);
+    cassert_size_t_neq(frames.elements[0].as.frame.kite_id_array.capacity, (size_t) 0);
 
     size_t hack_tracking_count_number_for_memory_managment = frames.count;
     tkbc_reset_frames_internal_data(&frames);
@@ -435,7 +436,7 @@ static void upscale_test_build_script(Script *script, Id kite_id, Action_Kind ki
     if (kind != ACTION_KITE_WAIT && kind != ACTION_KITE_QUIT) {
         space_dap(&script->space, &f.kite_id_array, kite_id);
     }
-    space_dap(&script->space, &block, f);
+    space_dap(&script->space, &block, tkbc_frame_element_from_frame(f));
     block.frames_index = 0;
     if (kind != ACTION_KITE_WAIT && kind != ACTION_KITE_QUIT) {
         Kite_Position kp = {.kite_id = kite_id, .position = start_pos, .angle = start_angle};
@@ -465,9 +466,9 @@ Test upscale_script_move_absolute(void) {
     tkbc_upscale_script(env, &tspace, &script, 60.0f);
     cassert_size_t_eq(script.count, (size_t) 60);
     // First slice moves 1/60th of the way, last slice reaches the target.
-    cassert_float_eq(script.elements[0].elements[0].action.as_move.position.x, 1.0f);
-    cassert_float_eq(script.elements[script.count - 1].elements[0].action.as_move.position.x, 60.0f);
-    cassert_float_eq(script.elements[0].elements[0].duration, 1.0f / 60.0f);
+    cassert_float_eq(script.elements[0].elements[0].as.frame.action.as_move.position.x, 1.0f);
+    cassert_float_eq(script.elements[script.count - 1].elements[0].as.frame.action.as_move.position.x, 60.0f);
+    cassert_float_eq(script.elements[0].elements[0].as.frame.duration, 1.0f / 60.0f);
     // Scrub to the middle lands on the baked start of that slice.
     env->script = &script;
     env->frames = &script.elements[0];
@@ -508,8 +509,8 @@ Test upscale_script_move_add(void) {
     tkbc_upscale_script(env, &tspace, &script, 60.0f);
     cassert_size_t_eq(script.count, (size_t) 60);
     // Relative offsets stay start-independent: each slice adds (1,0).
-    cassert_float_eq(script.elements[0].elements[0].action.as_move_add.position.x, 1.0f);
-    cassert_int_eq((int) script.elements[0].elements[0].kind, ACTION_KITE_MOVE_ADD);
+    cassert_float_eq(script.elements[0].elements[0].as.frame.action.as_move_add.position.x, 1.0f);
+    cassert_int_eq((int) script.elements[0].elements[0].as.frame.kind, ACTION_KITE_MOVE_ADD);
 
     space_free_space(&script.space);
     space_free_space(&script.upscale_space);
@@ -540,7 +541,7 @@ Test upscale_script_rotation_add(void) {
     f.original_duration = 1.0f;
     f.index = 0;
     space_dap(&script.space, &f.kite_id_array, (Id) 0);
-    space_dap(&script.space, &block, f);
+    space_dap(&script.space, &block, tkbc_frame_element_from_frame(f));
     block.frames_index = 0;
     Kite_Position kp = {.kite_id = 0, .position = start, .angle = 0};
     space_dap(&script.space, &block.kite_frame_positions, kp);
@@ -549,7 +550,7 @@ Test upscale_script_rotation_add(void) {
     Space tspace = upscale_test_temp_space();
     tkbc_upscale_script(env, &tspace, &script, 60.0f);
     cassert_size_t_eq(script.count, (size_t) 60);
-    cassert_bool_eq(fabsf(script.elements[0].elements[0].action.as_rotation_add.angle - 1.5f) < 0.001f, true);
+    cassert_bool_eq(fabsf(script.elements[0].elements[0].as.frame.action.as_rotation_add.angle - 1.5f) < 0.001f, true);
 
     space_free_space(&script.space);
     space_free_space(&script.upscale_space);
@@ -657,7 +658,7 @@ Test script_update_frames_stays_loaded(void) {
     // Simulate all frames done on the final slice, then run the finish path.
     env->frames = &script.elements[script.count - 1];
     for (size_t j = 0; j < env->frames->count; ++j) {
-        env->frames->elements[j].finished = true;
+        env->frames->elements[j].as.frame.finished = true;
     }
     env->script_finished = false;
     tkbc_script_update_frames(env);
@@ -717,7 +718,7 @@ static void bake_test_build_two_block_script(Script *script, Vector2 stale_start
         f.original_duration = 1.0f;
         f.index = 0;
         space_dap(&script->space, &f.kite_id_array, (Id) 0);
-        space_dap(&script->space, &block, f);
+        space_dap(&script->space, &block, tkbc_frame_element_from_frame(f));
         block.frames_index = 0;
         Kite_Position kp = {.kite_id = 0, .position = {.x = 0, .y = 0}, .angle = 0};
         space_dap(&script->space, &block.kite_frame_positions, kp);
@@ -734,7 +735,7 @@ static void bake_test_build_two_block_script(Script *script, Vector2 stale_start
         f.original_duration = 1.0f;
         f.index = 0;
         space_dap(&script->space, &f.kite_id_array, (Id) 0);
-        space_dap(&script->space, &block, f);
+        space_dap(&script->space, &block, tkbc_frame_element_from_frame(f));
         block.frames_index = 1;
         Kite_Position kp = {.kite_id = 0, .position = stale_start, .angle = 0};
         space_dap(&script->space, &block.kite_frame_positions, kp);
@@ -767,7 +768,7 @@ Test simulate_script_and_bake_positions_fixes_stale_starts(void) {
 
     // The env kites and the script runtime state are untouched by baking.
     cassert_float_eq(tkbc_get_kite_by_id(env, 0)->center.x, 0.0f);
-    cassert_bool_eq(script.elements[0].elements[0].finished, false);
+    cassert_bool_eq(script.elements[0].elements[0].as.frame.finished, false);
 
     space_free_space(&script.space);
     space_free_space(&script.upscale_space);
@@ -814,13 +815,13 @@ static void quit_test_build_script(Script *script) {
     move.original_duration = 0.2f;
     move.index = 0;
     space_dap(&script->space, &move.kite_id_array, (Id) 0);
-    space_dap(&script->space, &block, move);
+    space_dap(&script->space, &block, tkbc_frame_element_from_frame(move));
     Frame quit = {0};
     quit.kind = ACTION_KITE_QUIT;
     quit.duration = 0.5f;
     quit.original_duration = 0.5f;
     quit.index = 1;
-    space_dap(&script->space, &block, quit);
+    space_dap(&script->space, &block, tkbc_frame_element_from_frame(quit));
     block.frames_index = 0;
     Kite_Position kp = {.kite_id = 0, .position = {.x = 0, .y = 0}, .angle = 0};
     space_dap(&script->space, &block.kite_frame_positions, kp);
@@ -829,7 +830,7 @@ static void quit_test_build_script(Script *script) {
 
 static bool slice_contains_quit(const Frames *slice) {
     for (size_t i = 0; i < slice->count; ++i) {
-        if (slice->elements[i].kind == ACTION_KITE_QUIT) {
+        if (slice->elements[i].as.frame.kind == ACTION_KITE_QUIT) {
             return true;
         }
     }
@@ -893,7 +894,7 @@ Test upscale_script_quit_alone_acts_global(void) {
         quit.duration = 0.3f;
         quit.original_duration = 0.3f;
         quit.index = 0;
-        space_dap(&script.space, &block, quit);
+        space_dap(&script.space, &block, tkbc_frame_element_from_frame(quit));
         block.frames_index = 0;
         space_dap(&script.space, &script, block);
     }
@@ -906,7 +907,7 @@ Test upscale_script_quit_alone_acts_global(void) {
         move.original_duration = 5.0f;
         move.index = 0;
         space_dap(&script.space, &move.kite_id_array, (Id) 0);
-        space_dap(&script.space, &block, move);
+        space_dap(&script.space, &block, tkbc_frame_element_from_frame(move));
         block.frames_index = (size_t) b;
         Kite_Position kp = {.kite_id = 0, .position = start, .angle = 0};
         space_dap(&script.space, &block.kite_frame_positions, kp);
@@ -917,7 +918,7 @@ Test upscale_script_quit_alone_acts_global(void) {
     space_free_space(&tspace);
 
     // The lone QUIT block itself is kept as-is (global semantics preserved).
-    cassert_int_eq((int) script.elements[0].elements[0].kind, ACTION_KITE_QUIT);
+    cassert_int_eq((int) script.elements[0].elements[0].as.frame.kind, ACTION_KITE_QUIT);
 
     env->script = &script;
     env->frames = &script.elements[0];
@@ -965,7 +966,7 @@ Test render_frame_duration_guard_finishes_fighting_moves(void) {
         move.original_duration = 1.0f;
         move.index = 0;
         space_dap(&script.space, &move.kite_id_array, (Id) 0);
-        space_dap(&script.space, &block, move);
+        space_dap(&script.space, &block, tkbc_frame_element_from_frame(move));
     }
     {
         Frame add = {0};
@@ -975,7 +976,7 @@ Test render_frame_duration_guard_finishes_fighting_moves(void) {
         add.original_duration = 1.0f;
         add.index = 1;
         space_dap(&script.space, &add.kite_id_array, (Id) 0);
-        space_dap(&script.space, &block, add);
+        space_dap(&script.space, &block, tkbc_frame_element_from_frame(add));
     }
     block.frames_index = 0;
     Kite_Position kp = {.kite_id = 0, .position = start, .angle = 0};
@@ -988,20 +989,20 @@ Test render_frame_duration_guard_finishes_fighting_moves(void) {
     // Three quarters of the duration: still running, because no target is
     // reached.
     for (int i = 0; i < 3; ++i) {
-        tkbc_render_frame_with_dt(env, &env->frames->elements[0], 0.25f);
-        tkbc_render_frame_with_dt(env, &env->frames->elements[1], 0.25f);
+        tkbc_render_frame_with_dt(env, &env->frames->elements[0].as.frame, 0.25f);
+        tkbc_render_frame_with_dt(env, &env->frames->elements[1].as.frame, 0.25f);
     }
-    cassert_bool_eq(env->frames->elements[0].finished, false);
-    cassert_bool_eq(env->frames->elements[1].finished, false);
+    cassert_bool_eq(env->frames->elements[0].as.frame.finished, false);
+    cassert_bool_eq(env->frames->elements[1].as.frame.finished, false);
 
     // At the full duration both frames must finish, even though the kite is
     // not at either target.
-    tkbc_render_frame_with_dt(env, &env->frames->elements[0], 0.25f);
-    tkbc_render_frame_with_dt(env, &env->frames->elements[1], 0.25f);
-    cassert_bool_eq(env->frames->elements[0].finished, true);
-    cassert_bool_eq(env->frames->elements[1].finished, true);
-    cassert_float_eq(env->frames->elements[0].duration, 0.0f);
-    cassert_float_eq(env->frames->elements[1].duration, 0.0f);
+    tkbc_render_frame_with_dt(env, &env->frames->elements[0].as.frame, 0.25f);
+    tkbc_render_frame_with_dt(env, &env->frames->elements[1].as.frame, 0.25f);
+    cassert_bool_eq(env->frames->elements[0].as.frame.finished, true);
+    cassert_bool_eq(env->frames->elements[1].as.frame.finished, true);
+    cassert_float_eq(env->frames->elements[0].as.frame.duration, 0.0f);
+    cassert_float_eq(env->frames->elements[1].as.frame.duration, 0.0f);
     Kite *kite = tkbc_get_kite_by_id(env, 0);
     cassert_bool_eq(fabsf(kite->center.x - 100.0f) < 0.01f, false);
     cassert_bool_eq(fabsf(kite->center.x + 100.0f) < 0.01f, false);
@@ -1116,7 +1117,7 @@ Test export_script_maps_kite_ids_to_file_indices(void) {
     move.index = 0;
     space_dap(&script.space, &move.kite_id_array, (Id) 7);
     space_dap(&script.space, &move.kite_id_array, (Id) 42);
-    space_dap(&script.space, &block, move);
+    space_dap(&script.space, &block, tkbc_frame_element_from_frame(move));
 
     Frame move_add = {0};
     move_add.kind = ACTION_KITE_MOVE_ADD;
@@ -1125,7 +1126,7 @@ Test export_script_maps_kite_ids_to_file_indices(void) {
     move_add.original_duration = 2.0f;
     move_add.index = 1;
     space_dap(&script.space, &move_add.kite_id_array, (Id) 42);
-    space_dap(&script.space, &block, move_add);
+    space_dap(&script.space, &block, tkbc_frame_element_from_frame(move_add));
 
     space_dap(&script.space, &script, block);
 
@@ -1169,7 +1170,7 @@ Test remap_frames_kite_ids_overlapping_ranges(void) {
     for (Id id = 0; id < 4; ++id) {
         tkbc_dap(&frame.kite_id_array, id);
     }
-    tkbc_dap(&frames, frame);
+    tkbc_dap(&frames, tkbc_frame_element_from_frame(frame));
     for (Id id = 0; id < 4; ++id) {
         tkbc_dap(&frames.kite_frame_positions, ((Kite_Position){.kite_id = id}));
     }
@@ -1186,13 +1187,13 @@ Test remap_frames_kite_ids_overlapping_ranges(void) {
     tkbc_remap_frames_kite_ids(&frames, current, replacement);
 
     for (size_t i = 0; i < 4; ++i) {
-        cassert_size_t_eq(frames.elements[0].kite_id_array.elements[i], (size_t) (i + 2));
+        cassert_size_t_eq(frames.elements[0].as.frame.kite_id_array.elements[i], (size_t) (i + 2));
         cassert_size_t_eq(frames.kite_frame_positions.elements[i].kite_id, (size_t) (i + 2));
     }
 
     free(current.elements);
     free(replacement.elements);
-    free(frames.elements[0].kite_id_array.elements);
+    free(frames.elements[0].as.frame.kite_id_array.elements);
     free(frames.elements);
     free(frames.kite_frame_positions.elements);
     return test;
@@ -1244,7 +1245,7 @@ Test fresh_load_clears_previous_kite_positions(void) {
     move.original_duration = 0.2f;
     move.index = 0;
     space_dap(&scratch->space, &move.kite_id_array, (Id) 0);
-    space_dap(&scratch->space, &block, move);
+    space_dap(&scratch->space, &block, tkbc_frame_element_from_frame(move));
     space_dap(&scratch->space, &block.kite_frame_positions,
               ((Kite_Position){.kite_id = 0, .position = {.x = 0.0f, .y = 0}, .angle = 0}));
     space_dap(&scratch->space, &block.kite_frame_positions,
@@ -1308,7 +1309,7 @@ Test load_script_id_recreates_missing_script_kites(void) {
     move.original_duration = 0.2f;
     move.index = 0;
     space_dap(&scratch->space, &move.kite_id_array, (Id) 0);
-    space_dap(&scratch->space, &block, move);
+    space_dap(&scratch->space, &block, tkbc_frame_element_from_frame(move));
     space_dap(&scratch->space, &block.kite_frame_positions,
               ((Kite_Position){.kite_id = 0, .position = {.x = 0.0f, .y = 0}, .angle = 0}));
     space_dap(&scratch->space, &block.kite_frame_positions,
@@ -1354,7 +1355,7 @@ Test script_kite_ownership_is_not_position_based(void) {
     Frame frame = {0};
     frame.kind = ACTION_KITE_MOVE;
     frame.kite_id_array = tkbc_indexs_range(0, 1);  // Only kite 0 is used.
-    tkbc_dap(&frames, frame);
+    tkbc_dap(&frames, tkbc_frame_element_from_frame(frame));
 
     // Position 100 belongs to another script and must never be collected.
     tkbc_dap(&frames.kite_frame_positions, ((Kite_Position){.kite_id = 0}));
@@ -1379,7 +1380,7 @@ Test script_kite_ownership_is_not_position_based(void) {
     free(orphans.elements);
     free(script.owned_kite_ids.elements);
     free(script.elements);
-    free(frames.elements[0].kite_id_array.elements);
+    free(frames.elements[0].as.frame.kite_id_array.elements);
     free(frames.elements);
     free(frames.kite_frame_positions.elements);
     space_free_space_internals_without_freeing_data(&space);
@@ -1538,17 +1539,17 @@ Test script_timeline_times_sums_block_durations(void) {
     // the block must not stretch it.
     {
         Frames block = {0};
-        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_MOVE, 2.0f));
-        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_WAIT, 1.0f));
-        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_QUIT, 9.0f));
+        space_dap(&script.space, &block, tkbc_frame_element_from_frame(timeline_test_frame(ACTION_KITE_MOVE, 2.0f)));
+        space_dap(&script.space, &block, tkbc_frame_element_from_frame(timeline_test_frame(ACTION_KITE_WAIT, 1.0f)));
+        space_dap(&script.space, &block, tkbc_frame_element_from_frame(timeline_test_frame(ACTION_KITE_QUIT, 9.0f)));
         block.frames_index = 0;
         space_dap(&script.space, &script, block);
     }
     // Block 1: the 3s frame gates the block, not the 0.5s one.
     {
         Frames block = {0};
-        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_MOVE_ADD, 3.0f));
-        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_ROTATION, 0.5f));
+        space_dap(&script.space, &block, tkbc_frame_element_from_frame(timeline_test_frame(ACTION_KITE_MOVE_ADD, 3.0f)));
+        space_dap(&script.space, &block, tkbc_frame_element_from_frame(timeline_test_frame(ACTION_KITE_ROTATION, 0.5f)));
         block.frames_index = 1;
         space_dap(&script.space, &script, block);
     }
@@ -1556,21 +1557,21 @@ Test script_timeline_times_sums_block_durations(void) {
     // time of its own.
     {
         Frames block = {0};
-        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_QUIT, 5.0f));
+        space_dap(&script.space, &block, tkbc_frame_element_from_frame(timeline_test_frame(ACTION_KITE_QUIT, 5.0f)));
         block.frames_index = 2;
         space_dap(&script.space, &script, block);
     }
     // Block 3: plain wait.
     {
         Frames block = {0};
-        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_WAIT, 0.5f));
+        space_dap(&script.space, &block, tkbc_frame_element_from_frame(timeline_test_frame(ACTION_KITE_WAIT, 0.5f)));
         block.frames_index = 3;
         space_dap(&script.space, &script, block);
     }
 
     // Playback counts frame->duration down; the timestamps must be taken
     // from the original durations and stay put while a block is playing.
-    script.elements[0].elements[0].duration = 0.25f;
+    script.elements[0].elements[0].as.frame.duration = 0.25f;
 
     float elapsed = -1.0f;
     float duration = -1.0f;
@@ -1615,20 +1616,20 @@ Test script_upscaled_timeline_times_maps_server_index(void) {
     // (the 0.5s frame runs inside it) -> 60 slices. 181 slices in total.
     {
         Frames block = {0};
-        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_MOVE, 2.0f));
+        space_dap(&script.space, &block, tkbc_frame_element_from_frame(timeline_test_frame(ACTION_KITE_MOVE, 2.0f)));
         block.frames_index = 0;
         space_dap(&script.space, &script, block);
     }
     {
         Frames block = {0};
-        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_MOVE, 0.0f));
+        space_dap(&script.space, &block, tkbc_frame_element_from_frame(timeline_test_frame(ACTION_KITE_MOVE, 0.0f)));
         block.frames_index = 1;
         space_dap(&script.space, &script, block);
     }
     {
         Frames block = {0};
-        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_WAIT, 1.0f));
-        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_MOVE, 0.5f));
+        space_dap(&script.space, &block, tkbc_frame_element_from_frame(timeline_test_frame(ACTION_KITE_WAIT, 1.0f)));
+        space_dap(&script.space, &block, tkbc_frame_element_from_frame(timeline_test_frame(ACTION_KITE_MOVE, 0.5f)));
         block.frames_index = 2;
         space_dap(&script.space, &script, block);
     }
@@ -1681,7 +1682,7 @@ Test script_upscaled_timeline_times_caps_block_steps(void) {
     // slices of 0.02s, and the mapping must reproduce exactly that cap.
     {
         Frames block = {0};
-        space_dap(&script.space, &block, timeline_test_frame(ACTION_KITE_WAIT, 200.0f));
+        space_dap(&script.space, &block, tkbc_frame_element_from_frame(timeline_test_frame(ACTION_KITE_WAIT, 200.0f)));
         block.frames_index = 0;
         space_dap(&script.space, &script, block);
     }
@@ -1778,6 +1779,335 @@ Test delete_script_deletes_locally_and_queues_for_server(void) {
  *
  * @param tests Pointer to the Tests struct to register results in.
  */
+Test nested_frames_duration_and_deep_copy(void) {
+    Test test = cassert_init_test("nested Frames duration/deep copy");
+    Space space = {0};
+    space_init_capacity(&space, 128);
+
+    Frames *root = tkbc_frames_node_alloc(&space, FRAMES_PARALLEL);
+    cassert_ptr_neq(root, NULL);
+    tkbc_frames_node_push_frame(&space, root, timeline_test_frame(ACTION_KITE_MOVE, 2.0f));
+
+    Frames *chain = tkbc_frames_node_alloc(&space, FRAMES_SEQUENTIAL);
+    tkbc_frames_node_push_frame(&space, chain, timeline_test_frame(ACTION_KITE_MOVE_ADD, 1.0f));
+    tkbc_frames_node_push_frame(&space, chain, timeline_test_frame(ACTION_KITE_MOVE_ADD, 3.0f));
+    tkbc_frames_node_push_frames(&space, root, chain);
+
+    tkbc_frames_node_push_frame(&space, root, timeline_test_frame(ACTION_KITE_QUIT, 9.0f));
+
+    // Parallel: max(2, sequential sum 1+3) = 4; the QUIT never sizes a block.
+    cassert_float_eq(tkbc_original_duration_across_frames_collection(root), 4.0f);
+    cassert_size_t_eq(tkbc_frames_leaf_count(root), (size_t) 4);
+    cassert_bool_eq(tkbc_frames_contains_collection(root), true);
+
+    Frames *copy = tkbc_deep_copy_frames_node(&space, root);
+    cassert_ptr_neq(copy, NULL);
+    cassert_ptr_neq(copy, root);
+    cassert_int_eq((int) copy->mode, FRAMES_PARALLEL);
+    cassert_size_t_eq(copy->count, (size_t) 3);
+    cassert_int_eq((int) copy->elements[1].kind, FRAME_NODE_FRAMES);
+    cassert_int_eq((int) copy->elements[1].as.frames->mode, FRAMES_SEQUENTIAL);
+    cassert_ptr_neq(copy->elements[1].as.frames, chain);
+    cassert_float_eq(tkbc_original_duration_across_frames_collection(copy), 4.0f);
+
+    space_free_space(&space);
+    return test;
+}
+
+Test upscale_script_nested_sequential_chain(void) {
+    Test test = cassert_init_test("tkbc_upscale_script(nested sequential chain)");
+    Env *env = tkbc_init_env();
+    Kite_State s0 = tkbc_init_kite();
+    s0.kite_id = 0;
+    s0.is_active = true;
+    Vector2 start = {.x = 0, .y = 0};
+    tkbc_center_rotation(s0.kite, &start, 0);
+    s0.kite->old_center = s0.kite->center;
+    s0.kite->old_angle = s0.kite->angle;
+    tkbc_dap(&env->kite_array, s0);
+
+    Space tspace = upscale_test_temp_space();
+    Script script = {0};
+    space_init_capacity(&script.space, 128);
+
+    // One authored block: a sequential chain of two MOVE_ADD segments in
+    // parallel with a 2s WAIT. Block duration 2s -> 120 slices at 60fps.
+    {
+        Frames block = {0};
+        Frames *chain = tkbc_frames_node_alloc(&script.space, FRAMES_SEQUENTIAL);
+        for (size_t seg = 0; seg < 2; ++seg) {
+            Frames *segment = tkbc_frames_node_alloc(&script.space, FRAMES_PARALLEL);
+            Frame move_add = timeline_test_frame(ACTION_KITE_MOVE_ADD, 0.5f);
+            move_add.action.as_move_add.position = (Vector2){.x = 10, .y = 0};
+            space_dap(&script.space, &move_add.kite_id_array, (Id) 0);
+            tkbc_frames_node_push_frame(&script.space, segment, move_add);
+            tkbc_frames_node_push_frames(&script.space, chain, segment);
+        }
+        tkbc_frames_node_push_frames(&script.space, &block, chain);
+        tkbc_frames_node_push_frame(&script.space, &block, timeline_test_frame(ACTION_KITE_WAIT, 2.0f));
+        block.frames_index = 0;
+        Kite_Position kp = {.kite_id = 0, .position = start, .angle = 0};
+        space_dap(&script.space, &block.kite_frame_positions, kp);
+        space_dap(&script.space, &script, block);
+    }
+
+    tkbc_upscale_script(env, &tspace, &script, 60.0f);
+    cassert_size_t_eq(script.count, (size_t) 120);
+    cassert_size_t_eq(script.original_count, (size_t) 1);
+    cassert_int_eq((int) script.original_elements[0].elements[0].kind, FRAME_NODE_FRAMES);
+    cassert_int_eq((int) script.original_elements[0].elements[0].as.frames->mode, FRAMES_SEQUENTIAL);
+
+    // Slices are flat; the baked starts follow the sequential chain: after
+    // the first second both segments finished, so x stays at 20 afterwards.
+    cassert_float_eq(script.elements[30].kite_frame_positions.elements[0].position.x, 10.0f);
+    cassert_float_eq(script.elements[60].kite_frame_positions.elements[0].position.x, 20.0f);
+    cassert_float_eq(script.elements[119].kite_frame_positions.elements[0].position.x, 20.0f);
+
+    space_free_space(&script.space);
+    space_free_space(&script.upscale_space);
+    space_free_space(&tspace);
+    tkbc_destroy_env(env);
+    return test;
+}
+
+static void test_set_global_env(Env *value) {
+    env = value;
+}
+
+static bool test_read_u64(Message *reader, uint64_t expected) {
+    uint64_t value = 0;
+    return tkbc_message_read_u64(reader, &value) && value == expected;
+}
+
+static bool test_read_leaf_header(Message *reader, uint64_t expected_index, int expected_kind) {
+    uint64_t index = 0;
+    bool finished = false;
+    uint8_t kind = 0;
+    return tkbc_message_read_u64(reader, &index) && index == expected_index &&
+           tkbc_message_read_bool(reader, &finished) && tkbc_message_read_u8(reader, &kind) &&
+           kind == (uint8_t) expected_kind;
+}
+
+Test message_append_script_writes_nested_frames(void) {
+    Test test = cassert_init_test("tkbc_message_append_script(nested frames wire format)");
+    Env *env = tkbc_init_env();
+    Kite_State s0 = tkbc_init_kite();
+    s0.kite_id = 0;
+    s0.is_active = true;
+    s0.is_script_kite = true;
+    tkbc_dap(&env->kite_array, s0);
+    Kite_Ids ids = tkbc_indexs_range(0, 1);
+
+    tkbc__script_begin(env);
+    Vector2 rel_p2 = {.x = 10, .y = 0};
+    Vector2 rel_p3 = {.x = 20, .y = 0};
+    SET(SET(KITE_MOVE(ids, 100, 0, 1)), KITE_SET_BEZIER_QUADRATIC_ADD(ids, rel_p2, rel_p3, 1.0f, 0.0f, 0.0f),
+        KITE_WAIT(2));
+    tkbc__script_end(env);
+    cassert_size_t_eq(env->scripts.count, (size_t) 1);
+    Script *script = &env->scripts.elements[0];
+
+    Space space = {0};
+    space_init_capacity(&space, 1024);
+    Message message = {0};
+    // tkbc_message_append_script reads the script from the global env.
+    test_set_global_env(env);
+    bool appended = tkbc_message_append_script(&space, &message, script->id);
+    test_set_global_env(NULL);
+    cassert_bool_eq(appended, true);
+
+    Message reader = tkbc_message_reader(&message, 0);
+    uint8_t kind = 0;
+    cassert_bool_eq(tkbc_message_read_u8(&reader, &kind), true);
+    cassert_int_eq(kind, MESSAGE_SCRIPT);
+    UUID parsed_id = {0};
+    cassert_bool_eq(tkbc_message_read_uuid(&reader, &parsed_id), true);
+    cassert_bool_eq(tkbc_uuid_equals(parsed_id, script->id), true);
+    char *name = NULL;
+    size_t name_len = 0;
+    cassert_bool_eq(tkbc_message_read_c_string(&reader, &space, &name, &name_len), true);
+
+    uint64_t block_count = 0;
+    cassert_bool_eq(tkbc_message_read_u64(&reader, &block_count), true);
+    cassert_size_t_eq((size_t) block_count, (size_t) 2);
+
+    // Block 0: the initial WAIT from script begin.
+    cassert_bool_eq(test_read_u64(&reader, 0), true);
+    uint8_t mode = 0xff;
+    cassert_bool_eq(tkbc_message_read_u8(&reader, &mode), true);
+    cassert_int_eq(mode, FRAMES_PARALLEL);
+    cassert_bool_eq(test_read_u64(&reader, 1), true);
+    uint8_t tag = 0;
+    cassert_bool_eq(tkbc_message_read_u8(&reader, &tag) && tag == 1, true);
+    cassert_bool_eq(test_read_leaf_header(&reader, 0, ACTION_KITE_WAIT), true);
+    float duration = 0.0f;
+    cassert_bool_eq(tkbc_message_read_f32(&reader, &duration), true);
+    cassert_bool_eq(test_read_u64(&reader, 0), true);
+
+    // Block 1: subgroup, bezier chain, WAIT in parallel.
+    cassert_bool_eq(test_read_u64(&reader, 1), true);
+    cassert_bool_eq(tkbc_message_read_u8(&reader, &mode) && mode == FRAMES_PARALLEL, true);
+    cassert_bool_eq(test_read_u64(&reader, 3), true);
+
+    cassert_bool_eq(tkbc_message_read_u8(&reader, &tag) && tag == 2, true);
+    cassert_bool_eq(test_read_u64(&reader, 0), true);
+    cassert_bool_eq(tkbc_message_read_u8(&reader, &mode) && mode == FRAMES_PARALLEL, true);
+    cassert_bool_eq(test_read_u64(&reader, 1), true);
+    cassert_bool_eq(tkbc_message_read_u8(&reader, &tag) && tag == 1, true);
+    cassert_bool_eq(test_read_leaf_header(&reader, 0, ACTION_KITE_MOVE), true);
+    float x = 0.0f, y = 0.0f;
+    cassert_bool_eq(tkbc_message_read_f32(&reader, &x) && tkbc_message_read_f32(&reader, &y), true);
+    cassert_float_eq(x, 100.0f);
+    cassert_bool_eq(tkbc_message_read_f32(&reader, &duration), true);
+    cassert_bool_eq(test_read_u64(&reader, 1), true);
+    uint64_t kite_id = 0;
+    cassert_bool_eq(tkbc_message_read_u64(&reader, &kite_id) && kite_id == 0, true);
+
+    // The bezier chain: sequential mode, segment nodes inside.
+    cassert_bool_eq(tkbc_message_read_u8(&reader, &tag) && tag == 2, true);
+    cassert_bool_eq(test_read_u64(&reader, 0), true);
+    cassert_bool_eq(tkbc_message_read_u8(&reader, &mode) && mode == FRAMES_SEQUENTIAL, true);
+    uint64_t segment_count = 0;
+    cassert_bool_eq(tkbc_message_read_u64(&reader, &segment_count) && segment_count > 0, true);
+    for (uint64_t seg = 0; seg < segment_count; ++seg) {
+        cassert_bool_eq(tkbc_message_read_u8(&reader, &tag) && tag == 2, true);
+        cassert_bool_eq(test_read_u64(&reader, 0), true);
+        cassert_bool_eq(tkbc_message_read_u8(&reader, &mode) && mode == FRAMES_PARALLEL, true);
+        cassert_bool_eq(test_read_u64(&reader, 1), true);
+        cassert_bool_eq(tkbc_message_read_u8(&reader, &tag) && tag == 1, true);
+        cassert_bool_eq(test_read_leaf_header(&reader, 0, ACTION_KITE_MOVE_ADD), true);
+        cassert_bool_eq(tkbc_message_read_f32(&reader, &x) && tkbc_message_read_f32(&reader, &y), true);
+        cassert_bool_eq(tkbc_message_read_f32(&reader, &duration), true);
+        cassert_bool_eq(test_read_u64(&reader, 1), true);
+        cassert_bool_eq(tkbc_message_read_u64(&reader, &kite_id) && kite_id == 0, true);
+    }
+
+    // Trailing WAIT leaf of the outer block.
+    cassert_bool_eq(tkbc_message_read_u8(&reader, &tag) && tag == 1, true);
+    cassert_bool_eq(test_read_leaf_header(&reader, 2, ACTION_KITE_WAIT), true);
+    cassert_bool_eq(tkbc_message_read_f32(&reader, &duration), true);
+    cassert_float_eq(duration, 2.0f);
+    cassert_bool_eq(test_read_u64(&reader, 0), true);
+
+    // Orphan block follows (empty here).
+    cassert_bool_eq(test_read_u64(&reader, 0), true);
+
+    free(ids.elements);
+    space_free_space(&space);
+    tkbc_destroy_env(env);
+    return test;
+}
+
+Test live_editor_roundtrip_preserves_nested_bezier_set(void) {
+    Test test = cassert_init_test("live editor load/apply(nested bezier SET roundtrip)");
+    Env *env = tkbc_init_env();
+    Kite_State kite = tkbc_init_kite();
+    kite.kite_id = 0;
+    kite.is_active = true;
+    kite.is_script_kite = true;
+    Vector2 start = {0};
+    tkbc_center_rotation(kite.kite, &start, 0);
+    kite.kite->old_center = kite.kite->center;
+    kite.kite->old_angle = kite.kite->angle;
+    tkbc_dap(&env->kite_array, kite);
+    Kite_Ids ids = tkbc_indexs_range(0, 1);
+
+    Vector2 rel_p2 = {.x = 10, .y = 0};
+    Vector2 rel_p3 = {.x = 20, .y = 0};
+    tkbc__script_begin(env);
+    SET(SET(KITE_MOVE(ids, 100, 0, 1)), KITE_SET_BEZIER_QUADRATIC_ADD(ids, rel_p2, rel_p3, 1.0f, 0.0f, 0.0f),
+        KITE_WAIT(2));
+    tkbc__script_end(env);
+    cassert_size_t_eq(env->scripts.count, (size_t) 1);
+    UUID script_id = env->scripts.elements[0].id;
+
+    Live_Editor *editor = &env->live_editor;
+    editor->script_id = script_id;
+    tkbc_live_editor_load_actions(env);
+
+    // WAIT(0) from script begin, the subgroup MOVE, one row per bezier
+    // segment, and the trailing WAIT.
+    cassert_bool_eq(editor->actions_loaded, true);
+    bool saw_sequence = false;
+    bool saw_deep_nesting = false;
+    for (size_t i = 0; i < editor->actions.count; ++i) {
+        if (editor->actions.elements[i].sequence_group != 0) {
+            saw_sequence = true;
+        }
+        if (editor->actions.elements[i].nesting_depth >= 2) {
+            saw_deep_nesting = true;
+        }
+    }
+    cassert_bool_eq(saw_sequence, true);
+    cassert_bool_eq(saw_deep_nesting, true);
+
+    tkbc_live_editor_apply_actions(env);
+
+    Script *script = tkbc_find_script_by_id(env, script_id);
+    cassert_ptr_neq(script, NULL);
+    cassert_size_t_eq(script->count, (size_t) 2);
+    Frames *block = &script->elements[1];
+    cassert_size_t_eq(block->count, (size_t) 3);
+    cassert_int_eq((int) block->elements[0].kind, FRAME_NODE_FRAMES);
+    cassert_int_eq((int) block->elements[1].kind, FRAME_NODE_FRAMES);
+    cassert_int_eq((int) block->elements[1].as.frames->mode, FRAMES_SEQUENTIAL);
+    cassert_size_t_neq(block->elements[1].as.frames->count, (size_t) 0);
+    cassert_int_eq((int) block->elements[2].as.frame.kind, ACTION_KITE_WAIT);
+    cassert_float_eq(tkbc_original_duration_across_frames_collection(block), 2.0f);
+
+    free(ids.elements);
+    tkbc_destroy_env(env);
+    return test;
+}
+
+Test render_sequential_chain_advances_segments(void) {
+    Test test = cassert_init_test("tkbc_render_frames_with_dt(SEQUENTIAL direct leaves)");
+    Env *env = tkbc_init_env();
+    Kite_State s0 = tkbc_init_kite();
+    s0.kite_id = 0;
+    s0.is_active = true;
+    s0.is_script_kite = true;
+    Vector2 start = {0};
+    tkbc_center_rotation(s0.kite, &start, 0);
+    s0.kite->old_center = s0.kite->center;
+    s0.kite->old_angle = s0.kite->angle;
+    tkbc_dap(&env->kite_array, s0);
+
+    Space space = {0};
+    space_init_capacity(&space, 128);
+    Frames *chain = tkbc_frames_node_alloc(&space, FRAMES_SEQUENTIAL);
+    Frame first = timeline_test_frame(ACTION_KITE_MOVE_ADD, 1.0f);
+    first.action.as_move_add.position = (Vector2){10, 0};
+    space_dap(&space, &first.kite_id_array, (Id) 0);
+    Frame second = timeline_test_frame(ACTION_KITE_MOVE_ADD, 1.0f);
+    second.action.as_move_add.position = (Vector2){0, 10};
+    space_dap(&space, &second.kite_id_array, (Id) 0);
+    tkbc_frames_node_push_frame(&space, chain, first);
+    tkbc_frames_node_push_frame(&space, chain, second);
+    env->frames = chain;
+
+    // Each segment needs its full second: halfway through segment one the
+    // second segment must not have started yet.
+    for (int i = 0; i < 4; ++i) {
+        tkbc_render_frames_with_dt(env, chain, 0.125f);
+    }
+    Kite *kite = tkbc_get_kite_by_id(env, 0);
+    cassert_float_eq(kite->center.x, 5.0f);
+    cassert_float_eq(kite->center.y, 0.0f);
+    cassert_bool_eq(chain->finished, false);
+
+    for (int i = 0; i < 12; ++i) {
+        tkbc_render_frames_with_dt(env, chain, 0.125f);
+    }
+    cassert_bool_eq(chain->finished, true);
+    cassert_float_eq(kite->center.x, 10.0f);
+    cassert_float_eq(kite->center.y, 10.0f);
+
+    space_free_space(&space);
+    tkbc_destroy_env(env);
+    return test;
+}
+
 void tkbc_test_script_handler(Tests *tests) {
     cassert_dap(tests, init_frame());
     cassert_dap(tests, get_kite_by_id());
@@ -1812,4 +2142,9 @@ void tkbc_test_script_handler(Tests *tests) {
     cassert_dap(tests, script_upscaled_timeline_times_maps_server_index());
     cassert_dap(tests, script_upscaled_timeline_times_caps_block_steps());
     cassert_dap(tests, delete_script_deletes_locally_and_queues_for_server());
+    cassert_dap(tests, nested_frames_duration_and_deep_copy());
+    cassert_dap(tests, upscale_script_nested_sequential_chain());
+    cassert_dap(tests, message_append_script_writes_nested_frames());
+    cassert_dap(tests, live_editor_roundtrip_preserves_nested_bezier_set());
+    cassert_dap(tests, render_sequential_chain_advances_segments());
 }
