@@ -653,6 +653,7 @@ END
 | `KEY_F1`                | Displays kite information (kite speed).                                 |
 | `KEY_F2`                | Displays a grid in the background.                                      |
 | `KEY_F3`                | Resets the camera zoom and position to the original view.               |
+| `KEY_F4`                | Displays a rectangle marking the area visible in the original view.   |
 | `KEY_B`                 | Take a Screenshot.                                                      |
 | `KEY_V`                 | Begin recording the screen.                                             |
 | `SHIFT + KEY_V`         | End recording the screen.                                               |
@@ -705,7 +706,10 @@ END
 The camera controls only transform the kite scene and its grid; the UI stays in
 place. With the grid enabled (`KEY_F2`), the grid is laid out from the original
 scene center, which is marked by a red horizontal and a green vertical middle
-line. While ALT is held, kite movement keys and mouse wheel speed changes are
-ignored so panning and zooming do not move the kites.
+line. `KEY_F4` additionally toggles an orange rectangle around the area that
+was visible in the original view (the view `KEY_F3` returns to), so it can be
+located after zooming out and panning around. While ALT is held, kite movement
+keys and mouse wheel speed changes are ignored so panning and zooming do not
+move the kites.
 
 ---

@@ -181,6 +181,10 @@ typedef enum {
 
     KMH_TOGGLE_COMBINED_TIMELINES,
 
+    // Appended at the end so existing hashes in saved keymap files keep
+    // their meaning.
+    KMH_SHOW_ORIGINAL_VIEW,
+
     KMH_COUNT,
 } Key_Map_Hash;
 
@@ -943,6 +947,10 @@ typedef struct {
     Vector2 grid_center;  // World position of the original scene center. The
                           // grid marks it with a red horizontal and a green
                           // vertical line so panning can be reoriented.
+    Rectangle original_view;  // World rectangle visible in the original view
+                              // (zoom 1, camera reset with F3): the whole
+                              // window at startup. Fixed like grid_center, so
+                              // it stays put when the window is resized.
 
     Space _id_space;            // A temporal allocation buffer for script ids.
     Frames scratch_buf_frames;  // A buffer that can be used to construct frames.
@@ -1050,6 +1058,7 @@ typedef struct {
     long audio_menu_selection_anchor;       // The box the next shift click extends the multi selection of the
                                             // audio menu from. -1 while there is no anchor.
     bool show_grid_lines;                   // Indicates if the grid lines should be drawn.
+    bool show_original_view;                // Indicates if the original view rectangle should be drawn.
     bool show_kite_information;             // Draws the information like kite speed.
     bool text_input_active;                 // The status if a text input field is
                                             // currently focused and all keys should

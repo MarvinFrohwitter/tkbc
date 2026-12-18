@@ -100,6 +100,9 @@ Env *tkbc_init_env(void) {
     // The center of the initial view stays a fixed world position even when
     // the window is resized or the camera is moved around.
     env->grid_center = env->camera.target;
+    // At zoom 1 with the target/offset above, the whole window is exactly
+    // (0, 0) to (window_width, window_height) in world coordinates.
+    env->original_view = (Rectangle){0, 0, (float) env->window_width, (float) env->window_height};
     env->script_finished = true;
     env->fps = TARGET_FPS;
     env->show_kite_information = true;

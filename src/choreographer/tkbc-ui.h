@@ -4,6 +4,7 @@
 #include "../global/tkbc-types.h"
 
 void tkbc_draw_grid_lines(Env *env);
+void tkbc_draw_original_view(Env *env);
 void tkbc_draw_ui(Env *env);
 bool tkbc_ui_kite_order_popup(Env *env);
 void tkbc_remove_kite_by_click_ui(Env *env);

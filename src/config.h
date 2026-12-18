@@ -28,6 +28,12 @@ static Key_Map default_keymaps[] = {
     },
 
     {
+        .description = "Displays a rectangle marking the original view.",
+        .key = KEY_F4,
+        .hash = KMH_SHOW_ORIGINAL_VIEW,
+    },
+
+    {
         .description = "Take a Screenshot.",
         .key = KEY_B,
         .hash = KMH_TAKE_SCREENSHOT,

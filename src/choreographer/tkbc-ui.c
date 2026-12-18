@@ -175,6 +175,7 @@ static void tkbc_draw_colorizer_button(Env *env, Rectangle button, bool is_dual_
  * @param env The global state of the application.
  */
 void tkbc_draw_grid_lines(Env *env) {
+    tkbc_draw_original_view(env);
 
     if (tkbc_check_keymaps_full(env->keymaps, KMH_SHOW_GRID_LINES, KEY_MAP_CHECK_KEY_PRESSED)) {
         env->show_grid_lines = !env->show_grid_lines;
@@ -228,11 +229,42 @@ void tkbc_draw_grid_lines(Env *env) {
 
     // Mark the center of the original view so it stays recognizable after
     // panning and zooming. Keep the lines equally thick on screen at any zoom.
-    float center_thick = 3.0f / env->camera.zoom;
+    float center_thick = 2.0f / env->camera.zoom;
     DrawLineEx((Vector2){top_left.x, env->grid_center.y}, (Vector2){bottom_right.x, env->grid_center.y}, center_thick,
                RED);
     DrawLineEx((Vector2){env->grid_center.x, top_left.y}, (Vector2){env->grid_center.x, bottom_right.y}, center_thick,
                GREEN);
+}
+
+/**
+ * @brief Draws a rectangle around the area that was visible in the original
+ * view, so it stays recognizable after panning and zooming out. Toggled with
+ * F4 (KMH_SHOW_ORIGINAL_VIEW), like the grid lines are toggled with F2.
+ * Must be called between BeginMode2D/EndMode2D so the rectangle follows the
+ * camera like the grid lines do.
+ *
+ * @param env The global state of the application.
+ */
+void tkbc_draw_original_view(Env *env) {
+
+    if (tkbc_check_keymaps_full(env->keymaps, KMH_SHOW_ORIGINAL_VIEW, KEY_MAP_CHECK_KEY_PRESSED)) {
+        env->show_original_view = !env->show_original_view;
+    }
+
+    if (!env->show_original_view) {
+        return;
+    }
+
+    // Envs created before a window existed (tests, server) have no original
+    // view to draw.
+    if (env->original_view.width <= 0 || env->original_view.height <= 0) {
+        return;
+    }
+
+    // Keep the border equally thick on screen at any zoom, like the grid
+    // center lines.
+    float thick = env->camera.zoom > 0 ? 2.0f / env->camera.zoom : 2.0f;
+    DrawRectangleLinesEx(env->original_view, thick, VIOLET);
 }
 
 /**
@@ -3269,7 +3301,7 @@ static const char *tkbc_live_editor_bezier_name(Live_Bezier_Kind kind) {
  * @brief Formats one action of the live script for its list row.
  */
 static void tkbc_live_editor_action_text(const Live_Action *action, char *buffer, size_t buffer_size) {
-    const char *indent = action->nesting_depth >= 3  ? "      "
+    const char *indent = action->nesting_depth >= 3   ? "      "
                          : action->nesting_depth == 2 ? "    "
                          : action->nesting_depth == 1 ? "  "
                                                       : "";
