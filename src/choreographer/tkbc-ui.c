@@ -23,6 +23,11 @@
 extern Assets assets;
 extern bool offline_mode;
 
+/* Draws the tooltip requested via tkbc_draw_tool_tip() during this frame, if
+ * any. Defined below next to tkbc_draw_tool_tip(); tkbc_draw_ui() flushes it
+ * before returning so only one tooltip is displayed per frame. */
+static void tkbc_flush_tool_tip(Env *env);
+
 /* Typography and spacing parameters of the live editor layout. */
 #define TKBC_LIVE_EDITOR_HEADER_FONT_SIZE 26
 #define TKBC_LIVE_EDITOR_SECTION_FONT_SIZE 22
@@ -278,6 +283,7 @@ void tkbc_draw_ui(Env *env) {
     env->window_width = tkbc_get_screen_width();
 
     if (env->window_width == 0 || env->window_height == 0) {
+        tkbc_flush_tool_tip(env);
         return;
     }
 
@@ -285,6 +291,7 @@ void tkbc_draw_ui(Env *env) {
         // The live editor is a modal window: while it is open no other UI
         // element (including the script menu) receives input or is drawn.
         tkbc_ui_live_script_editor(env);
+        tkbc_flush_tool_tip(env);
         return;
     }
 
@@ -292,6 +299,7 @@ void tkbc_draw_ui(Env *env) {
         // The kite order popup is modal too: it is the only UI drawn (and
         // the only one receiving input) until it closes.
         tkbc_ui_kite_order_popup(env);
+        tkbc_flush_tool_tip(env);
         return;
     }
 
@@ -300,6 +308,7 @@ void tkbc_draw_ui(Env *env) {
         // as well: only it is drawn (and receives input) until a microphone
         // is picked or it is cancelled. The menus stay open underneath.
         tkbc_ui_mic_popup(env);
+        tkbc_flush_tool_tip(env);
         return;
     }
 
@@ -376,6 +385,10 @@ void tkbc_draw_ui(Env *env) {
     // ALT + right click on a kite opens the kite order popup; drawn last so
     // it is on top of every other UI element in the frame it opens.
     tkbc_ui_kite_order_popup(env);
+
+    // Only now, after every UI element of this frame, draw the one tooltip
+    // requested during it (see tkbc_draw_tool_tip()).
+    tkbc_flush_tool_tip(env);
 }
 
 void tkbc_remove_kite_by_click_ui(Env *env) {
@@ -8342,9 +8355,31 @@ void tkbc_draw_circle_with_check_box(Vector2 center, float radius, bool enabled,
     }
 }
 
+/* The single tooltip requested for the current frame, if any. There is one
+ * slot only: a new request overwrites the previous one, so at most one
+ * tooltip can be displayed at a time -- the last requested one, which is
+ * also the one belonging to the UI element drawn on top. The text is copied
+ * because callers pass block-scoped buffers (e.g. the timeline seek texts)
+ * that do not outlive their function. */
+typedef struct {
+    bool valid;
+    Font font;
+    Vector2 mouse;
+    float width;
+    float height;
+    char text[64];
+    int font_size;
+    float spacing;
+    float padding;
+} Tool_Tip_Request;
+
+static Tool_Tip_Request tkbc_pending_tool_tip = {0};
+
 /**
- * @brief Draws a tooltip near the mouse, keeping it inside the window and
- * throttling repeated display.
+ * @brief Requests a tooltip near the mouse. The tooltip is not drawn right
+ * away; tkbc_draw_ui() flushes the request at the end of the frame (see
+ * tkbc_flush_tool_tip()), so only one tooltip is displayed at a time and it
+ * is drawn on top of every other UI element.
  *
  * @param env The global state of the application.
  * @param font The font used to draw the text.
@@ -8358,9 +8393,36 @@ void tkbc_draw_circle_with_check_box(Vector2 center, float radius, bool enabled,
  */
 void tkbc_draw_tool_tip(Env *env, Font font, Vector2 mouse, float width, float height, const char *text, int font_size,
                         float spacing, float padding) {
+    (void) env;
+    tkbc_pending_tool_tip.valid = true;
+    tkbc_pending_tool_tip.font = font;
+    tkbc_pending_tool_tip.mouse = mouse;
+    tkbc_pending_tool_tip.width = width;
+    tkbc_pending_tool_tip.height = height;
+    snprintf(tkbc_pending_tool_tip.text, sizeof(tkbc_pending_tool_tip.text), "%s", text ? text : "");
+    tkbc_pending_tool_tip.font_size = font_size;
+    tkbc_pending_tool_tip.spacing = spacing;
+    tkbc_pending_tool_tip.padding = padding;
+}
+
+/**
+ * @brief Draws the tooltip requested via tkbc_draw_tool_tip() during this
+ * frame, if any, keeping it inside the window and throttling repeated
+ * display. Called by tkbc_draw_ui() on every exit path, after all other UI
+ * elements, so no tooltip outlives its frame.
+ *
+ * @param env The global state of the application.
+ */
+static void tkbc_flush_tool_tip(Env *env) {
 #define TOOLTIP_COOLDOWN 3.0
 #define TOOLTIP_CONTINUOUS_THRESHOLD 0.25
     static double last_display_time = -TOOLTIP_COOLDOWN;
+
+    if (!tkbc_pending_tool_tip.valid) {
+        return;
+    }
+    Tool_Tip_Request request = tkbc_pending_tool_tip;
+    tkbc_pending_tool_tip.valid = false;
 
     double current_time = tkbc_get_time();
     double since_last_display = current_time - last_display_time;
@@ -8369,9 +8431,10 @@ void tkbc_draw_tool_tip(Env *env, Font font, Vector2 mouse, float width, float h
     }
     last_display_time = current_time;
 
-    Rectangle tooltip_box = {.height = height, .width = width};
-    tooltip_box.x = mouse.x + padding;
-    tooltip_box.y = mouse.y - tooltip_box.height - padding;
+    float padding = request.padding;
+    Rectangle tooltip_box = {.height = request.height, .width = request.width};
+    tooltip_box.x = request.mouse.x + padding;
+    tooltip_box.y = request.mouse.y - tooltip_box.height - padding;
 
     int padding_extra_to_be_outside_the_mouse = 2 * padding;
     bool is_down = false;
@@ -8392,10 +8455,10 @@ void tkbc_draw_tool_tip(Env *env, Font font, Vector2 mouse, float width, float h
     DrawRectangleRounded(tooltip_box, 1, 10, TKBC_UI_BLACK_ALPHA);
     DrawRectangleRoundedLinesEx(tooltip_box, 1, 10, 1, TKBC_UI_BLACK);
 
-    Vector2 p = {.x = tooltip_box.x + padding, .y = tooltip_box.y + tooltip_box.height / 2 - font_size / 2};
+    Vector2 p = {.x = tooltip_box.x + padding, .y = tooltip_box.y + tooltip_box.height / 2 - request.font_size / 2};
 
     tkbc_BeginScissorMode(tooltip_box);
-    DrawTextEx(font, text, p, font_size, spacing, TKBC_UI_WHITE);
+    DrawTextEx(request.font, request.text, p, request.font_size, request.spacing, TKBC_UI_WHITE);
     EndScissorMode();
 }
 
