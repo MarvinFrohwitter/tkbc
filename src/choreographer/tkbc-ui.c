@@ -283,24 +283,21 @@ void tkbc_draw_ui(Env *env) {
     env->window_width = tkbc_get_screen_width();
 
     if (env->window_width == 0 || env->window_height == 0) {
-        tkbc_flush_tool_tip(env);
-        return;
+        goto flush;
     }
 
     if (env->live_editor.active) {
         // The live editor is a modal window: while it is open no other UI
         // element (including the script menu) receives input or is drawn.
         tkbc_ui_live_script_editor(env);
-        tkbc_flush_tool_tip(env);
-        return;
+        goto flush;
     }
 
     if (env->kite_order_popup.active) {
         // The kite order popup is modal too: it is the only UI drawn (and
         // the only one receiving input) until it closes.
         tkbc_ui_kite_order_popup(env);
-        tkbc_flush_tool_tip(env);
-        return;
+        goto flush;
     }
 
     if (env->mic_popup.active) {
@@ -308,8 +305,7 @@ void tkbc_draw_ui(Env *env) {
         // as well: only it is drawn (and receives input) until a microphone
         // is picked or it is cancelled. The menus stay open underneath.
         tkbc_ui_mic_popup(env);
-        tkbc_flush_tool_tip(env);
-        return;
+        goto flush;
     }
 
     // Refresh the hover timeout once per frame, before any bottom bar is drawn,
@@ -388,6 +384,7 @@ void tkbc_draw_ui(Env *env) {
 
     // Only now, after every UI element of this frame, draw the one tooltip
     // requested during it (see tkbc_draw_tool_tip()).
+flush:
     tkbc_flush_tool_tip(env);
 }
 
