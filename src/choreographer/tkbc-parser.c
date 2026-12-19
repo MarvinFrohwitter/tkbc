@@ -700,7 +700,22 @@ bool tkbc_parse_bezier_curve(Env *env, Lexer *lexer, bool cubic, bool add, Kite_
  * @return True if the name was parsed and expanded, otherwise false.
  */
 bool tkbc_parse_script_by_name(Env *env, Lexer *lexer, Frames *collector, Content *tmp_buffer) {
-    if (0 != tkbc_strip_string_litteral(lexer, tmp_buffer)) {
+    int stripped = tkbc_strip_string_litteral(lexer, tmp_buffer);
+    if (stripped < 0) {
+        return false;
+    }
+    if (stripped != 0) {
+        // Not a quoted string literal: accept a bare identifier name.
+        Token t = lexer_next(lexer);
+        if (t.kind != IDENTIFIER) {
+            return false;
+        }
+        tmp_buffer->count = 0;
+        space_tdapc(tmp_buffer, t.content, t.size);
+        space_tdap(tmp_buffer, 0);
+    }
+
+    if (!tmp_buffer->elements) {
         return false;
     }
 
@@ -721,15 +736,18 @@ bool tkbc_parse_script_by_name(Env *env, Lexer *lexer, Frames *collector, Conten
  * @param lexer The data to parse should be located in her.
  * @param tmp_buffer A scratch buffer for constructing the script name after
  *                   parsing.
- * @return 0 if stripping the literal succeeded, otherwise 1 if the token was not a STRINGLITERAL, -1 if
- * unbalanced quotes, -2 if allocation failed.
+ * @return 0 if stripping the literal succeeded, otherwise 1 if the token was
+ * not a STRINGLITERAL (the lexer is rewound so the token can be parsed by the
+ * caller), -1 if unbalanced quotes, -2 if allocation failed.
  */
 int tkbc_strip_string_litteral(Lexer *lexer, Content *tmp_buffer) {
     tmp_buffer->count = 0;
+    Lexer saved_lexer = *lexer;
     Token t = lexer_next(lexer);
     const char *start = t.content;
     size_t length = t.size;
     if (t.kind != STRINGLITERAL) {
+        *lexer = saved_lexer;
         return 1;
     }
 
