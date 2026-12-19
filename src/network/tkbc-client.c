@@ -1765,17 +1765,22 @@ int main(int argc, char *argv[]) {
 
         if (offline_mode) {
             // tkbc_input_handler_kite_array(env);
-            tkbc_input_handler_script(env);
-
-            if (env->new_script_selected) {
-                if (env->script_menu_mouse_interaction_box == -1 && env->script_executions.count == 0) {
-                    Kite_State *client_kite_state = tkbc_get_kite_state_by_id(env, client.kite_id);
-                    if (client_kite_state) {
-                        client_kite_state->is_kite_input_handler_active = true;
-                    }
+            // NO SCRIPT and removing the last timeline restore the free-fly
+            // visibility but leave every input handler off. Hand control back
+            // to this client's own kite only. Online the same is done by
+            // tkbc_messages_script_meta_data() when the server broadcasts the
+            // change. The falling edge is detected here because the UI applies
+            // the change after this block, in the previous frame.
+            static bool was_script_mode = false;
+            bool script_mode = tkbc_has_active_script_execution(env);
+            if (was_script_mode && !script_mode && client.kite_id >= 0) {
+                Kite_State *own = tkbc_get_kite_state_by_id(env, (size_t) client.kite_id);
+                if (own && own->is_active && !own->is_script_kite) {
+                    own->is_kite_input_handler_active = true;
                 }
-                env->new_script_selected = false;
             }
+            was_script_mode = script_mode;
+            tkbc_input_handler_script(env);
         } else {
             tkbc_client_input_handler_script();
         }

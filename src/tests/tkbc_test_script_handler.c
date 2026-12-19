@@ -2524,6 +2524,9 @@ Test no_script_clear_shows_only_connected_client_kites(void) {
     cassert_bool_eq(test_env.kite_array.elements[4].is_active, false);
     cassert_bool_eq(test_env.kite_array.elements[0].is_active, true);
     cassert_bool_eq(test_env.kite_array.elements[1].is_active, true);
+    cassert_set_last_cassert_description(&test, "only the local client kite must be controllable after last removal");
+    cassert_bool_eq(test_env.kite_array.elements[0].is_kite_input_handler_active, true);
+    cassert_bool_eq(test_env.kite_array.elements[1].is_kite_input_handler_active, false);
 
     // NO SCRIPT path (clear) after re-executing: only client kites again.
     cassert_bool_eq(meta_mirror_test_send(id_a, 60, 5, false, true), true);
@@ -2531,7 +2534,7 @@ Test no_script_clear_shows_only_connected_client_kites(void) {
     tkbc_assign_values_to_kitestate_from_source(snap, 300.0f, 300.0f, 0.0f, snap->kite->body_color,
                                                 snap->kite->texture_id, false, true, true, -1, 0, id_a);
     cassert_bool_eq(snap->is_active, true);
-    tkbc_clear_script_executions(&test_env);
+    cassert_bool_eq(meta_mirror_test_send(tkbc_uuid_nil(), 0, 0, true, true), true);
     snap = tkbc_get_kite_state_by_id(&test_env, 0);
     cassert_set_last_cassert_description(&test, "snapshot kite must be hidden after NO SCRIPT clear");
     cassert_bool_eq(snap->is_active, false);
@@ -2540,6 +2543,9 @@ Test no_script_clear_shows_only_connected_client_kites(void) {
     cassert_bool_eq(test_env.kite_array.elements[4].is_active, false);
     cassert_bool_eq(test_env.kite_array.elements[0].is_active, true);
     cassert_bool_eq(test_env.kite_array.elements[1].is_active, true);
+    cassert_set_last_cassert_description(&test, "only the local client kite must be controllable after NO SCRIPT");
+    cassert_bool_eq(test_env.kite_array.elements[0].is_kite_input_handler_active, true);
+    cassert_bool_eq(test_env.kite_array.elements[1].is_kite_input_handler_active, false);
 
     free(test_env.scripts.elements[0].owned_kite_ids.elements);
     free(test_env.scripts.elements[1].owned_kite_ids.elements);
