@@ -32,6 +32,7 @@ bool tkbc_parse_bezier_curve(Env *env, Lexer *lexer, bool cubic, bool add, Kite_
                              Kite_Id_Remap *remap, Frames *collector, Content *tmp_buffer);
 bool tkbc_parse_script_by_name(Env *env, Lexer *lexer, Frames *collector, Content *tmp_buffer);
 
+int tkbc_strip_string_litteral(Lexer *lexer, Content *tmp_buffer);
 bool tkbc_parse_number_prolog(Lexer *lexer, Content *tmp_buffer);
 bool tkbc_parse_float(float *number, Lexer *lexer, Content *tmp_buffer);
 bool tkbc_parse_size_t(size_t *number, Lexer *lexer, Content *tmp_buffer);

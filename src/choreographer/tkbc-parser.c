@@ -12,7 +12,6 @@
 #include "../global/tkbc-types.h"
 #include "../global/tkbc-utils.h"
 
-
 static Frames *parser_collector(Frames **stack, size_t count) {
     return count > 0 ? stack[count - 1] : NULL;
 }
@@ -113,7 +112,23 @@ void tkbc_script_parser(Env *env) {
                 break;
             } else if (strncmp("BEGIN", t.content, t.size) == 0) {
                 _script_begin = true;
-                script_begin();
+
+                // This allows for an optional script name.
+                // Also it assumes that if there is anything provided other than a string literal that is not a correct
+                // identifier for the next call it fails when trying to parse the next call. This way no semicolons or
+                // other termination character is needed.
+                if (0 > tkbc_strip_string_litteral(l, &tmp_buffer)) {
+                    goto err;
+                }
+
+                if (tmp_buffer.count) {
+                    const char *name = tmp_buffer.elements;
+                    script_begin(name);
+                } else {
+                    // char *base_name = tkbc_get_basename(env->script_file_name);
+                    // tkbc_set_script_name(&env->scratch_buf_script, base_name);
+                    script_begin();
+                }
 
                 break;
             } else if (strncmp("END", t.content, t.size) == 0) {
@@ -121,8 +136,6 @@ void tkbc_script_parser(Env *env) {
                     Frames *node = brace_stack[--brace_count];
                     parser_deliver_collection(env, brace_stack, brace_count, node);
                 }
-                char *base_name = tkbc_get_basename(env->script_file_name);
-                tkbc_set_script_name(&env->scratch_buf_script, base_name);
                 tkbc__script_end(env);
                 _script_begin = false;
                 break;
@@ -151,56 +164,62 @@ void tkbc_script_parser(Env *env) {
                 }
                 break;
             } else if (strncmp("MOVE", t.content, t.size) == 0) {
-                if (!tkbc_parse_move(env, l, ACTION_KITE_MOVE, &destination_kis, &ki, &remap, parser_collector(brace_stack, brace_count), &tmp_buffer)) {
+                if (!tkbc_parse_move(env, l, ACTION_KITE_MOVE, &destination_kis, &ki, &remap,
+                                     parser_collector(brace_stack, brace_count), &tmp_buffer)) {
                     goto err;
                 }
                 break;
             } else if (strncmp("MOVE_ADD", t.content, t.size) == 0) {
-                if (!tkbc_parse_move(env, l, ACTION_KITE_MOVE_ADD, &destination_kis, &ki, &remap, parser_collector(brace_stack, brace_count), &tmp_buffer)) {
+                if (!tkbc_parse_move(env, l, ACTION_KITE_MOVE_ADD, &destination_kis, &ki, &remap,
+                                     parser_collector(brace_stack, brace_count), &tmp_buffer)) {
                     goto err;
                 }
                 break;
             } else if (strncmp("ROTATION", t.content, t.size) == 0) {
-                if (!tkbc_parse_rotation(env, l, ACTION_KITE_ROTATION, &destination_kis, &ki, &remap, parser_collector(brace_stack, brace_count),
-                                         &tmp_buffer)) {
+                if (!tkbc_parse_rotation(env, l, ACTION_KITE_ROTATION, &destination_kis, &ki, &remap,
+                                         parser_collector(brace_stack, brace_count), &tmp_buffer)) {
                     goto err;
                 }
                 break;
             } else if (strncmp("ROTATION_ADD", t.content, t.size) == 0) {
-                if (!tkbc_parse_rotation(env, l, ACTION_KITE_ROTATION_ADD, &destination_kis, &ki, &remap, parser_collector(brace_stack, brace_count),
-                                         &tmp_buffer)) {
+                if (!tkbc_parse_rotation(env, l, ACTION_KITE_ROTATION_ADD, &destination_kis, &ki, &remap,
+                                         parser_collector(brace_stack, brace_count), &tmp_buffer)) {
                     goto err;
                 }
                 break;
             } else if (strncmp("TIP_ROTATION", t.content, t.size) == 0) {
-                if (!tkbc_parse_tip_rotation(env, l, ACTION_KITE_TIP_ROTATION, &destination_kis, &ki, &remap, parser_collector(brace_stack, brace_count),
-                                             &tmp_buffer)) {
+                if (!tkbc_parse_tip_rotation(env, l, ACTION_KITE_TIP_ROTATION, &destination_kis, &ki, &remap,
+                                             parser_collector(brace_stack, brace_count), &tmp_buffer)) {
                     goto err;
                 }
                 break;
             } else if (strncmp("TIP_ROTATION_ADD", t.content, t.size) == 0) {
-                if (!tkbc_parse_tip_rotation(env, l, ACTION_KITE_TIP_ROTATION_ADD, &destination_kis, &ki, &remap, parser_collector(brace_stack, brace_count),
-                                             &tmp_buffer)) {
+                if (!tkbc_parse_tip_rotation(env, l, ACTION_KITE_TIP_ROTATION_ADD, &destination_kis, &ki, &remap,
+                                             parser_collector(brace_stack, brace_count), &tmp_buffer)) {
                     goto err;
                 }
                 break;
             } else if (strncmp("BEZIERCURVE_QUADRATIC", t.content, t.size) == 0) {
-                if (!tkbc_parse_bezier_curve(env, l, false, false, &destination_kis, &ki, &remap, parser_collector(brace_stack, brace_count), &tmp_buffer)) {
+                if (!tkbc_parse_bezier_curve(env, l, false, false, &destination_kis, &ki, &remap,
+                                             parser_collector(brace_stack, brace_count), &tmp_buffer)) {
                     goto err;
                 }
                 break;
             } else if (strncmp("BEZIERCURVE_CUBIC", t.content, t.size) == 0) {
-                if (!tkbc_parse_bezier_curve(env, l, true, false, &destination_kis, &ki, &remap, parser_collector(brace_stack, brace_count), &tmp_buffer)) {
+                if (!tkbc_parse_bezier_curve(env, l, true, false, &destination_kis, &ki, &remap,
+                                             parser_collector(brace_stack, brace_count), &tmp_buffer)) {
                     goto err;
                 }
                 break;
             } else if (strncmp("BEZIERCURVE_QUADRATIC_ADD", t.content, t.size) == 0) {
-                if (!tkbc_parse_bezier_curve(env, l, false, true, &destination_kis, &ki, &remap, parser_collector(brace_stack, brace_count), &tmp_buffer)) {
+                if (!tkbc_parse_bezier_curve(env, l, false, true, &destination_kis, &ki, &remap,
+                                             parser_collector(brace_stack, brace_count), &tmp_buffer)) {
                     goto err;
                 }
                 break;
             } else if (strncmp("BEZIERCURVE_CUBIC_ADD", t.content, t.size) == 0) {
-                if (!tkbc_parse_bezier_curve(env, l, true, true, &destination_kis, &ki, &remap, parser_collector(brace_stack, brace_count), &tmp_buffer)) {
+                if (!tkbc_parse_bezier_curve(env, l, true, true, &destination_kis, &ki, &remap,
+                                             parser_collector(brace_stack, brace_count), &tmp_buffer)) {
                     goto err;
                 }
                 break;
@@ -211,6 +230,9 @@ void tkbc_script_parser(Env *env) {
                 break;
             } else if (strncmp("WAIT", t.content, t.size) == 0) {
                 t = lexer_next(l);
+                if (t.kind != NUMBER) {
+                    goto err;
+                }
                 float duration = atof(lexer_token_to_cstr(l, &t));
 
                 frame = KITE_WAIT(duration);
@@ -218,6 +240,9 @@ void tkbc_script_parser(Env *env) {
                 break;
             } else if (strncmp("QUIT", t.content, t.size) == 0) {
                 t = lexer_next(l);
+                if (t.kind != NUMBER) {
+                    goto err;
+                }
                 float duration = atof(lexer_token_to_cstr(l, &t));
                 frame = KITE_QUIT(duration);
                 parser_append_frame(env, parser_collector(brace_stack, brace_count), frame);
@@ -231,16 +256,14 @@ void tkbc_script_parser(Env *env) {
             if (brace_count >= 16) {
                 goto err;
             }
-            brace_stack[brace_count++] =
-                tkbc_frames_node_alloc(&env->scratch_buf_script.space, FRAMES_PARALLEL);
+            brace_stack[brace_count++] = tkbc_frames_node_alloc(&env->scratch_buf_script.space, FRAMES_PARALLEL);
         } break;
 
         case PUNCT_LBRACKET: {
             if (brace_count >= 16) {
                 goto err;
             }
-            brace_stack[brace_count++] =
-                tkbc_frames_node_alloc(&env->scratch_buf_script.space, FRAMES_SEQUENTIAL);
+            brace_stack[brace_count++] = tkbc_frames_node_alloc(&env->scratch_buf_script.space, FRAMES_SEQUENTIAL);
         } break;
 
         case PUNCT_RBRACE: {
@@ -275,8 +298,6 @@ void tkbc_script_parser(Env *env) {
 
     if (_script_begin) {
         tkbc_fprintf(stderr, "ERROR", "Script END is not defined.");
-        char *base_name = tkbc_get_basename(env->script_file_name);
-        tkbc_set_script_name(&env->scratch_buf_script, base_name);
         tkbc__script_end(env);
     }
 
@@ -679,30 +700,7 @@ bool tkbc_parse_bezier_curve(Env *env, Lexer *lexer, bool cubic, bool add, Kite_
  * @return True if the name was parsed and expanded, otherwise false.
  */
 bool tkbc_parse_script_by_name(Env *env, Lexer *lexer, Frames *collector, Content *tmp_buffer) {
-    Token t = lexer_next(lexer);
-    const char *start = t.content;
-    size_t length = t.size;
-    bool quoted = t.kind == STRINGLITERAL;
-    if (quoted) {
-        if (length < 2) {
-            return false;
-        }
-        start += 1;    // Strip the surrounding quotes of the string literal.
-        length -= 2;
-    } else if (t.kind != IDENTIFIER) {
-        return false;
-    }
-
-    tmp_buffer->count = 0;
-    for (size_t i = 0; i < length; ++i) {
-        char c = start[i];
-        if (quoted && c == '\\' && i + 1 < length && (start[i + 1] == '"' || start[i + 1] == '\\')) {
-            c = start[++i];
-        }
-        space_tdap(tmp_buffer, c);
-    }
-    space_tdap(tmp_buffer, 0);
-    if (!tmp_buffer->elements) {
+    if (0 != tkbc_strip_string_litteral(lexer, tmp_buffer)) {
         return false;
     }
 
@@ -715,6 +713,46 @@ bool tkbc_parse_script_by_name(Env *env, Lexer *lexer, Frames *collector, Conten
         tkbc_script_by_name(env, tmp_buffer->elements);
     }
     return true;
+}
+
+/**
+ * @brief This function moves the string literal to an identifier style name.
+ *
+ * @param lexer The data to parse should be located in her.
+ * @param tmp_buffer A scratch buffer for constructing the script name after
+ *                   parsing.
+ * @return 0 if stripping the literal succeeded, otherwise 1 if the token was not a STRINGLITERAL, -1 if
+ * unbalanced quotes, -2 if allocation failed.
+ */
+int tkbc_strip_string_litteral(Lexer *lexer, Content *tmp_buffer) {
+    tmp_buffer->count = 0;
+    Token t = lexer_next(lexer);
+    const char *start = t.content;
+    size_t length = t.size;
+    if (t.kind != STRINGLITERAL) {
+        return 1;
+    }
+
+    if (length < 2) {
+        return -1;
+    }
+
+    start += 1;  // Strip the surrounding quotes of the string literal.
+    length -= 2;
+
+    for (size_t i = 0; i < length; ++i) {
+        char c = start[i];
+        if (c == '\\' && i + 1 < length && (start[i + 1] == '"' || start[i + 1] == '\\')) {
+            c = start[++i];
+        }
+        space_tdap(tmp_buffer, c);
+    }
+    space_tdap(tmp_buffer, 0);
+    if (!tmp_buffer->elements) {
+        return -2;
+    }
+
+    return 0;
 }
 
 /**
