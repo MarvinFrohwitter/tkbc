@@ -202,5 +202,13 @@ skystep_script {
     );
     script_end();
 
+    // Refer to the already built scripts by name and play them in parallel
+    // inside a new script. Both referenced scripts drive the same kites, so
+    // they fight over them (the later one in the SET wins per frame); use
+    // disjoint kite groups to fly several scripts together cleanly.
+    script_begin("Combined");
+    SET(script_by_name("Split"), script_by_name("My Immortal"), KITE_WAIT(1));
+    script_end();
+
     free(ki.elements);
 }

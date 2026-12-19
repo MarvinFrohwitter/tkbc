@@ -28,6 +28,7 @@
     X(Kite_Ids, tkbc_indexs_range_space, Space *space, int start, int end)                                             \
     X(Kite_Ids, tkbc_indexs_range, int start, int end)                                                                 \
     X(Kite_Ids, tkbc_kite_array_generate, Env *env, size_t kite_count)                                                 \
+    X(Frames *, tkbc_script_by_name, Env *env, const char *name)                                                      \
     X(void, tkbc_print_script, FILE *stream, Script *script)                                                           \
     X(void, tkbc_debug_print_and_export_all_scripts, FILE *stream, Env *env, const char *path)                         \
     X(Frames *, tkbc_kite_bezier_quadratic, Env *env, Kite_Ids kite_index_array, Vector2 p1, Vector2 p2, Vector2 p3,  \
@@ -74,6 +75,11 @@ void tkbc__script_input(Env *env);
 // operator sequences tkbc__set_begin() before the arguments are evaluated.
 #define SET(...) (tkbc__set_begin(env), tkbc__register_frames(env, __VA_ARGS__, NULL))
 #define COLLECTION(...) SET(__VA_ARGS__)
+
+// Expands the named, already finished script (script_end() called) as a
+// SEQUENTIAL chain of its blocks: inside SET(...) it runs in parallel with
+// its siblings, as a statement its blocks become consecutive script blocks.
+#define script_by_name(name) tkbc_script_by_name(env, (name))
 
 #define KITE_QUIT(duration) tkbc_frame_generate(ACTION_KITE_QUIT, ((Kite_Ids){0}), ((Quit_Action){}), (duration))
 #define KITE_WAIT(duration) tkbc_frame_generate(ACTION_KITE_WAIT, ((Kite_Ids){0}), ((Wait_Action){}), (duration))

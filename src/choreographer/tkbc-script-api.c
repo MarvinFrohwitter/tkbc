@@ -916,6 +916,86 @@ Frames *tkbc_kite_bezier_cubic_add(Env *env, Kite_Ids kite_index_array, Vector2 
                                                                     angle, rotation_duration));
 }
 
+// ===========================================================================
+// ========================== SCRIPT BY NAME ====================================
+// ===========================================================================
+
+/**
+ * @brief Expands the script registered under the given name into the script
+ * currently being built, like a bezier/team figure: the returned SEQUENTIAL
+ * chain holds a deep copy of every authored block of the named script, so
+ * the blocks run one after another inside the chain while the chain itself
+ * runs in parallel with its siblings inside SET(...). As a statement the
+ * blocks are registered as consecutive script blocks instead. Referencing
+ * several scripts in one SET therefore plays them all at the same time
+ * inside the enclosing new script.
+ *
+ * Only scripts already finished with script_end() (and thus present in
+ * env->scripts) can be referenced; the script currently being built cannot
+ * refer to itself. The copies are reset to their authored state, so a named
+ * script that already played (durations spent, frames finished) still
+ * replays in full, and its kite start positions are re-patched from the live
+ * kites when the enclosing block is registered. An unknown or empty name
+ * warns and yields an empty chain, so the remaining SET(...) arguments (a
+ * NULL would end the variadic registration) still take effect.
+ *
+ * @param env The global state of the application.
+ * @param name The name given to script_begin(...) of the referenced script.
+ * @return The sequential chain, or NULL when env is invalid / out of memory.
+ */
+Frames *tkbc_script_by_name(Env *env, const char *name) {
+    if (!env) {
+        return NULL;
+    }
+    Frames *chain = tkbc_frames_node_alloc(&env->scratch_buf_script.space, FRAMES_SEQUENTIAL);
+    if (!chain) {
+        return NULL;
+    }
+    if (!env->script_setup) {
+        tkbc_fprintf(stderr, "WARNING", "script_by_name(\"%s\") ignored: no script is being built (script_begin() missing).\n",
+                     name ? name : "");
+        return chain;
+    }
+    if (!name || name[0] == '\0') {
+        tkbc_fprintf(stderr, "WARNING", "script_by_name() ignored: the script name is empty.\n");
+        return chain;
+    }
+
+    Script *script = tkbc_find_script_by_name(env, name);
+    if (!script) {
+        tkbc_fprintf(stderr, "WARNING",
+                     "No script named \"%s\" found. Only scripts already finished with script_end() can be referenced by name.\n",
+                     name);
+        return chain;
+    }
+
+    // Copy the authored blocks, not the per-tick upscaled timeline.
+    const Frames *blocks = (script->original_elements && script->original_count > 0) ? script->original_elements
+                                                                                      : script->elements;
+    size_t block_count = (script->original_elements && script->original_count > 0) ? script->original_count
+                                                                                   : script->count;
+    for (size_t i = 0; i < block_count; ++i) {
+        Frames *copy = tkbc_deep_copy_frames_node(&env->scratch_buf_script.space, (Frames *) &blocks[i]);
+        if (!copy) {
+            continue;
+        }
+        tkbc_reset_frames_state_recursive(copy);
+        copy->frames_index = 0;
+        copy->is_upscaled = false;
+        // Start positions are geometry of the referenced script's build;
+        // registration of the enclosing block patches them from the live
+        // kites, exactly like for freshly authored frames.
+        copy->kite_frame_positions = (Kite_Positions){0};
+        tkbc_frames_node_push_frames(&env->scratch_buf_script.space, chain, copy);
+    }
+
+    if (env->frames_collect_depth > 0 || env->frames_capture_count > 0) {
+        return chain;
+    }
+    tkbc_emit_frames_chain_as_blocks(env, chain);
+    return chain;
+}
+
 static void tkbc_print_frame_element(FILE *stream, const Frame_Element *element, int depth);
 
 static void tkbc_print_frames_node(FILE *stream, const Frames *node, int depth) {

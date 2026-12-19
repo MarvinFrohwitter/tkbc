@@ -91,6 +91,7 @@ void tkbc_input_handler_script(Env *env);
 
 // -------Live script editing-------
 Script *tkbc_find_script_by_id(Env *env, UUID script_id);
+Script *tkbc_find_script_by_name(Env *env, const char *name);
 UUID tkbc_create_live_script(Env *env);
 void tkbc_live_editor_copy_kite_ids(Space *space, const Kite_Ids *source, Kite_Ids *target);
 void tkbc_live_editor_toggle_kite_selection(Env *env, Id kite_id);

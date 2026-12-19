@@ -4220,6 +4220,26 @@ Script *tkbc_find_script_by_id(Env *env, UUID script_id) {
 }
 
 /**
+ * @brief Finds a registered script by its name (the first match wins).
+ *
+ * @param env The global state of the application.
+ * @param name The name to look for.
+ * @return The script or NULL if no registered script carries that name. The
+ * pointer is invalidated by every operation that adds or removes a script.
+ */
+Script *tkbc_find_script_by_name(Env *env, const char *name) {
+    if (!env || !name) {
+        return NULL;
+    }
+    for (size_t i = 0; i < env->scripts.count; ++i) {
+        if (strcmp(tkbc_script_name(&env->scripts.elements[i]), name) == 0) {
+            return &env->scripts.elements[i];
+        }
+    }
+    return NULL;
+}
+
+/**
  * @brief Creates a new script that is filled with actions in the live editor.
  *
  * The script starts with the same zero length WAIT frame every compiled in
