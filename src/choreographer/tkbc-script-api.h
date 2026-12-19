@@ -29,6 +29,7 @@
     X(Kite_Ids, tkbc_indexs_range, int start, int end)                                                                 \
     X(Kite_Ids, tkbc_kite_array_generate, Env *env, size_t kite_count)                                                 \
     X(Frames *, tkbc_script_by_name, Env *env, const char *name)                                                      \
+    X(Frames *, tkbc_script_by_name_build, Env *env, const char *name)                                                \
     X(void, tkbc_print_script, FILE *stream, Script *script)                                                           \
     X(void, tkbc_debug_print_and_export_all_scripts, FILE *stream, Env *env, const char *path)                         \
     X(Frames *, tkbc_kite_bezier_quadratic, Env *env, Kite_Ids kite_index_array, Vector2 p1, Vector2 p2, Vector2 p3,  \

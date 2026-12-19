@@ -204,6 +204,11 @@ void tkbc_script_parser(Env *env) {
                     goto err;
                 }
                 break;
+            } else if (strncmp("SCRIPT_BY_NAME", t.content, t.size) == 0) {
+                if (!tkbc_parse_script_by_name(env, l, parser_collector(brace_stack, brace_count), &tmp_buffer)) {
+                    goto err;
+                }
+                break;
             } else if (strncmp("WAIT", t.content, t.size) == 0) {
                 t = lexer_next(l);
                 float duration = atof(lexer_token_to_cstr(l, &t));
@@ -649,6 +654,66 @@ bool tkbc_parse_bezier_curve(Env *env, Lexer *lexer, bool cubic, bool add, Kite_
         }
     }
 
+    return true;
+}
+
+/**
+ * @brief The function parses a SCRIPT_BY_NAME reference out of the current
+ * lexer content and expands the named script into the script currently
+ * being parsed, like the C api: SCRIPT_BY_NAME "name" (quoted, also for
+ * names with spaces or a .kite file name) or SCRIPT_BY_NAME name (bare
+ * identifier). The referenced script must already be loaded (its name is
+ * the script_begin(...) name, for .kite scripts the file name). Its blocks
+ * become a sequential chain that runs in parallel with its siblings inside
+ * braces, in place inside brackets, or as consecutive blocks at top level.
+ * Unlike the file-local ids of this file, the copied frames keep the kite
+ * ids of the referenced script, so that script's own kites fly. An unknown
+ * name warns and expands to an empty chain.
+ *
+ * @param env The global state of the application.
+ * @param lexer The parsing state of the .kite script.
+ * @param collector The brace/bracket collector to append the chain to, NULL
+ *                  at top level.
+ * @param tmp_buffer A scratch buffer for constructing the script name after
+ *                   parsing.
+ * @return True if the name was parsed and expanded, otherwise false.
+ */
+bool tkbc_parse_script_by_name(Env *env, Lexer *lexer, Frames *collector, Content *tmp_buffer) {
+    Token t = lexer_next(lexer);
+    const char *start = t.content;
+    size_t length = t.size;
+    bool quoted = t.kind == STRINGLITERAL;
+    if (quoted) {
+        if (length < 2) {
+            return false;
+        }
+        start += 1;    // Strip the surrounding quotes of the string literal.
+        length -= 2;
+    } else if (t.kind != IDENTIFIER) {
+        return false;
+    }
+
+    tmp_buffer->count = 0;
+    for (size_t i = 0; i < length; ++i) {
+        char c = start[i];
+        if (quoted && c == '\\' && i + 1 < length && (start[i + 1] == '"' || start[i + 1] == '\\')) {
+            c = start[++i];
+        }
+        space_tdap(tmp_buffer, c);
+    }
+    space_tdap(tmp_buffer, 0);
+    if (!tmp_buffer->elements) {
+        return false;
+    }
+
+    if (collector) {
+        Frames *chain = tkbc_script_by_name_build(env, tmp_buffer->elements);
+        if (chain) {
+            tkbc_frames_node_push_frames(&env->scratch_buf_script.space, collector, chain);
+        }
+    } else {
+        tkbc_script_by_name(env, tmp_buffer->elements);
+    }
     return true;
 }
 

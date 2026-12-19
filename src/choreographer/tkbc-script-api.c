@@ -940,10 +940,11 @@ Frames *tkbc_kite_bezier_cubic_add(Env *env, Kite_Ids kite_index_array, Vector2 
  * NULL would end the variadic registration) still take effect.
  *
  * @param env The global state of the application.
- * @param name The name given to script_begin(...) of the referenced script.
+ * @param name The name given to script_begin(...) of the referenced script
+ *             (for .kite scripts the file name, e.g. "first.kite").
  * @return The sequential chain, or NULL when env is invalid / out of memory.
  */
-Frames *tkbc_script_by_name(Env *env, const char *name) {
+Frames *tkbc_script_by_name_build(Env *env, const char *name) {
     if (!env) {
         return NULL;
     }
@@ -989,6 +990,25 @@ Frames *tkbc_script_by_name(Env *env, const char *name) {
         tkbc_frames_node_push_frames(&env->scratch_buf_script.space, chain, copy);
     }
 
+    return chain;
+}
+
+/**
+ * @brief Finishes a script-by-name chain like the bezier builders do: inside
+ * SET(...) the chain is returned as a collection element, and at top level
+ * its blocks are registered as consecutive script blocks. The parser uses
+ * tkbc_script_by_name_build() directly and pushes the chain into its own
+ * collector instead.
+ *
+ * @param env The global state of the application.
+ * @param name The name of the referenced script.
+ * @return The sequential chain, or NULL when env is invalid / out of memory.
+ */
+Frames *tkbc_script_by_name(Env *env, const char *name) {
+    Frames *chain = tkbc_script_by_name_build(env, name);
+    if (!chain) {
+        return NULL;
+    }
     if (env->frames_collect_depth > 0 || env->frames_capture_count > 0) {
         return chain;
     }

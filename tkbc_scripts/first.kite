@@ -1,6 +1,7 @@
 KITES 2
 BEGIN
-
+    {    SCRIPT_BY_NAME "Split"
+        {
         MOVE_ADD KITES 0 -50 1
 
         MOVE_ADD (0 1 2) 0 -30 5
@@ -17,5 +18,5 @@ BEGIN
         ROTATION_ADD KITES 180 2
         WAIT 2
         QUIT 100
-    }
+   } } }
 END

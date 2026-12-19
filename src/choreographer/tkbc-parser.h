@@ -30,6 +30,7 @@ bool tkbc_parse_tip_rotation(Env *env, Lexer *lexer, Action_Kind kind, Kite_Ids 
 
 bool tkbc_parse_bezier_curve(Env *env, Lexer *lexer, bool cubic, bool add, Kite_Ids *destination_kis, Kite_Ids *ki,
                              Kite_Id_Remap *remap, Frames *collector, Content *tmp_buffer);
+bool tkbc_parse_script_by_name(Env *env, Lexer *lexer, Frames *collector, Content *tmp_buffer);
 
 bool tkbc_parse_number_prolog(Lexer *lexer, Content *tmp_buffer);
 bool tkbc_parse_float(float *number, Lexer *lexer, Content *tmp_buffer);
