@@ -485,6 +485,13 @@ BEGIN
 END
 ```
 
+Optionally after the BEGIN tag a name for the script can be specified.
+
+```Scala
+BEGIN "EXAMPLE-NAME"
+END
+```
+
 Step 3
 
 For definition of the kite ids that should be effected by the primitive call
