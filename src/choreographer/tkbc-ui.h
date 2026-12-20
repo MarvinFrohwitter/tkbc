@@ -13,6 +13,7 @@ Vector2 tkbc_get_position_in_rect(Rectangle rect, float rectangle_scale, Vector2
 void tkbc_ui_post_handler(Env *env);
 void tkbc_display_kite_information_text(Env *env, Kite_State *kite_state);
 void tkbc_display_kite_information(Env *env);
+bool tkbc_kite_speed_sliders_captures_mouse(void);
 
 void tkbc_scrollbar(Scrollbar *scrollbar, Rectangle outer_container, size_t items_height, size_t items_count,
                     size_t screen_items, size_t *top_interaction_box);

@@ -1,6 +1,7 @@
 #include "tkbc-input-handler.h"
 #include "../global/tkbc-utils.h"
 #include "tkbc-keymaps.h"
+#include "tkbc-ui.h"
 
 #include "raylib.h"
 #include "raymath.h"
@@ -13,7 +14,7 @@
 #define TKBC_CAMERA_PAN_SPEED 800.0f  // Screen pixels per second at zoom 1.
 
 /**
- * @brief Checks if either alt key is held down. Alt is the modifier for all
+ * @brief Checks if the left alt key is held down. Alt is the modifier for all
  * camera (scene pan and zoom) controls.
  */
 bool tkbc_alt_is_down(void) {
@@ -39,6 +40,9 @@ Vector2 tkbc_scene_mouse_position(const Camera2D *camera) {
  * @param env The global state of the application.
  */
 void tkbc_input_handler_camera(Env *env) {
+    static bool alt_mouse_dragging = false;
+    static Vector2 alt_drag_prev_mouse = {0};
+
     if (!env) {
         return;
     }
@@ -55,6 +59,7 @@ void tkbc_input_handler_camera(Env *env) {
     }
 
     if (!tkbc_alt_is_down()) {
+        alt_mouse_dragging = false;
         return;
     }
 
@@ -63,13 +68,29 @@ void tkbc_input_handler_camera(Env *env) {
 
     float wheel = GetMouseWheelMoveV().y;
     if (fabsf(wheel) > 0.0001f) {
-        float zoom = tkbc_clamp(camera->zoom * powf(TKBC_CAMERA_ZOOM_STEP, wheel), TKBC_CAMERA_MIN_ZOOM,
-                                TKBC_CAMERA_MAX_ZOOM);
+        float zoom =
+            tkbc_clamp(camera->zoom * powf(TKBC_CAMERA_ZOOM_STEP, wheel), TKBC_CAMERA_MIN_ZOOM, TKBC_CAMERA_MAX_ZOOM);
         // Move the target so the scene point under the cursor stays under it.
         Vector2 center = {width / 2.0f, height / 2.0f};
         camera->target.x = world_before_zoom.x - (mouse.x - center.x) / zoom;
         camera->target.y = world_before_zoom.y - (mouse.y - center.y) / zoom;
         camera->zoom = zoom;
+    }
+
+    // ALT + hold left mouse: drag the scene around (same effect as ALT+WASD panning).
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        if (!tkbc_kite_speed_sliders_captures_mouse()) {
+            alt_mouse_dragging = true;
+            alt_drag_prev_mouse = mouse;
+        }
+    }
+    if (alt_mouse_dragging && IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+        Vector2 delta = {mouse.x - alt_drag_prev_mouse.x, mouse.y - alt_drag_prev_mouse.y};
+        camera->target.x -= delta.x / camera->zoom;
+        camera->target.y -= delta.y / camera->zoom;
+        alt_drag_prev_mouse = mouse;
+    } else if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+        alt_mouse_dragging = false;
     }
 
     Vector2 pan = {0};
@@ -954,8 +975,7 @@ void tkbc_calculate_and_update_face_mouse_angle(Kite_State *state, const Camera2
         .x = mouse_pos.x - pivot.x,
         .y = mouse_pos.y - pivot.y,
     };
-    if (distance_to_mouse.x * distance_to_mouse.x + distance_to_mouse.y * distance_to_mouse.y <=
-        EPSILON * EPSILON) {
+    if (distance_to_mouse.x * distance_to_mouse.x + distance_to_mouse.y * distance_to_mouse.y <= EPSILON * EPSILON) {
         return;
     }
     distance_to_mouse = Vector2Normalize(distance_to_mouse);

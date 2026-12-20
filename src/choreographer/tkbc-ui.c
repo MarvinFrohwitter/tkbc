@@ -984,8 +984,9 @@ bool tkbc_ui_mic_popup(Env *env) {
         check_return(false);
     }
 
-    DrawRectangleRounded(base, 0.05f, panel_corner_segments, TKBC_UI_BLACK_ALPHA);
-    DrawRectangleRoundedLinesEx(base, 0.05f, panel_corner_segments, 2, TKBC_UI_WHITE);
+    const float roundness = 0.1f;
+    DrawRectangleRounded(base, roundness, panel_corner_segments, TKBC_UI_BLACK_ALPHA);
+    DrawRectangleRoundedLinesEx(base, roundness, panel_corner_segments, 2, TKBC_UI_WHITE);
 
     DrawTextEx(env->font, "SELECT MICROPHONE", (Vector2){base.x + padding, base.y + (header_height - 22.0f) / 2}, 22, 2,
                TKBC_UI_WHITE);
@@ -1049,7 +1050,7 @@ bool tkbc_ui_mic_popup(Env *env) {
         Vector2 label_size = tkbc_reduce_str_to_fit_box(env->font, label, &label_font_size, 2, label_box);
         tkbc_BeginScissorMode(label_box);
         DrawTextEx(env->font, label, (Vector2){label_box.x, row.y + row.height / 2 - label_size.y / 2}, label_font_size,
-                   2, TKBC_UI_BLACK);
+                   2, TKBC_UI_WHITE);
         EndScissorMode();
     }
     EndScissorMode();
@@ -1100,7 +1101,7 @@ bool tkbc_ui_mic_popup(Env *env) {
         DrawTextEx(env->font, refresh_label,
                    (Vector2){refresh.x + refresh.width / 2 - refresh_size.x / 2,
                              refresh.y + refresh.height / 2 - refresh_size.y / 2},
-                   refresh_font_size, 1, TKBC_UI_BLACK);
+                   refresh_font_size, 1, TKBC_UI_WHITE);
 
         const char *hint = popup->status[0] != '\0' ? popup->status : "Click a microphone - ESC cancels";
         Rectangle hint_box = {
@@ -4735,6 +4736,70 @@ void tkbc_ui_live_script_editor(Env *env) {
     }
 }
 
+static bool kite_speed_sliders_open = false;
+static int kite_speed_slider_drag = -1; /* -1 none, 0 turn, 1 fly */
+static Rectangle kite_speed_panel_rect = {0};
+static Rectangle kite_speed_info_rect = {0};
+static bool kite_speed_info_visible = false;
+
+bool tkbc_kite_speed_sliders_captures_mouse(void) {
+    Vector2 mouse = GetMousePosition();
+    bool alt_down = IsKeyDown(KEY_LEFT_ALT);
+    if (kite_speed_info_visible && alt_down && CheckCollisionPointRec(mouse, kite_speed_info_rect)) {
+        return true;
+    }
+    if (!kite_speed_sliders_open) return false;
+    return CheckCollisionPointRec(mouse, kite_speed_panel_rect) || kite_speed_slider_drag != -1;
+}
+
+static float tkbc_slider_value_from_mouse(Rectangle bar, float min, float max) {
+    if (bar.width <= 0) return min;
+    float t = (GetMousePosition().x - bar.x) / bar.width;
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    return min + t * (max - min);
+}
+
+static void tkbc_draw_kite_speed_slider(Font font, const char *label, Rectangle row, float *value, float min, float max,
+                                        int slider_index) {
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%s: %.0f", label, *value);
+    DrawTextEx(font, buf, (Vector2){row.x, row.y}, 18, 2, TKBC_UI_WHITE);
+
+    Rectangle bar = {row.x, row.y + 26, row.width, 6};
+    float t = (max > min) ? (*value - min) / (max - min) : 0.0f;
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+
+    bool active = (kite_speed_slider_drag == slider_index);
+    Color color = active ? TKBC_UI_PURPLE : TKBC_UI_TEAL;
+
+    DrawRectangleRec(bar, TKBC_UI_GRAY_ALPHA);
+    Rectangle filled = bar;
+    filled.width *= t;
+    DrawRectangleRec(filled, color);
+
+    float knob_radius = fmaxf(4.0f, bar.height * 0.9f);
+    Vector2 knob = {bar.x + t * bar.width, bar.y + bar.height * 0.5f};
+    DrawCircleV(knob, knob_radius, color);
+
+    Rectangle hit = {bar.x - knob_radius, bar.y - 8, bar.width + knob_radius * 2, bar.height + 16};
+    Vector2 mouse = GetMousePosition();
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, hit)) {
+        kite_speed_slider_drag = slider_index;
+        *value = tkbc_slider_value_from_mouse(bar, min, max);
+    }
+    if (kite_speed_slider_drag == slider_index) {
+        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+            *value = tkbc_slider_value_from_mouse(bar, min, max);
+        } else {
+            kite_speed_slider_drag = -1;
+        }
+    }
+    if (*value < min) *value = min;
+    if (*value > max) *value = max;
+}
+
 /**
  * @brief The function is a way of getting information of the first selected
  * kite on the screen. This contains things like fly_speed and turn_speed.
@@ -4746,7 +4811,15 @@ void tkbc_display_kite_information(Env *env) {
         env->show_kite_information = !env->show_kite_information;
     }
     if (!env->show_kite_information) {
+        kite_speed_sliders_open = false;
+        kite_speed_slider_drag = -1;
+        kite_speed_info_visible = false;
         return;
+    }
+
+    if (kite_speed_sliders_open && IsKeyPressed(KEY_ESCAPE)) {
+        kite_speed_sliders_open = false;
+        kite_speed_slider_drag = -1;
     }
 
     for (size_t i = 0; i < env->kite_array.count; ++i) {
@@ -4755,6 +4828,10 @@ void tkbc_display_kite_information(Env *env) {
             return;
         }
     }
+
+    kite_speed_sliders_open = false;
+    kite_speed_slider_drag = -1;
+    kite_speed_info_visible = false;
 }
 
 /**
@@ -4770,7 +4847,54 @@ void tkbc_display_kite_information_text(Env *env, Kite_State *kite_state) {
     sprintf(buf, "Turn Speed: %.0f \t Fly Speed: %.0f \t Line Wraps %ld", kite_state->kite->turn_speed,
             kite_state->kite->fly_speed, wraps);
     Vector2 pos = {10, 10};
-    DrawTextEx(env->font, buf, pos, 20, 2, TKBC_UI_TEAL);
+    float font_size = 20;
+    float spacing = 2;
+    DrawTextEx(env->font, buf, pos, font_size, spacing, TKBC_UI_TEAL);
+
+    Vector2 text_size = MeasureTextEx(env->font, buf, font_size, spacing);
+    Rectangle info_rect = {pos.x - 4, pos.y - 4, text_size.x + 8, text_size.y + 8};
+    kite_speed_info_rect = info_rect;
+    kite_speed_info_visible = true;
+
+    bool alt_down = IsKeyDown(KEY_LEFT_ALT);
+    Vector2 mouse = GetMousePosition();
+    if (alt_down && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, info_rect)) {
+        kite_speed_sliders_open = !kite_speed_sliders_open;
+        kite_speed_slider_drag = -1;
+    }
+
+    if (!kite_speed_sliders_open) {
+        return;
+    }
+
+    const float panel_w = 300;
+    const float panel_h = 150;
+    const float panel_x = pos.x;
+    const float panel_y = pos.y + text_size.y + 12;
+    const float padding = 12.0f;
+    const float roundness = 0.1f;
+    const float panel_corner_segments = 10.0f;
+    kite_speed_panel_rect = (Rectangle){panel_x, panel_y, panel_w, panel_h};
+
+    DrawRectangleRounded(kite_speed_panel_rect, roundness, panel_corner_segments, TKBC_UI_BLACK_ALPHA);
+    DrawRectangleRoundedLinesEx(kite_speed_panel_rect, roundness, panel_corner_segments, 2, TKBC_UI_WHITE);
+
+    DrawTextEx(env->font, "KITE SPEED", (Vector2){panel_x + padding, panel_y + 10}, 22, 2, TKBC_UI_WHITE);
+
+    Rectangle turn_row = {panel_x + padding, panel_y + 44, panel_w - 2 * padding, 40};
+    Rectangle fly_row = {panel_x + padding, panel_y + 92, panel_w - 2 * padding, 40};
+
+    tkbc_draw_kite_speed_slider(env->font, "Turn Speed", turn_row, &kite_state->kite->turn_speed, 0, 100, 0);
+    tkbc_draw_kite_speed_slider(env->font, "Fly Speed", fly_row, &kite_state->kite->fly_speed, 0, 100, 1);
+
+    // Close the panel when clicking outside of it (without starting a slider drag).
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !CheckCollisionPointRec(mouse, kite_speed_panel_rect) &&
+        !CheckCollisionPointRec(mouse, info_rect)) {
+        // Don't close on the same click that was used to toggle; that click is already handled above.
+        // This condition only runs when the click wasn't on info_rect, so it's safe.
+        kite_speed_sliders_open = false;
+        kite_speed_slider_drag = -1;
+    }
 }
 
 /**
