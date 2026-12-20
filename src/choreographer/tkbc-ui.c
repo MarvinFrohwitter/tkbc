@@ -10,6 +10,7 @@
 #include "rlgl.h"
 #include "tkbc-input-handler.h"
 #include "tkbc-keymaps.h"
+#include "tkbc-kite-recorder.h"
 #include "tkbc-mic-recorder.h"
 #include "tkbc-script-api.h"
 #include "tkbc-script-converter.h"
@@ -5967,6 +5968,11 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
         if (env->script_executions.elements[i].bar_interaction) {
             any_hover = true;
         }
+        // An active kite recording on this script keeps the bottom bars up,
+        // so its pause/stop buttons stay reachable (like a mic placeholder).
+        any_hover = any_hover || (env->kite_recorder.active &&
+                                  tkbc_uuid_equals(env->kite_recorder.script_id,
+                                                   env->script_executions.elements[i].script_id));
         Rectangle script_bar = {0};
         Vector2 script_center = {0};
         float radius = 0;
@@ -6156,6 +6162,20 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
     float script_radius = 0;
     tkbc_ui_bottom_bar_layout(env, &execution->bar_base, &script_center, &script_radius, music_slots + slot_index);
 
+    // The right end of the bar is reserved for the kite recording buttons,
+    // at the same position (and with the same area width) as the audio
+    // volume slider / microphone recording controls on the music bars.
+    // The seekable part of the script bar shrinks by that area.
+    Rectangle seek_rect = execution->bar_base;
+    seek_rect.width = fmaxf(execution->bar_base.width - tkbc_ui_music_volume_area_width(execution->bar_base),
+                            execution->bar_base.width * 0.5f);
+    Rectangle rec_area = {seek_rect.x + seek_rect.width, execution->bar_base.y,
+                          execution->bar_base.x + execution->bar_base.width - (seek_rect.x + seek_rect.width),
+                          execution->bar_base.height};
+    // Mouse scrubbing maps over the seekable part only; the recording
+    // buttons own the right-hand area. tkbc_scrub_frames() reads this.
+    execution->bar_seek = seek_rect;
+
     // The outer bracket spans from the bottom-most music row to the script
     // timelines, so it links every audio row with every script at once.
     // Inside it, the script bracket (drawn here) spans only the script rows
@@ -6183,12 +6203,16 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
     execution->bar_front.x = execution->bar_base.x;
     execution->bar_front.y = execution->bar_base.y;
     if (is_focused || !in_list) {
-        env->timeline_base = execution->bar_base;
+        // The legacy scrub mapping uses the seekable part of the bar, so
+        // the teal indicator ends up exactly under the mouse/verical line.
+        env->timeline_base = seek_rect;
         env->timeline_front = execution->bar_front;
     }
 
     Vector2 mouse_pos = GetMousePosition();
-    bool bar_hovered = CheckCollisionPointRec(mouse_pos, execution->bar_base);
+    // Scrubbing (and its hover preview) only arms on the seekable part;
+    // the recording buttons at the right end own their clicks.
+    bool bar_hovered = CheckCollisionPointRec(mouse_pos, seek_rect);
     bool bar_dragging = execution->bar_interaction;
 
     Vector2 merged_center = script_center;
@@ -6323,18 +6347,28 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
     assert(frames_index_count != 0);
     assert(segments <= frames_index_count);
 
-    float segment_width = execution->bar_base.width / (float) frames_index_count;
+    float segment_width = seek_rect.width / (float) frames_index_count;
     float segments_width = segment_width * (float) segments;
 
-    // The inner box only reflects the script position. Deriving its width
-    // from the mouse position filled it completely as soon as the mouse
-    // passed the right edge (e.g. over the delete button), even without a
-    // click on the timeline. Only a finished timeline fills the whole bar;
-    // clamp so float rounding can never draw past the base.
-    if (segments >= frames_index_count) {
-        execution->bar_front.width = execution->bar_base.width;
+    // The inner box reflects the script position (segment-quantized).
+    // Deriving it from the mouse on hover filled it completely as soon as
+    // the mouse passed the right edge (e.g. over the delete button), even
+    // without a click on the timeline. Only a finished timeline fills the
+    // whole bar; clamp so float rounding can never draw past the base.
+    // While this bar is actually being dragged, the front follows the
+    // mouse exactly instead: the scrub target is sent/applied over the
+    // network or through the legacy views with a frame of latency, and
+    // the segment quantization alone would leave the teal end visibly
+    // behind the vertical scrub line at the mouse. On release it snaps
+    // back to the end of the frame under the mouse (at most one segment).
+    if (bar_dragging && seek_rect.width > 0) {
+        float drag_progress = tkbc_clamp((mouse_pos.x - seek_rect.x) / seek_rect.width, 0.0f, 1.0f);
+        execution->bar_front.width = drag_progress * seek_rect.width;
+        segments_width = execution->bar_front.width;
+    } else if (segments >= frames_index_count) {
+        execution->bar_front.width = seek_rect.width;
     } else if (segments > 0) {
-        execution->bar_front.width = fminf(segments_width, execution->bar_base.width);
+        execution->bar_front.width = fminf(segments_width, seek_rect.width);
     } else {
         execution->bar_front.width = 0;
     }
@@ -6366,7 +6400,15 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
         char current_time_text[32] = {0};
         char total_time_text[32] = {0};
         tkbc_ui_format_time(script_elapsed, current_time_text, sizeof(current_time_text));
-        tkbc_ui_format_time(script_duration, total_time_text, sizeof(total_time_text));
+        // While this script is being recorded into, the right-hand time
+        // shows the already captured recording length instead of the
+        // script duration its (still unchanged) timeline reports.
+        if (env->kite_recorder.active && tkbc_uuid_equals(env->kite_recorder.script_id, script_unload_id)) {
+            tkbc_ui_format_time((float) env->kite_recorder.recorded_seconds, total_time_text,
+                                sizeof(total_time_text));
+        } else {
+            tkbc_ui_format_time(script_duration, total_time_text, sizeof(total_time_text));
+        }
 
         float time_padding = fmaxf(4.0f, execution->bar_base.height * 0.18f);
         Vector2 current_size = MeasureTextEx(env->font, current_time_text, (float) time_font_size, time_spacing);
@@ -6376,7 +6418,7 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
             .y = execution->bar_base.y + (execution->bar_base.height - current_size.y) * 0.5f,
         };
         Vector2 total_position = {
-            .x = execution->bar_base.x + execution->bar_base.width - time_padding - total_size.x,
+            .x = seek_rect.x + seek_rect.width - time_padding - total_size.x,
             .y = execution->bar_base.y + (execution->bar_base.height - total_size.y) * 0.5f,
         };
 
@@ -6392,7 +6434,7 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
     if (script_name[0] != '\0') {
         Vector2 script_name_size = MeasureTextEx(env->font, script_name, (float) time_font_size, time_spacing);
         Vector2 script_name_position = {
-            .x = execution->bar_base.x + (execution->bar_base.width - script_name_size.x) * 0.5f,
+            .x = seek_rect.x + (seek_rect.width - script_name_size.x) * 0.5f,
             .y = execution->bar_base.y + (execution->bar_base.height - script_name_size.y) * 0.5f,
         };
         tkbc_ui_draw_time(env, script_name, script_name_position, time_font_size, time_spacing);
@@ -6432,8 +6474,8 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
     char seek_tooltip_text[32] = {0};
     Vector2 seek_tooltip_size = {0};
     bool has_seek_tooltip = false;
-    if (has_script_times && execution->bar_base.width > 0 && (bar_hovered || bar_dragging)) {
-        float seek_progress = tkbc_clamp((mouse_pos.x - execution->bar_base.x) / execution->bar_base.width, 0.0f, 1.0f);
+    if (has_script_times && seek_rect.width > 0 && (bar_hovered || bar_dragging)) {
+        float seek_progress = tkbc_clamp((mouse_pos.x - seek_rect.x) / seek_rect.width, 0.0f, 1.0f);
         size_t hover_index =
             seek_progress >= 1.0f ? frames_index_count : (size_t) (seek_progress * (float) frames_index_count);
 
@@ -6443,7 +6485,7 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
             char seek_time_text[32] = {0};
             tkbc_ui_format_time(hover_elapsed, seek_time_text, sizeof(seek_time_text));
 
-            float seek_x = execution->bar_base.x + seek_progress * execution->bar_base.width;
+            float seek_x = seek_rect.x + seek_progress * seek_rect.width;
             DrawLineEx((Vector2){seek_x, execution->bar_base.y},
                        (Vector2){seek_x, execution->bar_base.y + execution->bar_base.height}, 1.0f,
                        TKBC_UI_WHITE_ALPHA);
@@ -6460,6 +6502,80 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
     if (!tkbc_uuid_is_nil(script_unload_id)) {
         tkbc_draw_circle_with_x(delete_center, script_radius,
                                 x_button_hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
+    }
+
+    // Kite recording controls at the right end of the bar, mirroring the
+    // microphone recording buttons on the music timelines: start (red
+    // dot), pause/resume and stop (finish + splice into this script).
+    // Every script timeline carries them; only one session runs at a time,
+    // so while another script records, this one's start stays disabled.
+    {
+        float btn_w = rec_area.width / 3.0f;
+        float btn_r = fminf(btn_w * 0.30f, execution->bar_base.height * 0.34f);
+        Vector2 start_center = {rec_area.x + btn_w * 0.5f, execution->bar_base.y + execution->bar_base.height / 2.0f};
+        Vector2 pause_center = {rec_area.x + btn_w * 1.5f, execution->bar_base.y + execution->bar_base.height / 2.0f};
+        Vector2 stop_center = {rec_area.x + btn_w * 2.5f, execution->bar_base.y + execution->bar_base.height / 2.0f};
+
+        Kite_Rec_Session *rec_session = &env->kite_recorder;
+        bool rec_mine = rec_session->active && tkbc_uuid_equals(rec_session->script_id, script_unload_id);
+        bool can_start = !rec_session->active;
+        bool can_pause = rec_mine;
+        bool can_stop = rec_mine;
+
+        bool start_hovered = tkbc_ui_circle_button_hit(start_center, btn_r, mouse_pos);
+        bool pause_hovered = tkbc_ui_circle_button_hit(pause_center, btn_r, mouse_pos);
+        bool stop_hovered = tkbc_ui_circle_button_hit(stop_center, btn_r, mouse_pos);
+
+        DrawCircleV(start_center, btn_r,
+                    !can_start && !rec_mine ? TKBC_UI_GRAY_ALPHA
+                                            : (start_hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA));
+        DrawCircleV(start_center, btn_r * 0.45f, can_start || rec_mine ? TKBC_UI_RED : TKBC_UI_GRAY);
+
+        Color pause_color = !can_pause ? TKBC_UI_GRAY_ALPHA : (pause_hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
+        if (rec_mine && rec_session->state == KITE_REC_PAUSED) {
+            tkbc_draw_circle_with_play(pause_center, btn_r, pause_color);
+        } else {
+            tkbc_draw_circle_with_pause(pause_center, btn_r, pause_color);
+        }
+
+        DrawCircleV(stop_center, btn_r,
+                    !can_stop ? TKBC_UI_GRAY_ALPHA : (stop_hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA));
+        float stop_side = btn_r * 0.8f;
+        DrawRectangleRec(
+            (Rectangle){stop_center.x - stop_side / 2.0f, stop_center.y - stop_side / 2.0f, stop_side, stop_side},
+            TKBC_UI_BLACK);
+
+        if (!has_seek_tooltip) {
+            const char *rec_tooltip = NULL;
+            if (start_hovered) {
+                rec_tooltip = can_start ? "start recording" : "recording not available";
+            } else if (pause_hovered) {
+                rec_tooltip = !rec_mine                        ? "recording not available"
+                              : rec_session->state == KITE_REC_PAUSED ? "resume recording"
+                                                                      : "pause recording";
+            } else if (stop_hovered) {
+                rec_tooltip = can_stop ? "finish recording" : "recording not available";
+            }
+            if (rec_tooltip != NULL) {
+                seek_tooltip_size = MeasureTextEx(env->font, rec_tooltip, 18, 2);
+                snprintf(seek_tooltip_text, sizeof(seek_tooltip_text), "%s", rec_tooltip);
+                has_seek_tooltip = true;
+            }
+        }
+
+        if (can_start && start_hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            tkbc_kite_start_recording(env, script_unload_id);
+        }
+        if (can_pause && pause_hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            tkbc_kite_toggle_recording_pause(env, script_unload_id);
+        }
+        if (can_stop && stop_hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            // Stopping reloads the script (splice + scrub), which may
+            // reallocate the execution list: return without touching
+            // this execution again, like the microphone stop does.
+            tkbc_kite_stop_recording(env, script_unload_id);
+            return false;
+        }
     }
 
     // Drawn last, after every timeline element above, so the tooltip is

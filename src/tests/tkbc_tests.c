@@ -18,6 +18,7 @@
 #include "tkbc_test_orbit.c"
 #include "tkbc_test_utils.c"
 #include "tkbc_test_music.c"
+#include "tkbc_test_kite_recorder.c"
 
 #define eps 0.01
 #define CASSERT_IMPLEMENTATION
@@ -58,6 +59,7 @@ int main(void) {
         tkbc_test_parser(&tests);
         tkbc_test_orbit(&tests);
         tkbc_test_music(&tests);
+        tkbc_test_kite_recorder(&tests);
         cassert_dap(&tests, baked_design_hash_matches_decoded_pixels());
     }
 

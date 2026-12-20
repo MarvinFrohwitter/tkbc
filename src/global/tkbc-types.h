@@ -567,6 +567,9 @@ typedef struct {
     bool bar_interaction;    // The user is scrubbing this execution's timeline.
     Rectangle bar_base;      // This execution's timeline bar rectangle.
     Rectangle bar_front;     // The played part of this execution's bar.
+    Rectangle bar_seek;      // Seekable sub-rectangle of bar_base (bar minus the
+                             // right-hand recording-controls area). Scrubbing
+                             // maps the mouse over this, never over bar_base.
 } Script_Execution;
 
 typedef struct {
@@ -849,6 +852,80 @@ typedef struct {
     size_t samples_capacity;
 } Mic_Rec_Session;
 
+/**
+ * @brief Kite recording state of the single active kite recording session.
+ *
+ * Mirrors Mic_Rec_State: there is no per-script placeholder state, the
+ * session itself is READY while inactive (retaining its last status for the
+ * timeline), RECORDING while poses are sampled per tick, or PAUSED (sampled
+ * poses are kept, paused time is not recorded).
+ */
+typedef enum {
+    KITE_REC_READY = 0,    // No session running (Start is enabled on every script timeline).
+    KITE_REC_RECORDING,    // Actively sampling the poses of all active kites.
+    KITE_REC_PAUSED,       // Sampling paused; captured ticks are kept.
+} Kite_Rec_State;
+
+/**
+ * @brief One kite pose captured at one recording tick.
+ *
+ * Only the aspects that changed beyond the recording epsilon since the last
+ * emitted pose are flagged, so finalizing emits a KITE_MOVE and/or a
+ * KITE_ROTATION leaf only for those aspects. The angle is unwrapped against
+ * the previous emitted angle so a rotation never snaps backwards across
+ * the 360/0 boundary during playback interpolation.
+ */
+typedef struct {
+    Id kite_id;          // The kite this pose belongs to.
+    Vector2 center;      // Absolute center position at this tick.
+    float angle;         // Absolute (unwrapped) rotation in degrees at this tick.
+    bool has_move;       // The position changed since the last emitted pose.
+    bool has_rotation;   // The angle changed since the last emitted pose.
+} Kite_Rec_Sample;
+
+/**
+ * @brief All kite poses captured at one recording tick (1/TARGET_FPS).
+ *
+ * A tick with no samples means nothing moved during that tick; finalizing
+ * turns it into a KITE_WAIT leaf so the recorded timing is preserved.
+ */
+typedef struct {
+    Kite_Rec_Sample *samples;  // malloc'ed poses of the kites that moved this tick.
+    size_t count;
+    float duration;            // Seconds this tick spans (one tick, or the final partial tick).
+} Kite_Rec_Tick;
+
+/**
+ * @brief The single in-progress kite recording, if any.
+ *
+ * Like the microphone session there is at most one recording at a time: it
+ * targets one script (by id) with a frozen insertion point (the original
+ * block under the playhead plus the fraction of it that had already
+ * elapsed when recording started). Stopping splices the captured ticks
+ * into that script at the insertion point, splitting the block there.
+ * The buffers are plain malloc/realloc memory, freed on stop/abort.
+ */
+typedef struct {
+    bool active;                 // A recording/paused session exists for script_id.
+    UUID script_id;              // Script the recording will be spliced into.
+    Kite_Rec_State state;        // READY (inactive), RECORDING or PAUSED.
+    double accumulator;          // Unsampled recorded time carried towards the next tick.
+    double recorded_seconds;     // Captured seconds so far (paused time excluded).
+    size_t insert_block_index;   // Original block the recording splits (source_count appends at the end).
+    float split_fraction;        // Fraction of that block already elapsed at record start, in [0, 1].
+    float insert_elapsed;        // Script seconds before the split point at record start.
+    Kite_Rec_Tick *ticks;        // Captured ticks, in order.
+    size_t ticks_count;
+    size_t ticks_capacity;
+    Kite_Rec_Sample *previous;   // Last emitted pose per kite (epsilon + unwrap reference).
+    size_t previous_count;
+    size_t previous_capacity;
+    Id *captured_kite_ids;       // Every kite captured at least once (becomes owned by the script).
+    size_t captured_count;
+    size_t captured_capacity;
+    char status[96];             // Last recording status/error shown on the script timeline.
+} Kite_Rec_Session;
+
 typedef struct Process Process;
 
 typedef struct {
@@ -913,6 +990,7 @@ typedef struct {
     Kite_Order_Popup kite_order_popup;  // State of the ALT+right-click kite order popup.
     Mic_Popup mic_popup;           // State of the microphone selection popup (audio menu plus button).
     Mic_Rec_Session mic_recorder;  // The single active microphone recording session, if any.
+    Kite_Rec_Session kite_recorder;  // The single active kite recording session, if any.
     bool kite_array_order_pending;      // The kite order popup changed the local kite array order, a
                                         // start-position checkbox or a visibility eye. The client sends
                                         // the authoritative order to the server (MESSAGE_KITE_ARRAY_ORDER) and clears this;

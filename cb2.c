@@ -290,6 +290,7 @@ void win_resource(Cmd *cmd, const char *out_path) {
 void files_for_test(Cmd *cmd) {
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-sound-handler.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-mic-recorder.c");
+    cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-kite-recorder.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-miniaudio.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-libtcc-runtime.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc.c");
@@ -326,6 +327,7 @@ void files_for_tkbc(Cmd *cmd) {
 
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-sound-handler.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-mic-recorder.c");
+    cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-kite-recorder.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-miniaudio.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-ffmpeg.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-input-handler.c");
@@ -339,6 +341,7 @@ void files_for_client(Cmd *cmd) {
 
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-sound-handler.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-mic-recorder.c");
+    cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-kite-recorder.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-miniaudio.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-ffmpeg.c");
     cb_cmd_push(cmd, CHOREOGRAPHER_PATH "tkbc-input-handler.c");

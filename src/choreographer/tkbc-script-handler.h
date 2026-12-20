@@ -113,6 +113,29 @@ void tkbc_toggle_script_execution(Env *env);
 void tkbc_restore_script_frame_states(Env *env);
 void tkbc_scrub_frames(Env *env);
 
+// Where in a script's original (non-upscaled) blocks a recorded sequence
+// is spliced in: the block at block_index is split so its first `fraction`
+// stays before the recorded blocks and the remainder follows them.
+typedef struct {
+    size_t block_index;  // Original block to split; the authored block count appends at the end.
+    float fraction;      // Fraction of that block already elapsed, in [0, 1].
+    float elapsed;       // Script seconds before the split point.
+} Script_Insertion;
+
+// Resolves an upscaled timeline index (an execution's frames_index) to the
+// original block containing it, replicating the upscale slicing per block.
+bool tkbc_script_insertion_at_index(Env *env, UUID script_id, size_t upscaled_index, float fps,
+                                    Script_Insertion *out);
+
+// Splices recorded blocks into a script's originals at the insertion point,
+// splitting the block there, invalidates the upscaled timeline and (unless
+// the execution is a server mirror) reloads the script scrubbed to the end
+// of the recording with its previous play/pause state restored. Kites in
+// captured_ids become owned by the script.
+bool tkbc_script_splice_frames(Env *env, UUID script_id, const Script_Insertion *insertion, Frames *recorded,
+                               size_t recorded_count, const Id *captured_ids, size_t captured_count,
+                               float recorded_duration);
+
 float tkbc_original_duration_across_frames_collection(const Frames *frames);
 void tkbc_script_timeline_times(const Script *script, size_t frames_index, float *elapsed, float *duration);
 bool tkbc_script_upscaled_timeline_times(const Script *script, size_t frames_index, size_t frames_count, float fps,

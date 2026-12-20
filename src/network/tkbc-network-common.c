@@ -193,7 +193,16 @@ void tkbc_assign_values_to_kitestate_from_source(Kite_State *state, float x, flo
     }
 
     bool has_local_authority = is_script_kite && state->is_script_kite && state->is_kite_input_handler_active;
-    if (is_script_kite && source_kite_id >= 0 && controller_count >= 2 && is_active && state->is_active) {
+    // While this script is being recorded into, a remote edit must not
+    // spawn a new (ghost) kite: pressing keys to fly the kite records the
+    // existing kite, so the edit is applied to that kite directly and it
+    // is the one that lands in the final script.
+    bool recording_this_script = env->kite_recorder.active && is_script_kite && state->is_script_kite &&
+                                 (tkbc_uuid_equals(state->owner_script_id, env->kite_recorder.script_id) ||
+                                  tkbc_uuid_equals(tkbc_find_script_owner_for_kite(env, state->kite_id),
+                                                   env->kite_recorder.script_id));
+    if (!recording_this_script && is_script_kite && source_kite_id >= 0 && controller_count >= 2 && is_active &&
+        state->is_active) {
         if (is_active) {
             Kite_State *ghost = tkbc_update_or_create_ghost_kite(env, state, (int64_t) source_kite_id, x, y, angle);
             if (ghost) {

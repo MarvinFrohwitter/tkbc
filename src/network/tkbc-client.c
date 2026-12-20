@@ -30,6 +30,7 @@
 #include "../choreographer/tkbc-ffmpeg.h"
 #include "../choreographer/tkbc-input-handler.h"
 #include "../choreographer/tkbc-keymaps.h"
+#include "../choreographer/tkbc-kite-recorder.h"
 #include "../choreographer/tkbc-mic-recorder.h"
 #include "../choreographer/tkbc-script-api.h"
 #include "../choreographer/tkbc-script-handler.h"
@@ -1500,8 +1501,12 @@ void tkbc_client_input_handler_script(void) {
         // target index. Only send on change to avoid spamming one message
         // per frame while holding still.
         float mouse_x = GetMouseX();
-        if (dragged->frames_count > 0 && dragged->bar_base.width > 0) {
-            float t = (mouse_x - dragged->bar_base.x) / dragged->bar_base.width;
+        // Map over the seekable part of the bar only (bar minus the
+        // recording-controls area), matching the teal front and the
+        // vertical scrub line the timeline draws from the same rectangle.
+        Rectangle seek_bar = dragged->bar_seek.width > 0 ? dragged->bar_seek : dragged->bar_base;
+        if (dragged->frames_count > 0 && seek_bar.width > 0) {
+            float t = (mouse_x - seek_bar.x) / seek_bar.width;
             t = tkbc_clamp(t, 0, 1);
             size_t target = t * dragged->frames_count;
             if (target >= dragged->frames_count) {
@@ -1647,6 +1652,7 @@ int main(int argc, char *argv[]) {
     while (!WindowShouldClose()) {
         tkbc_update_music_stream(env);
         tkbc_mic_recorder_update(env);
+        tkbc_kite_recorder_update(env);
         BeginDrawing();
         ClearBackground(TKBC_UI_SKYBLUE);
 
@@ -1825,6 +1831,7 @@ int main(int argc, char *argv[]) {
     }
 
     tkbc_mic_recorder_shutdown(env);
+    tkbc_kite_recorder_shutdown(env);
     tkbc_music_destroy_all(env);
     if (env->rendering) {
         tkbc_ffmpeg_end(env, false);

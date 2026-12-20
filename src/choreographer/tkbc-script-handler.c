@@ -3149,6 +3149,216 @@ bool tkbc_script_upscaled_timeline_times(const Script *script, size_t frames_ind
     return frames_count == 0 || upscaled_index == frames_count;
 }
 
+bool tkbc_script_insertion_at_index(Env *env, UUID script_id, size_t upscaled_index, float fps,
+                                    Script_Insertion *out) {
+    if (!env || !out || fps <= 0.0f) {
+        return false;
+    }
+    Script *script = tkbc_find_script_by_id(env, script_id);
+    if (!script) {
+        return false;
+    }
+    const Frames *source = script->original_elements ? script->original_elements : script->elements;
+    size_t source_count = script->original_elements ? script->original_count : script->count;
+    *out = (Script_Insertion){0};
+    if (!source || source_count == 0) {
+        return true;
+    }
+
+    size_t steps_before = 0;
+    float time_before = 0.0f;
+    for (size_t b = 0; b < source_count; ++b) {
+        float block_duration = tkbc_original_duration_across_frames_collection(&source[b]);
+        size_t steps = tkbc_upscale_step_count(block_duration, fps);
+        if (upscaled_index < steps_before + steps) {
+            float slice = steps > 0 ? block_duration / (float) steps : 0.0f;
+            float inside = (float) (upscaled_index - steps_before) * slice;
+            out->block_index = b;
+            out->fraction = block_duration > 0.0f ? tkbc_clamp(inside / block_duration, 0.0f, 1.0f) : 0.0f;
+            out->elapsed = time_before + inside;
+            return true;
+        }
+        steps_before += steps;
+        time_before += block_duration;
+    }
+
+    // Past the last slice: append after the final block.
+    out->block_index = source_count;
+    out->elapsed = time_before;
+    return true;
+}
+
+// Scales the authored duration of every leaf in the tree by f (parallel and
+// sequential children alike, so every relative end scales with its block).
+static void splice_scale_durations(Frames *node, float factor) {
+    if (!node) {
+        return;
+    }
+    for (size_t i = 0; i < node->count; ++i) {
+        Frame_Element *element = &node->elements[i];
+        if (element->kind == FRAME_NODE_FRAMES) {
+            splice_scale_durations(element->as.frames, factor);
+        } else {
+            element->as.frame.original_duration *= factor;
+        }
+    }
+}
+
+// The upscaled slice index at which the given script time starts.
+static size_t splice_index_at_time(const Frames *source, size_t source_count, float fps, float target_time) {
+    size_t steps_before = 0;
+    float time_before = 0.0f;
+    for (size_t b = 0; b < source_count; ++b) {
+        float block_duration = tkbc_original_duration_across_frames_collection(&source[b]);
+        size_t steps = tkbc_upscale_step_count(block_duration, fps);
+        if (target_time < time_before + block_duration) {
+            float slice = steps > 0 ? block_duration / (float) steps : 0.0f;
+            size_t inside = slice > 0.0f ? (size_t) ((target_time - time_before) / slice) : 0;
+            return steps_before + (inside < steps ? inside : steps - 1);
+        }
+        steps_before += steps;
+        time_before += block_duration;
+    }
+    return steps_before > 0 ? steps_before - 1 : 0;
+}
+
+bool tkbc_script_splice_frames(Env *env, UUID script_id, const Script_Insertion *insertion, Frames *recorded,
+                               size_t recorded_count, const Id *captured_ids, size_t captured_count,
+                               float recorded_duration) {
+    if (!env || !insertion || (recorded_count > 0 && !recorded)) {
+        return false;
+    }
+    Script *script = tkbc_find_script_by_id(env, script_id);
+    if (!script) {
+        return false;
+    }
+    const Frames *source = script->original_elements ? script->original_elements : script->elements;
+    size_t source_count = script->original_elements ? script->original_count : script->count;
+    size_t at = insertion->block_index <= source_count ? insertion->block_index : source_count;
+    float fraction = tkbc_clamp(insertion->fraction, 0.0f, 1.0f);
+
+    // Split the block at the insertion point into its elapsed head and its
+    // remaining tail. A zero-duration block (the empty script's WAIT) or a
+    // fraction at either end drops the corresponding half.
+    bool has_head = false;
+    bool has_tail = false;
+    Frames head = {0};
+    Frames tail = {0};
+    if (at < source_count) {
+        float block_duration = tkbc_original_duration_across_frames_collection(&source[at]);
+        if (block_duration > 0.0f && fraction > 0.0f) {
+            head = tkbc_deep_copy_frames(&script->space, (Frames *) &source[at]);
+            splice_scale_durations(&head, fraction);
+            tkbc_reset_frames_state_recursive(&head);
+            has_head = true;
+        }
+        if (block_duration > 0.0f && fraction < 1.0f) {
+            tail = tkbc_deep_copy_frames(&script->space, (Frames *) &source[at]);
+            splice_scale_durations(&tail, 1.0f - fraction);
+            tkbc_reset_frames_state_recursive(&tail);
+            has_tail = true;
+        }
+    }
+
+    size_t new_count = source_count - (at < source_count ? 1 : 0) + (has_head ? 1 : 0) + recorded_count +
+                       (has_tail ? 1 : 0);
+    Frames *blocks = new_count > 0 ? space_malloc(&script->space, sizeof(*blocks) * new_count) : NULL;
+    if (new_count > 0 && !blocks) {
+        return false;
+    }
+    size_t w = 0;
+    for (size_t i = 0; i < at && i < source_count; ++i) {
+        blocks[w++] = tkbc_deep_copy_frames(&script->space, (Frames *) &source[i]);
+    }
+    if (has_head) {
+        blocks[w++] = head;
+    }
+    for (size_t i = 0; i < recorded_count; ++i) {
+        blocks[w++] = tkbc_deep_copy_frames(&script->space, &recorded[i]);
+    }
+    if (has_tail) {
+        blocks[w++] = tail;
+    }
+    for (size_t i = at + 1; i < source_count; ++i) {
+        blocks[w++] = tkbc_deep_copy_frames(&script->space, (Frames *) &source[i]);
+    }
+    for (size_t i = 0; i < w; ++i) {
+        blocks[i].frames_index = i;
+    }
+
+    bool mirror_only = false;
+    bool was_loaded = env->script == script;
+    bool was_finished = env->script_finished;
+    Script_Execution *execution = tkbc_find_script_execution(env, script_id);
+    if (execution) {
+        mirror_only = execution->mirror_only;
+        was_finished = execution->finished;
+    }
+
+    // A mirror keeps its stale upscaled view untouched: the server replaces
+    // this script wholesale (delete + new) once the update is sent, and its
+    // blocks memory must stay valid for the legacy frames view until then.
+    if (!mirror_only) {
+        space_reset_space(&script->upscale_space);
+    }
+    script->elements = blocks;
+    script->count = w;
+    script->capacity = w;
+    script->original_elements = blocks;
+    script->original_count = w;
+    script->original_capacity = w;
+    script->internal_redirect = true;
+
+    for (size_t i = 0; i < captured_count; ++i) {
+        if (!tkbc_contains_id(script->owned_kite_ids, captured_ids[i])) {
+            space_dap(&script->space, &script->owned_kite_ids, captured_ids[i]);
+        }
+    }
+    // Recorded kites need a start position in every block (like the live
+    // editor rebuild): positions are re-derived by patch + bake on load.
+    for (size_t bi = 0; bi < w; ++bi) {
+        Frames *block = &blocks[bi];
+        for (size_t ki = 0; ki < script->owned_kite_ids.count; ++ki) {
+            Id kite_id = script->owned_kite_ids.elements[ki];
+            bool contains = false;
+            for (size_t pi = 0; pi < block->kite_frame_positions.count; ++pi) {
+                if (block->kite_frame_positions.elements[pi].kite_id == kite_id) {
+                    contains = true;
+                    break;
+                }
+            }
+            if (contains) {
+                continue;
+            }
+            Kite_State *state = tkbc_get_kite_state_by_id(env, kite_id);
+            if (!state) {
+                continue;
+            }
+            Kite_Position position = {
+                .kite_id = kite_id,
+                .position = state->kite->center,
+                .angle = state->kite->angle,
+            };
+            space_dap(&script->space, &block->kite_frame_positions, position);
+        }
+    }
+
+    if (!mirror_only && (execution || was_loaded)) {
+        float target_time = insertion->elapsed + (has_tail ? recorded_duration : 0.0f);
+        size_t target_index = splice_index_at_time(blocks, w, TARGET_FPS, target_time);
+        if (tkbc_load_script_id(env, script_id, false)) {
+            tkbc_scrub_to_index(env, target_index);
+            env->script_finished = was_finished;
+            Script_Execution *restored = tkbc_find_script_execution(env, script_id);
+            if (restored) {
+                restored->finished = was_finished;
+                restored->frames_count = env->script ? env->script->count : restored->frames_count;
+            }
+        }
+    }
+    return true;
+}
+
 /**
  * @brief Finds an upscale kite by its id.
  *
@@ -5154,8 +5364,12 @@ void tkbc_live_editor_finalize(Env *env) {
     Script *script = tkbc_find_script_by_id(env, env->live_editor.script_id);
     if (script) {
         script->is_live = false;
-        // Even if this script was sent earlier, its content changed. The next
-        // explicit send replaces the server copy.
+        // Queue for sending so connected clients/server receive the created script.
+        // If it was sent before, delete the old copy remotely before re-sending.
+        if (script->was_send) {
+            tkbc_dap(&env->pending_script_deletes, script->id);
+        }
+        tkbc_dap(&env->pending_script_updates, script->id);
         script->was_send = false;
     }
     env->live_editor.active = false;
@@ -5537,8 +5751,12 @@ void tkbc_scrub_frames(Env *env) {
             return;
         }
         int mouse_x = GetMouseX();
-        if (env->script->count > 0 && active->bar_base.width > 0) {
-            float t = ((float) mouse_x - active->bar_base.x) / active->bar_base.width;
+        // Map over the seekable part of the bar only (bar minus the
+        // recording-controls area on the right), so the teal indicator
+        // sits exactly at the mouse position / vertical scrub line.
+        Rectangle seek_bar = active->bar_seek.width > 0 ? active->bar_seek : active->bar_base;
+        if (env->script->count > 0 && seek_bar.width > 0) {
+            float t = ((float) mouse_x - seek_bar.x) / seek_bar.width;
             t = tkbc_clamp(t, 0, 1);
             size_t target = (size_t) (t * (float) env->script->count);
             if (target >= env->script->count) {

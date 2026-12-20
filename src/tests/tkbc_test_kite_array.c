@@ -505,6 +505,34 @@ Test ghost_remote_edit_needs_active_target(void) {
     return test;
 }
 
+Test ghost_remote_edit_suppressed_while_recording(void) {
+    Test test = cassert_init_test("tkbc_assign_values_to_kitestate_from_source(no ghost while recording)");
+    Env *saved_env = env;
+    Env test_env = {0};
+    test_env.server_script_id = tkbc_uuid_from_number(42);
+    test_env.kite_recorder.active = true;
+    test_env.kite_recorder.script_id = tkbc_uuid_from_number(42);
+    env = &test_env;
+    Kite_State target = ghost_test_target(11);
+    target.owner_script_id = tkbc_uuid_from_number(42);
+    target.is_kite_input_handler_active = false;
+
+    // The same remote edit that creates a ghost during normal playback is
+    // applied to the existing kite while its script is being recorded:
+    // no new kite, and the controlled kite is the recorded one.
+    tkbc_assign_values_to_kitestate_from_source(&target, 300.0f, 400.0f, 30.0f, target.kite->body_color,
+                                                target.kite->texture_id, false, true, true, 7, 2, tkbc_uuid_nil());
+    cassert_size_t_eq(test_env.ghost_kites.count, (size_t) 0);
+    cassert_float_eq(target.kite->center.x, 300.0f);
+    cassert_float_eq(target.kite->center.y, 400.0f);
+    cassert_float_eq(target.kite->angle, 30.0f);
+
+    tkbc_destroy_kite_array(&test_env.ghost_kites);
+    free(target.kite);
+    env = saved_env;
+    return test;
+}
+
 Test ghost_remote_edit_ignored_after_script_change(void) {
     Test test = cassert_init_test("tkbc_assign_values_to_kitestate_from_source(stale script change)");
 
@@ -921,6 +949,7 @@ void tkbc_test_kite_array(Tests *tests) {
     cassert_dap(tests, ghost_clear_all_removes_every_ghost());
     cassert_dap(tests, ghost_remote_edit_ignored_without_loaded_script());
     cassert_dap(tests, ghost_remote_edit_needs_active_target());
+    cassert_dap(tests, ghost_remote_edit_suppressed_while_recording());
     cassert_dap(tests, ghost_remote_edit_ignored_after_script_change());
     cassert_dap(tests, ghost_remote_edit_ignored_after_server_script_change());
     cassert_dap(tests, ghost_wire_owner_governs_stale_edits_across_executions());
