@@ -105,10 +105,12 @@ bool tkbc_draw_popup(Popup *popup) {
         popup->option2_color = ColorBrightness(popup->option2_color, -0.2);
     }
 
-    DrawRectangleRec(popup->base, popup->base_color);
-    DrawRectangleRec(popup->option1, popup->option1_color);
+    float roundness = 0.1f;
+    int segments = 20;
+    DrawRectangleRounded(popup->base, roundness, segments, popup->base_color);
+    DrawRectangleRounded(popup->option1, roundness, segments, popup->option1_color);
     if (popup->option2_text) {
-        DrawRectangleRec(popup->option2, popup->option2_color);
+        DrawRectangleRounded(popup->option2, roundness, segments, popup->option2_color);
     }
 
     if (popup->option1_text == NULL) {
@@ -126,15 +128,15 @@ bool tkbc_draw_popup(Popup *popup) {
 
     if (popup->option2_text) {
         int opt2_font_size = popup->option2.height;
-        Vector2 opt2_text_size = tkbc_reduce_str_to_fit_box(popup->font, popup->option2_text, &opt2_font_size, spacing,
-                                                            popup->option2);
+        Vector2 opt2_text_size =
+            tkbc_reduce_str_to_fit_box(popup->font, popup->option2_text, &opt2_font_size, spacing, popup->option2);
         Vector2 p2 = {0};
         p2.x = popup->option2.x + popup->option2.width / 2.0 - opt2_text_size.x / 2.0;
         p2.y = popup->option2.y + popup->option2.height / 2.0 - opt2_text_size.y / 2.0;
         DrawTextEx(popup->font, popup->option2_text, p2, opt2_font_size, spacing, TKBC_UI_BLACK);
     }
 
-    DrawRectangleRec(popup->cross, popup->cross_color);
+    DrawRectangleRounded(popup->cross, roundness, segments, popup->cross_color);
     Vector2 start_pos = {.x = popup->cross.x, .y = popup->cross.y};
     Vector2 end_pos = {.x = popup->cross.x + popup->cross.width, .y = popup->cross.y + popup->cross.height};
 

@@ -452,7 +452,8 @@ bool send_message_send_handler() {
     }
 
     if (client.send_msg_buffer.count == 0 && client.send_msg_buffer.capacity > MAX_BUFFER_CAPACITY) {
-        tkbc_fprintf(stderr, "INFO", "freed send_msg_buffer space: old capacity: %zu\n", client.send_msg_buffer.capacity);
+        tkbc_fprintf(stderr, "INFO", "freed send_msg_buffer space: old capacity: %zu\n",
+                     client.send_msg_buffer.capacity);
 
         // Free the whole buffer space, not just the planet holding the current
         // elements: space_realloc() strands a copy of the buffer in the arena
@@ -887,8 +888,7 @@ bool received_message_handler(Message *message) {
         case MESSAGE_MUSIC_TIMELINE_VISIBLE: {
             UUID track_id;
             bool timeline_visible = false;
-            if (!tkbc_message_read_uuid(&reader, &track_id) ||
-                !tkbc_message_read_bool(&reader, &timeline_visible)) {
+            if (!tkbc_message_read_uuid(&reader, &track_id) || !tkbc_message_read_bool(&reader, &timeline_visible)) {
                 goto err;
             }
             Music_Track *track = tkbc_music_track_find(env, track_id);
@@ -1507,8 +1507,8 @@ void tkbc_client_input_handler_script(void) {
             if (target >= dragged->frames_count) {
                 target = dragged->frames_count - 1;
             }
-            bool changed = target != last_sent_scrub_target ||
-                           !tkbc_uuid_equals(last_sent_scrub_script_id, dragged->script_id);
+            bool changed =
+                target != last_sent_scrub_target || !tkbc_uuid_equals(last_sent_scrub_script_id, dragged->script_id);
             if (changed) {
                 last_sent_scrub_target = target;
                 last_sent_scrub_script_id = dragged->script_id;
@@ -1724,8 +1724,8 @@ int main(int argc, char *argv[]) {
             }
         }
 
-        if (env->live_editor.active || env->menus_interaction || env->text_input_active ||
-            env->keymaps_interaction || env->kite_order_popup.active || env->mic_popup.active) {
+        if (env->live_editor.active || env->menus_interaction || env->text_input_active || env->keymaps_interaction ||
+            env->kite_order_popup.active || env->mic_popup.active) {
             continue;
         }
 
@@ -2089,6 +2089,8 @@ void tkbc_connection_input(Env *env, Popup *popup, const char *host_default, con
     float box_width = popup->base.width / (fields_count + 1);
     float padding_width = box_width / (fields_count + 1);
     float adjust = box_width / 2;
+    int segments = 20;
+    float roundness = 0.1f;
 
     Rectangle host_input_box;
     {
@@ -2096,7 +2098,7 @@ void tkbc_connection_input(Env *env, Popup *popup, const char *host_default, con
         host_input_box.y = popup->base.y + popup->base.height / 2 - host_input_box.height / 2;
         host_input_box.width = box_width + adjust;
         host_input_box.x = popup->base.x + padding_width;
-        DrawRectangleRec(host_input_box, TKBC_UI_LIGHTGRAY);
+        DrawRectangleRounded(host_input_box, roundness, segments, TKBC_UI_LIGHTGRAY);
     }
     Text_Input *host_input = &connection_host_input;
     Text_Input *port_input = &connection_port_input;
@@ -2121,7 +2123,7 @@ void tkbc_connection_input(Env *env, Popup *popup, const char *host_default, con
         port_input_box.y = popup->base.y + popup->base.height / 2 - port_input_box.height / 2;
         port_input_box.width = box_width - adjust;
         port_input_box.x = popup->base.x + popup->base.width - port_input_box.width - padding_width;
-        DrawRectangleRec(port_input_box, TKBC_UI_LIGHTGRAY);
+        DrawRectangleRounded(port_input_box, roundness, segments, TKBC_UI_LIGHTGRAY);
     }
     {
         port_input->box = port_input_box;
