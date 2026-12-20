@@ -458,6 +458,13 @@ bool tkbc_message_script(Client *client, bool overwrite_was_send) {
     } else {
         for (size_t i = 0; i < env->scripts.count; ++i) {
             if (env->scripts.elements[i].was_send) continue;
+            // Live-editor scripts are still being assembled: sending them
+            // now would register this id on the server with a half-edited
+            // version, and every later (final) version would be skipped
+            // there as already known. They are sent when finalized
+            // (tkbc_live_editor_finalize queues the update) or by an
+            // explicit menu re-send, which uses the pending queues.
+            if (env->scripts.elements[i].is_live) continue;
             total_amount_to_send += 1;
         }
     }
@@ -476,7 +483,7 @@ bool tkbc_message_script(Client *client, bool overwrite_was_send) {
 
     for (size_t i = 0; i < env->scripts.count; ++i) {
         if (!overwrite_was_send) {
-            if (env->scripts.elements[i].was_send) continue;
+            if (env->scripts.elements[i].was_send || env->scripts.elements[i].is_live) continue;
         }
         if (!tkbc_message_append_script(&client->send_msg_buffer_space, &client->send_msg_buffer,
                                         env->scripts.elements[i].id)) {

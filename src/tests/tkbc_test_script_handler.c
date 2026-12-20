@@ -2558,6 +2558,86 @@ Test no_script_clear_shows_only_connected_client_kites(void) {
     return test;
 }
 
+static bool test_uuid_queue_contains(UUIDs *queue, UUID script_id) {
+    for (size_t i = 0; i < queue->count; ++i) {
+        if (tkbc_uuid_equals(queue->elements[i], script_id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+Test live_editor_finalize_queues_send_when_previously_sent(void) {
+    Test test = cassert_init_test("tkbc_live_editor_finalize(queues delete+update when already sent)");
+    Env *env = tkbc_init_env();
+    UUID script_id = tkbc_create_live_script(env);
+    env->live_editor.script_id = script_id;
+    Script *script = tkbc_find_script_by_id(env, script_id);
+    cassert_ptr_neq(script, NULL);
+    // Simulate an earlier (mid-edit) send: the server already knows this
+    // id, so finalizing must delete it there before re-sending, or the
+    // server would skip the final version (and its orphan kites).
+    script->was_send = true;
+
+    tkbc_live_editor_finalize(env);
+
+    script = tkbc_find_script_by_id(env, script_id);
+    cassert_bool_eq(script->is_live, false);
+    cassert_bool_eq(script->was_send, false);
+    cassert_bool_eq(test_uuid_queue_contains(&env->pending_script_deletes, script_id), true);
+    cassert_bool_eq(test_uuid_queue_contains(&env->pending_script_updates, script_id), true);
+
+    tkbc_destroy_env(env);
+    return test;
+}
+
+Test live_editor_finalize_queues_update_without_delete_when_never_sent(void) {
+    Test test = cassert_init_test("tkbc_live_editor_finalize(queues only update when never sent)");
+    Env *env = tkbc_init_env();
+    UUID script_id = tkbc_create_live_script(env);
+    env->live_editor.script_id = script_id;
+
+    tkbc_live_editor_finalize(env);
+
+    cassert_size_t_eq(env->pending_script_deletes.count, 0);
+    cassert_bool_eq(test_uuid_queue_contains(&env->pending_script_updates, script_id), true);
+
+    tkbc_destroy_env(env);
+    return test;
+}
+
+Test message_script_skips_live_scripts_on_periodic_send(void) {
+    Test test = cassert_init_test("tkbc_message_script(periodic send skips live scripts)");
+    Env *env = tkbc_init_env();
+    UUID script_id = tkbc_create_live_script(env);
+    Script *script = tkbc_find_script_by_id(env, script_id);
+    cassert_ptr_neq(script, NULL);
+    cassert_bool_eq(script->is_live, true);
+    cassert_bool_eq(script->was_send, false);
+
+    Client client = {0};
+    client.handshake_passed = true;
+    space_init_capacity(&client.send_msg_buffer_space, 4096);
+    test_set_global_env(env);
+
+    // Periodic send: a live script must not be registered on the server
+    // half-edited, or its final version would be skipped as already known.
+    cassert_bool_eq(tkbc_message_script(&client, false), true);
+    cassert_size_t_eq(client.send_msg_buffer.count, 0);
+    cassert_bool_eq(script->was_send, false);
+
+    // Finalized: the same periodic send now delivers it.
+    script->is_live = false;
+    cassert_bool_eq(tkbc_message_script(&client, false), true);
+    cassert_bool_eq(client.send_msg_buffer.count > 0, true);
+    cassert_bool_eq(script->was_send, true);
+
+    test_set_global_env(NULL);
+    space_free_space(&client.send_msg_buffer_space);
+    tkbc_destroy_env(env);
+    return test;
+}
+
 void tkbc_test_script_handler(Tests *tests) {
     cassert_dap(tests, init_frame());
     cassert_dap(tests, get_kite_by_id());
@@ -2600,6 +2680,9 @@ void tkbc_test_script_handler(Tests *tests) {
     cassert_dap(tests, nested_frames_duration_and_deep_copy());
     cassert_dap(tests, upscale_script_nested_sequential_chain());
     cassert_dap(tests, message_append_script_writes_nested_frames());
+    cassert_dap(tests, live_editor_finalize_queues_send_when_previously_sent());
+    cassert_dap(tests, live_editor_finalize_queues_update_without_delete_when_never_sent());
+    cassert_dap(tests, message_script_skips_live_scripts_on_periodic_send());
     cassert_dap(tests, live_editor_roundtrip_preserves_nested_bezier_set());
     cassert_dap(tests, render_sequential_chain_advances_segments());
 }

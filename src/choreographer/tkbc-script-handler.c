@@ -5360,13 +5360,20 @@ void tkbc_live_editor_finalize(Env *env) {
     if (!env) {
         return;
     }
+    // Capture was_send before the apply: rebuilding the actions resets it
+    // to false, and a script the server already knows (sent mid-edit by
+    // the periodic auto-send, or by the handshake overwrite send) must be
+    // deleted there first, or the server skips the updated version —
+    // including kites no action references — as already known.
+    Script *before = tkbc_find_script_by_id(env, env->live_editor.script_id);
+    bool was_send = before && before->was_send;
     tkbc_live_editor_apply_actions(env);
     Script *script = tkbc_find_script_by_id(env, env->live_editor.script_id);
     if (script) {
         script->is_live = false;
         // Queue for sending so connected clients/server receive the created script.
         // If it was sent before, delete the old copy remotely before re-sending.
-        if (script->was_send) {
+        if (was_send) {
             tkbc_dap(&env->pending_script_deletes, script->id);
         }
         tkbc_dap(&env->pending_script_updates, script->id);
