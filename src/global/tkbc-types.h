@@ -879,6 +879,7 @@ typedef struct {
     Id kite_id;          // The kite this pose belongs to.
     Vector2 center;      // Absolute center position at this tick.
     float angle;         // Absolute (unwrapped) rotation in degrees at this tick.
+    float angle_delta;   // Rotation since the last emitted pose (unwrapped difference).
     bool has_move;       // The position changed since the last emitted pose.
     bool has_rotation;   // The angle changed since the last emitted pose.
 } Kite_Rec_Sample;

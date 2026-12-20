@@ -143,14 +143,16 @@ static void kite_rec_capture_tick(Env *env, float duration) {
         }
         Vector2 center = state->kite->center;
         float angle = state->kite->angle;
+        float angle_delta = 0.0f;
         bool has_move = created;
         bool has_rotation = created;
         if (!created) {
             angle = kite_rec_unwrap_angle(angle, previous->angle);
+            angle_delta = angle - previous->angle;
             float dx = center.x - previous->center.x;
             float dy = center.y - previous->center.y;
             has_move = sqrtf(dx * dx + dy * dy) > TKBC_KITE_REC_EPSILON_POS;
-            has_rotation = fabsf(angle - previous->angle) > TKBC_KITE_REC_EPSILON_ANGLE;
+            has_rotation = fabsf(angle_delta) > TKBC_KITE_REC_EPSILON_ANGLE;
         }
         if (!has_move && !has_rotation) {
             continue;
@@ -164,6 +166,7 @@ static void kite_rec_capture_tick(Env *env, float duration) {
             .kite_id = kite_id,
             .center = center,
             .angle = angle,
+            .angle_delta = angle_delta,
             .has_move = has_move,
             .has_rotation = has_rotation,
         };
@@ -347,12 +350,20 @@ void tkbc_kite_stop_recording(Env *env, UUID script_id) {
                     tkbc_frames_node_push_frame(&temp_space, node, frame);
                 }
                 if (sample->has_rotation) {
+                    // ROTATION_ADD with the per-tick delta, not an absolute
+                    // ROTATION target: the absolute interpolation steps by
+                    // |target| in the target's sign direction (it assumes
+                    // targets like 90 degrees from a 0 start), so absolute
+                    // recorded angles of hundreds of degrees would spin
+                    // wildly per tick. The small delta since the previous
+                    // tick interpolates exactly and accumulates to the
+                    // same unwrapped angle the user flew.
                     Frame frame = {0};
                     frame.node_kind = FRAME_NODE_FRAME;
-                    frame.kind = ACTION_KITE_ROTATION;
+                    frame.kind = ACTION_KITE_ROTATION_ADD;
                     frame.duration = tick->duration;
                     frame.original_duration = tick->duration;
-                    frame.action.as_rotation.angle = sample->angle;
+                    frame.action.as_rotation_add.angle = sample->angle_delta;
                     frame.kite_id_array.elements = space_malloc(&temp_space, sizeof(Id));
                     if (frame.kite_id_array.elements) {
                         frame.kite_id_array.elements[0] = kite_id;

@@ -65,6 +65,7 @@ static Test kite_record_pause_resume_stop_splices_into_empty_script(void) {
     cassert_bool_eq(env->kite_recorder.ticks[0].samples[0].has_move, true);
     cassert_bool_eq(env->kite_recorder.ticks[0].samples[0].has_rotation, true);
     cassert_float_eq(env->kite_recorder.ticks[0].samples[0].angle, 370.0f);
+    cassert_float_eq(env->kite_recorder.ticks[0].samples[0].angle_delta, 20.0f);
 
     // Tick 2: nothing moved -> an empty (WAIT) tick keeps the timing.
     tkbc_kite_recorder_update_dt(env, 1.0 / 60.0);
@@ -96,8 +97,8 @@ static Test kite_record_pause_resume_stop_splices_into_empty_script(void) {
     cassert_size_t_eq(first->elements[0].as.frame.kind, ACTION_KITE_MOVE);
     cassert_float_eq(first->elements[0].as.frame.action.as_move.position.x, 150.0f);
     cassert_float_eq(first->elements[0].as.frame.action.as_move.position.y, 120.0f);
-    cassert_size_t_eq(first->elements[1].as.frame.kind, ACTION_KITE_ROTATION);
-    cassert_float_eq(first->elements[1].as.frame.action.as_rotation.angle, 370.0f);
+    cassert_size_t_eq(first->elements[1].as.frame.kind, ACTION_KITE_ROTATION_ADD);
+    cassert_float_eq(first->elements[1].as.frame.action.as_rotation_add.angle, 20.0f);
     cassert_size_t_eq(script->original_elements[1].elements[0].as.frame.kind, ACTION_KITE_WAIT);
     cassert_float_eq(script->original_elements[2].elements[0].as.frame.action.as_move.position.x, 160.0f);
 

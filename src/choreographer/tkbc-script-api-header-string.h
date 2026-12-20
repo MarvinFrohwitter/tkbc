@@ -12841,6 +12841,7 @@ static const char* global_api_header_string =
 "    Id kite_id;          // The kite this pose belongs to.\n"
 "    Vector2 center;      // Absolute center position at this tick.\n"
 "    float angle;         // Absolute (unwrapped) rotation in degrees at this tick.\n"
+"    float angle_delta;   // Rotation since the last emitted pose (unwrapped difference).\n"
 "    bool has_move;       // The position changed since the last emitted pose.\n"
 "    bool has_rotation;   // The angle changed since the last emitted pose.\n"
 "} Kite_Rec_Sample;\n"
