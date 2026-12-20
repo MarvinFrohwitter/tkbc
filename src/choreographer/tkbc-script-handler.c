@@ -5872,7 +5872,14 @@ float tkbc_script_rotate_with_dt(Kite *kite, float angle, float duration, bool a
         return fabsf(angle);
     }
 
-    float d = fabsf(angle);
+    // The non-adding version must travel from the old angle to the target
+    // in the target's sign direction (the same travel the upscale bake
+    // computes): stepping by |target| only works when the old angle is
+    // ~0 and spins wildly for large absolute targets (e.g. recorded
+    // angles of hundreds of degrees). Adding rotations travel by their
+    // delta unchanged.
+    float travel = adding ? angle : upscale_absolute_travel(kite->old_angle, angle);
+    float d = fabsf(travel);
     float ds = d / duration * dt;
 
     if (ds >= fabsf(kite->old_angle) + d) {
@@ -5886,7 +5893,7 @@ float tkbc_script_rotate_with_dt(Kite *kite, float angle, float duration, bool a
     // NOTE: For the non adding version the finish detection will stop the
     // calculation at the correct point so the angle computation is not needed
     // her.
-    if (signbit(angle) != 0) {
+    if (signbit(travel) != 0) {
         tkbc_kite_update_angle(kite, kite->angle - ds);
     } else {
         tkbc_kite_update_angle(kite, kite->angle + ds);

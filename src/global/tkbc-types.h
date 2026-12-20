@@ -879,7 +879,6 @@ typedef struct {
     Id kite_id;          // The kite this pose belongs to.
     Vector2 center;      // Absolute center position at this tick.
     float angle;         // Absolute (unwrapped) rotation in degrees at this tick.
-    float angle_delta;   // Rotation since the last emitted pose (unwrapped difference).
     bool has_move;       // The position changed since the last emitted pose.
     bool has_rotation;   // The angle changed since the last emitted pose.
 } Kite_Rec_Sample;
@@ -921,6 +920,7 @@ typedef struct {
     Kite_Rec_Sample *previous;   // Last emitted pose per kite (epsilon + unwrap reference).
     size_t previous_count;
     size_t previous_capacity;
+
     Id *captured_kite_ids;       // Every kite captured at least once (becomes owned by the script).
     size_t captured_count;
     size_t captured_capacity;

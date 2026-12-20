@@ -65,7 +65,6 @@ static Test kite_record_pause_resume_stop_splices_into_empty_script(void) {
     cassert_bool_eq(env->kite_recorder.ticks[0].samples[0].has_move, true);
     cassert_bool_eq(env->kite_recorder.ticks[0].samples[0].has_rotation, true);
     cassert_float_eq(env->kite_recorder.ticks[0].samples[0].angle, 370.0f);
-    cassert_float_eq(env->kite_recorder.ticks[0].samples[0].angle_delta, 20.0f);
 
     // Tick 2: nothing moved -> an empty (WAIT) tick keeps the timing.
     tkbc_kite_recorder_update_dt(env, 1.0 / 60.0);
@@ -97,8 +96,8 @@ static Test kite_record_pause_resume_stop_splices_into_empty_script(void) {
     cassert_size_t_eq(first->elements[0].as.frame.kind, ACTION_KITE_MOVE);
     cassert_float_eq(first->elements[0].as.frame.action.as_move.position.x, 150.0f);
     cassert_float_eq(first->elements[0].as.frame.action.as_move.position.y, 120.0f);
-    cassert_size_t_eq(first->elements[1].as.frame.kind, ACTION_KITE_ROTATION_ADD);
-    cassert_float_eq(first->elements[1].as.frame.action.as_rotation_add.angle, 20.0f);
+    cassert_size_t_eq(first->elements[1].as.frame.kind, ACTION_KITE_ROTATION);
+    cassert_float_eq(first->elements[1].as.frame.action.as_rotation.angle, 370.0f);
     cassert_size_t_eq(script->original_elements[1].elements[0].as.frame.kind, ACTION_KITE_WAIT);
     cassert_float_eq(script->original_elements[2].elements[0].as.frame.action.as_move.position.x, 160.0f);
 
@@ -107,6 +106,9 @@ static Test kite_record_pause_resume_stop_splices_into_empty_script(void) {
     cassert_bool_eq(script->was_send, false);
     cassert_bool_eq(kite_rec_uuids_contains(&env->pending_script_updates, script_id), true);
     cassert_bool_eq(kite_rec_uuids_contains(&env->pending_script_deletes, script_id), true);
+    // The execution is re-queued behind the resend so the new version is
+    // loaded again on every client instead of losing its timeline.
+    cassert_bool_eq(kite_rec_uuids_contains(&env->pending_script_execution_adds, script_id), true);
 
     // The execution survived the splice, still paused.
     Script_Execution *execution = tkbc_find_script_execution(env, script_id);
@@ -248,9 +250,162 @@ static Test kite_splice_splits_block_at_fraction(void) {
     return test;
 }
 
+static Test kite_record_mirror_snapshot_id_maps_to_local_script_id(void) {
+    Test test = cassert_init_test("kite recording maps mirror snapshot ids to the script's local ids");
+    Env *env = tkbc_init_env();
+    UUID script_id = tkbc_create_live_script(env);
+    Script *script = tkbc_find_script_by_id(env, script_id);
+    script->is_live = false;
+
+    // The script's local generated kite (owned, hidden on a mirror client)...
+    space_dap(&script->space, &script->owned_kite_ids, (Id) 100);
+    Kite_State local = tkbc_init_kite();
+    local.kite_id = 100;
+    local.owner_script_id = script_id;
+    local.is_script_kite = true;
+    tkbc_dap(&env->kite_array, local);
+
+    // ...and the snapshot kite with its server id, which is the visible,
+    // flyable one on a mirror client while recording.
+    Kite_State snapshot = tkbc_init_kite();
+    snapshot.kite_id = 555;
+    snapshot.owner_script_id = script_id;
+    snapshot.is_script_kite = true;
+    snapshot.is_active = true;
+    snapshot.kite->center = (Vector2){100, 100};
+    tkbc_dap(&env->kite_array, snapshot);
+
+    Script_Execution execution = {0};
+    execution.script_id = script_id;
+    execution.finished = true;
+    execution.frames_count = 1;
+    execution.frames_index = 0;
+    tkbc_dap(&env->script_executions, execution);
+
+    tkbc_kite_start_recording(env, script_id);
+    Kite_State *flown = tkbc_get_kite_state_by_id(env, 555);
+    flown->kite->center = (Vector2){180, 140};
+    tkbc_kite_recorder_update_dt(env, 1.0 / 60.0);
+    tkbc_kite_stop_recording(env, script_id);
+
+    script = tkbc_find_script_by_id(env, script_id);
+    cassert_ptr_neq(script, NULL);
+    cassert_size_t_eq(script->original_count, 1);
+    Frame *move = &script->original_elements[0].elements[0].as.frame;
+    cassert_size_t_eq(move->kite_id_array.count, 1);
+    // The recorded frame references the local id, not the snapshot id, so
+    // the script keeps exactly one kite per recorded kite.
+    cassert_size_t_eq(move->kite_id_array.elements[0], 100);
+    cassert_bool_eq(tkbc_contains_id(script->owned_kite_ids, 100), true);
+    cassert_bool_eq(tkbc_contains_id(script->owned_kite_ids, 555), false);
+    cassert_size_t_eq(script->owned_kite_ids.count, 1);
+
+    tkbc_kite_recorder_shutdown(env);
+    tkbc_destroy_env(env);
+    return test;
+}
+
+static Test kite_record_held_angle_is_recorded_absolute(void) {
+    Test test = cassert_init_test("kite recording emits the held angle as absolute first-tick rotation");
+    Env *env = tkbc_init_env();
+    UUID script_id = tkbc_create_live_script(env);
+    Script *script = tkbc_find_script_by_id(env, script_id);
+    script->is_live = false;
+
+    Kite_State state = tkbc_init_kite();
+    state.kite_id = 42;
+    state.is_active = true;
+    state.kite->center = (Vector2){100, 100};
+    state.kite->angle = 90;
+    tkbc_dap(&env->kite_array, state);
+    space_dap(&script->space, &script->owned_kite_ids, (Id) 42);
+
+    // Load (upscale + bake) the empty script, then rewrite its baked start
+    // angle to 0: the scripted angle at the splice differs from the
+    // manually held 90 degrees, so only an absolute recorded rotation can
+    // reproduce the flown angle on playback.
+    cassert_bool_eq(tkbc_add_script_execution(env, script_id, true), true);
+    script = tkbc_find_script_by_id(env, script_id);
+    bool rewritten = false;
+    for (size_t b = 0; b < script->count; ++b) {
+        Frames *block = &script->elements[b];
+        for (size_t p = 0; p < block->kite_frame_positions.count; ++p) {
+            if (block->kite_frame_positions.elements[p].kite_id == 42) {
+                block->kite_frame_positions.elements[p].angle = 0.0f;
+                rewritten = true;
+            }
+        }
+    }
+    cassert_bool_eq(rewritten, true);
+
+    tkbc_kite_start_recording(env, script_id);
+    // Hold the angle at 90 the whole time; only the position changes. The
+    // angle itself never changes, so the first tick must still emit it
+    // absolutely or playback would keep the scripted 0 degrees.
+    Kite *kite = tkbc_get_kite_by_id(env, 42);
+    kite->center = (Vector2){200, 100};
+    tkbc_kite_recorder_update_dt(env, 1.0 / 60.0);
+    tkbc_kite_stop_recording(env, script_id);
+
+    script = tkbc_find_script_by_id(env, script_id);
+    cassert_ptr_neq(script, NULL);
+    cassert_size_t_eq(script->original_count, 1);
+    float rotation_angle = 0.0f;
+    bool has_rotation = false;
+    bool has_move = false;
+    Frames *block = &script->original_elements[0];
+    for (size_t i = 0; i < block->count; ++i) {
+        Frame *leaf = &block->elements[i].as.frame;
+        if (leaf->kind == ACTION_KITE_ROTATION) {
+            has_rotation = true;
+            rotation_angle = leaf->action.as_rotation.angle;
+        }
+        if (leaf->kind == ACTION_KITE_MOVE) {
+            has_move = true;
+        }
+    }
+    cassert_bool_eq(has_move, true);
+    cassert_bool_eq(has_rotation, true);
+    cassert_float_eq(rotation_angle, 90.0f);
+
+    tkbc_kite_recorder_shutdown(env);
+    tkbc_destroy_env(env);
+    return test;
+}
+
+static Test absolute_rotation_travels_from_nonzero_old_angle(void) {
+    Test test = cassert_init_test("tkbc_script_rotate_with_dt(absolute travels in sign(target) direction)");
+
+    // From 350 to an absolute 10 (+20 wrapped travel, not +10): a tenth of
+    // the duration must advance by a tenth of the 20 degree travel.
+    Kite kite = {0};
+    kite.old_angle = 350.0f;
+    kite.angle = 350.0f;
+    tkbc_script_rotate_with_dt(&kite, 10.0f, 1.0f, false, 0.1f);
+    cassert_bool_eq(fabsf(kite.angle - 352.0f) < 0.1f, true);  // travel search tolerance
+
+    // From 10 to an absolute 370 (same wrapped target 10): no travel.
+    kite.old_angle = 10.0f;
+    kite.angle = 10.0f;
+    tkbc_script_rotate_with_dt(&kite, 370.0f, 1.0f, false, 0.1f);
+    cassert_float_eq(kite.angle, 10.0f);
+
+    // From 10 to an absolute -90: travel is -100 (direction of the sign),
+    // a tenth advances by -10.
+    kite.old_angle = 10.0f;
+    kite.angle = 10.0f;
+    tkbc_script_rotate_with_dt(&kite, -90.0f, 1.0f, false, 0.1f);
+    cassert_bool_eq(fabsf(kite.angle) < 0.1f, true);
+
+    return test;
+}
+
 void tkbc_test_kite_recorder(Tests *tests) {
     cassert_dap(tests, kite_record_pause_resume_stop_splices_into_empty_script());
     cassert_dap(tests, kite_record_without_movement_is_discarded());
     cassert_dap(tests, kite_insertion_resolves_upscaled_index());
     cassert_dap(tests, kite_splice_splits_block_at_fraction());
+    cassert_dap(tests, kite_record_mirror_snapshot_id_maps_to_local_script_id());
+    cassert_dap(tests, kite_record_held_angle_is_recorded_absolute());
+    cassert_dap(tests, absolute_rotation_travels_from_nonzero_old_angle());
 }
