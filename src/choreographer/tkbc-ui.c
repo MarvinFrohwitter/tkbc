@@ -2474,6 +2474,7 @@ bool tkbc_ui_script_menu(Env *env) {
     bool tooltip_new_live_script = false;
     bool tooltip_edit_script = false;
     bool tooltip_send_scripts = false;
+    bool tooltip_client_live_script = false;
 
     tkbc_ui_draw_menu_title(env, env->script_menu_base, env->script_menu_scrollbar.base.width, padding, "Script Menu");
 
@@ -2796,6 +2797,7 @@ bool tkbc_ui_script_menu(Env *env) {
     // Center on the complete menu width, just like the button row below.
     const float buttons_center_x = env->script_menu_base.x + env->script_menu_base.width / 2;
     const float circle_spacing = 2 * circle_radius + padding;
+    const Vector2 live_kite_center = {buttons_center_x - 2 * circle_spacing, circle_center_y};
     const Vector2 plus_center = {buttons_center_x - circle_spacing, circle_center_y};
     const Vector2 edit_center = {buttons_center_x, circle_center_y};
     const Vector2 send_center = {buttons_center_x + circle_spacing, circle_center_y};
@@ -2819,6 +2821,35 @@ bool tkbc_ui_script_menu(Env *env) {
                     env->script_menu_top_interaction_box = env->scripts.count - env->screen_items;
                 }
                 is_the_same_box_as_last_double_click = -1;
+            }
+        }
+    }
+
+    // The kite-in-circle left of the plus creates the "Live Script" owning
+    // every connection's kite (offline: the default kite) and starts its
+    // execution, so its timeline shows right away for recording. The menus
+    // close like CONFIRM so the timeline and the activated input handlers
+    // are usable immediately.
+    tkbc_draw_circle_with_kite(live_kite_center, circle_radius,
+                               CheckCollisionPointCircle(mouse, live_kite_center, circle_radius)
+                                   ? TKBC_UI_PURPLE_ALPHA
+                                   : TKBC_UI_TEAL_ALPHA);
+    if (CheckCollisionPointCircle(mouse, live_kite_center, circle_radius)) {
+        tooltip_client_live_script = true;
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            DrawCircleV(live_kite_center, circle_radius, TKBC_UI_PURPLE_ALPHA);
+            tkbc_draw_circle_with_kite(live_kite_center, circle_radius, TKBC_UI_PURPLE_ALPHA);
+            UUID new_id = tkbc_create_client_live_script(env, offline_mode);
+            if (!tkbc_uuid_is_nil(new_id)) {
+                tkbc_script_menu_remove_all_selected_targets(env);
+                env->script_menu_mouse_interaction = false;
+                env->script_menu_mouse_interaction_box = -1;
+                env->script_menu_selection_anchor = -1;
+                is_the_same_box_as_last_double_click = -1;
+                tkbc_ui_close_menus(env);
+                env->keymaps_interaction = false;
+                env->color_picker_interaction = false;
+                env->new_script_selected = true;
             }
         }
     }
@@ -2885,6 +2916,14 @@ bool tkbc_ui_script_menu(Env *env) {
     }
     if (tooltip_send_scripts) {
         const char *tooltip_text = "send selected scripts";
+        const int font_size = 18;
+        const float spacing = 2;
+        Vector2 text_size = MeasureTextEx(env->font, tooltip_text, font_size, spacing);
+        tkbc_draw_tool_tip(env, env->font, mouse, text_size.x + padding, text_size.y, tooltip_text, font_size, spacing,
+                           padding / 2);
+    }
+    if (tooltip_client_live_script) {
+        const char *tooltip_text = "new live script from client kites";
         const int font_size = 18;
         const float spacing = 2;
         Vector2 text_size = MeasureTextEx(env->font, tooltip_text, font_size, spacing);
@@ -8802,6 +8841,33 @@ void tkbc_draw_circle_with_arrow(Vector2 center, float radius, Color color) {
     DrawLineEx((Vector2){center.x - inner, center.y}, tip, 3, TKBC_UI_BLACK);
     DrawLineEx(tip, (Vector2){tip.x - head, tip.y - head}, 3, TKBC_UI_BLACK);
     DrawLineEx(tip, (Vector2){tip.x - head, tip.y + head}, 3, TKBC_UI_BLACK);
+}
+
+/**
+ * @brief Draws a filled circle with a vanilla kite (leading edge on top, body
+ * tapering to the bottom point) inside it.
+ *
+ * @param center The center of the circle.
+ * @param radius The radius of the circle.
+ * @param color The fill color of the circle.
+ */
+void tkbc_draw_circle_with_kite(Vector2 center, float radius, Color color) {
+    DrawCircleV(center, radius, color);
+    const float inner = radius * 0.62f;
+    const float thick = fmaxf(radius * 0.08f, 1.5f);
+    const Vector2 top_left = {center.x - inner, center.y - inner * 0.45f};
+    const Vector2 top_center = {center.x, center.y - inner * 0.45f};
+    const Vector2 top_right = {center.x + inner, center.y - inner * 0.45f};
+    const Vector2 bottom = {center.x, center.y + inner * 0.75f};
+    const Vector2 inner_left = {center.x - inner * 0.18f, center.y + inner * 0.28f};
+    const Vector2 inner_right = {center.x + inner * 0.18f, center.y + inner * 0.28f};
+    DrawLineEx(top_left, top_right, thick, TKBC_UI_BLACK);
+    DrawLineEx(top_left, bottom, thick, TKBC_UI_BLACK);
+    DrawLineEx(top_right, bottom, thick, TKBC_UI_BLACK);
+    DrawLineEx(top_center, inner_left, thick, TKBC_UI_BLACK);
+    DrawLineEx(top_center, inner_right, thick, TKBC_UI_BLACK);
+    DrawLineEx(inner_left, bottom, thick, TKBC_UI_BLACK);
+    DrawLineEx(inner_right, bottom, thick, TKBC_UI_BLACK);
 }
 
 /**

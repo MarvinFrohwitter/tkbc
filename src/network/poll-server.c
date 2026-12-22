@@ -1699,6 +1699,15 @@ bool tkbc_received_message_handler(Client *client) {
                              kite_id);
                 break;
             }
+            // A "Live Script" kite belongs to exactly one client connection
+            // and may only be moved by that client.
+            if (tkbc_is_client_live_script_kite(env, state) &&
+                !tkbc_client_live_kite_belongs_to_client(env, state, (size_t) client->kite_id)) {
+                space_reset_tspace();
+                tkbc_fprintf(stderr, "WARNING", "SINGLE_KITE_UPDATE: kite %zu belongs to another client, ignoring.\n",
+                             kite_id);
+                break;
+            }
             if (tkbc_uuid_is_nil(texture_id)) {
                 // Store the image under the uuid the client assigned to it, so
                 // the server and the other clients recognize the very same
@@ -1771,6 +1780,13 @@ bool tkbc_received_message_handler(Client *client) {
                 // There is nothing to track, so the message is ignored.
                 tkbc_fprintf(stderr, "WARNING", "KITE_SELECTION: unknown kite id: %llu\n",
                              (unsigned long long) kite_id);
+                break;
+            }
+
+            // A "Live Script" kite belongs to exactly one client connection;
+            // other clients must not select/control it.
+            if (tkbc_is_client_live_script_kite(env, state) &&
+                !tkbc_client_live_kite_belongs_to_client(env, state, (size_t) client->kite_id)) {
                 break;
             }
 

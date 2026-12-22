@@ -669,6 +669,18 @@ bool received_message_handler(Message *message) {
                     tkbc_assign_values_to_kitestate_from_source(state, x, y, angle, color, texture_id, is_reversed,
                                                                 is_active, is_script_kite, -1, 0, owner_script_id);
                 }
+
+                // A snapshot kite of an executing "Live Script" that belongs
+                // to this client gets its input handler activated directly
+                // (the assign above clears it on inactive snapshots, so this
+                // also covers kites that arrive after the execution did).
+                if (client.kite_id >= 0) {
+                    Kite_State *assigned = tkbc_get_kite_state_by_id(env, kite_id);
+                    if (assigned && !tkbc_uuid_is_nil(assigned->owner_script_id)) {
+                        tkbc_activate_client_live_script_kite(env, assigned->owner_script_id,
+                                                              (size_t) client.kite_id);
+                    }
+                }
             }
 
             tkbc_fprintf(stderr, "MESSAGEHANDLER", "CLIENTKITES\n");
@@ -1180,6 +1192,14 @@ void tkbc_client_input_handler_kite(void) {
         for (size_t i = 0; max_contolling >= 0 && i < env->kite_array.count; ++i) {
             Kite_State *s = &env->kite_array.elements[i];
             if (!s->is_active) {
+                continue;
+            }
+
+            // A "Live Script" kite can only be controlled by the client whose
+            // connection kite it belongs to; every other client's kite of the
+            // script is displayed but not selectable/controllable here.
+            if (tkbc_is_client_live_script_kite(env, s) &&
+                !tkbc_client_live_kite_belongs_to_client(env, s, (size_t) client.kite_id)) {
                 continue;
             }
 

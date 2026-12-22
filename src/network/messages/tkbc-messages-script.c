@@ -276,7 +276,45 @@ bool tkbc_messages_script(Env *env, Message *reader, Client *client, bool *scrip
     // Post parsing
     size_t kite_count = collected_kids.count;
     size_t prev_count = env->kite_array.count;
-    generated_kite_ids = tkbc_kite_array_generate(env, kite_count);
+    // A "Live Script" literally moves the existing connection kites into the
+    // script (like the offline creation does) instead of generating new
+    // script kites for them: every collected connection id (>=
+    // CLIENT_BASE_ID) maps to the kite state already carrying that id on
+    // this side (created under the transmitted id only when this side has
+    // not seen that connection kite yet, e.g. a late joiner receiving the
+    // script before its kite snapshot), so all sides fly the very same
+    // kite states. All other scripts and ids keep generating fresh kites.
+    bool is_client_live_script = tkbc_script_is_client_live_script(scb_script);
+    if (!is_client_live_script) {
+        generated_kite_ids = tkbc_kite_array_generate(env, kite_count);
+    } else {
+        for (size_t ci = 0; ci < collected_kids.count; ++ci) {
+            Id collected_id = collected_kids.elements[ci];
+            if (collected_id < CLIENT_BASE_ID) {
+                Kite_Ids generated = tkbc_kite_array_generate(env, 1);
+                if (generated.count) {
+                    tkbc_dap(&generated_kite_ids, generated.elements[0]);
+                }
+                free(generated.elements);
+                continue;
+            }
+            Kite_State *state = tkbc_get_kite_state_by_id(env, collected_id);
+            if (!state) {
+                Kite_State created = tkbc_init_kite();
+                created.kite_id = collected_id;
+                created.is_script_kite = true;
+                created.owner_script_id = scb_script->id;
+                created.kite->body_color = tkbc_get_random_color();
+                tkbc_dap(&env->kite_array, created);
+                state = tkbc_get_kite_state_by_id(env, collected_id);
+            }
+            if (state) {
+                state->owner_script_id = scb_script->id;
+            }
+            space_dap(scb_space, &scb_script->owned_kite_ids, collected_id);
+            tkbc_dap(&generated_kite_ids, collected_id);
+        }
+    }
 
     // Generated kites stay hidden until the script is loaded.
     for (size_t i = prev_count; i < env->kite_array.count; ++i) {

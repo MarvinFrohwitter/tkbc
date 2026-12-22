@@ -93,6 +93,17 @@ void tkbc_input_handler_script(Env *env);
 Script *tkbc_find_script_by_id(Env *env, UUID script_id);
 Script *tkbc_find_script_by_name(Env *env, const char *name);
 UUID tkbc_create_live_script(Env *env);
+// Creates the "Live Script": a normal (non-live-editor) empty script owning
+// every connection kite (ids >= CLIENT_BASE_ID), or one freshly generated
+// default kite when there are none (offline). execute_locally starts the
+// execution here (offline/standalone); otherwise the script update and the
+// execution add are queued for the server. The script is identified by its
+// exact name, which is transmitted with it, so no wire change is needed.
+UUID tkbc_create_client_live_script(Env *env, bool execute_locally);
+bool tkbc_script_is_client_live_script(const Script *script);
+bool tkbc_is_client_live_script_kite(Env *env, const Kite_State *state);
+bool tkbc_client_live_kite_belongs_to_client(Env *env, const Kite_State *state, size_t own_kite_id);
+bool tkbc_activate_client_live_script_kite(Env *env, UUID script_id, size_t own_kite_id);
 void tkbc_live_editor_copy_kite_ids(Space *space, const Kite_Ids *source, Kite_Ids *target);
 void tkbc_live_editor_toggle_kite_selection(Env *env, Id kite_id);
 void tkbc_live_editor_clear_kite_marks(Env *env);

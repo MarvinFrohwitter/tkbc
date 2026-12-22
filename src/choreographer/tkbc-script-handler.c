@@ -1711,11 +1711,17 @@ size_t tkbc_check_finished_frames_count(Env *env) {
  * @param env The global state of the application.
  */
 void tkbc_change_visibility_to_non_script_kites(Env *env) {
-    // Repair script ownership flags: kites referenced by any known script must
-    // never be treated as normal client kites.
+    // Repair script ownership flags: kites referenced by any known regular
+    // script must never be treated as normal client kites. A "Live Script"
+    // only borrows the connection kites (it does not generate its own), so
+    // they are excluded here: with no script executing they belong back to
+    // the non-script (free-fly) view and stay active there.
     Space temp_space = {0};
     Kite_Ids script_kite_ids = {0};
     for (size_t si = 0; si < env->scripts.count; ++si) {
+        if (tkbc_script_is_client_live_script(&env->scripts.elements[si])) {
+            continue;
+        }
         tkbc_collect_script_kite_ids(&temp_space, &env->scripts.elements[si], &script_kite_ids);
     }
 
@@ -1726,6 +1732,23 @@ void tkbc_change_visibility_to_non_script_kites(Env *env) {
         kite_state->is_active = false;
         if (tkbc_contains_id(script_kite_ids, kite_state->kite_id)) {
             kite_state->is_script_kite = true;
+            continue;
+        }
+        if (kite_state->kite_id >= CLIENT_BASE_ID) {
+            // A connection kite: free-fly again unless a regular script
+            // owns it (handled above) or its recorded owner is a regular
+            // script. A Live Script owner (or a stale one) just hands the
+            // kite back to its client, visible in the non-script state.
+            Script *owner = tkbc_uuid_is_nil(kite_state->owner_script_id)
+                                ? NULL
+                                : tkbc_find_script_by_id(env, kite_state->owner_script_id);
+            if (owner && !tkbc_script_is_client_live_script(owner)) {
+                kite_state->is_script_kite = true;
+                continue;
+            }
+            kite_state->is_script_kite = false;
+            kite_state->owner_script_id = tkbc_uuid_nil();
+            kite_state->is_active = true;
             continue;
         }
         // Snapshot-registered script kites carry server ids that no local
@@ -4477,6 +4500,272 @@ UUID tkbc_create_live_script(Env *env) {
     created->is_live = true;
     created->was_send = false;
     return created->id;
+}
+
+/**
+ * @brief Checks whether a script is a client "Live Script" by its exact name.
+ * The name travels with the script (menu, download, network), so every side
+ * recognizes it without a protocol change.
+ *
+ * @param script The script to check.
+ * @return True for a script named exactly "Live Script".
+ */
+bool tkbc_script_is_client_live_script(const Script *script) {
+    return script && strcmp(tkbc_script_name(script), "Live Script") == 0;
+}
+
+// Rank of a connection kite id among all connection kites (ids >=
+// CLIENT_BASE_ID) in kite_array order, or -1 when there is no such kite.
+// Every side keeps the connection kites in the same relative order (the
+// server's order, broadcast to all clients), and a Live Script's kites were
+// created in exactly that order, so the rank is the link between a client
+// and "its" kite of a Live Script on every side (the same generation-order
+// correspondence the kite recorder uses for mirror snapshot ids).
+static ssize_t tkbc_client_kite_rank(Env *env, size_t own_kite_id) {
+    ssize_t rank = 0;
+    for (size_t i = 0; i < env->kite_array.count; ++i) {
+        if (env->kite_array.elements[i].kite_id < CLIENT_BASE_ID) {
+            continue;
+        }
+        if (env->kite_array.elements[i].kite_id == own_kite_id) {
+            return rank;
+        }
+        rank += 1;
+    }
+    return -1;
+}
+
+// Rank of a kite inside its Live Script: the index in the script's owned ids
+// for a locally generated kite, or the rank among the owner's snapshot kites
+// (owner set, id not owned locally) on a mirror client. -1 when the kite is
+// not part of the script.
+static ssize_t tkbc_live_script_kite_rank(Env *env, const Script *script, Id kite_id) {
+    for (size_t i = 0; i < script->owned_kite_ids.count; ++i) {
+        if (script->owned_kite_ids.elements[i] == kite_id) {
+            return (ssize_t) i;
+        }
+    }
+    ssize_t rank = 0;
+    for (size_t i = 0; i < env->kite_array.count; ++i) {
+        Kite_State *state = &env->kite_array.elements[i];
+        if (!tkbc_uuid_equals(state->owner_script_id, script->id) ||
+            tkbc_contains_id(script->owned_kite_ids, state->kite_id)) {
+            continue;
+        }
+        if (state->kite_id == kite_id) {
+            return rank;
+        }
+        rank += 1;
+    }
+    return -1;
+}
+
+static Script *tkbc_live_script_for_kite(Env *env, const Kite_State *state) {
+    if (!env || !state) {
+        return NULL;
+    }
+    if (!tkbc_uuid_is_nil(state->owner_script_id)) {
+        Script *owner = tkbc_find_script_by_id(env, state->owner_script_id);
+        if (owner) {
+            return owner;
+        }
+    }
+    UUID owner_id = tkbc_find_script_owner_for_kite(env, state->kite_id);
+    return tkbc_uuid_is_nil(owner_id) ? NULL : tkbc_find_script_by_id(env, owner_id);
+}
+
+/**
+ * @brief Checks whether a kite belongs to a client "Live Script".
+ *
+ * @param env The global state of the application.
+ * @param state The kite state to check.
+ * @return True when the kite's owner script is named "Live Script".
+ */
+bool tkbc_is_client_live_script_kite(Env *env, const Kite_State *state) {
+    return tkbc_script_is_client_live_script(tkbc_live_script_for_kite(env, state));
+}
+
+/**
+ * @brief Checks whether a Live Script kite is the one belonging to the given
+ * client's connection kite (same rank in the script as the connection kite
+ * has among all connection kites). Only that client may control the kite.
+ *
+ * @param env The global state of the application.
+ * @param state The (Live Script) kite state to check.
+ * @param own_kite_id The connection kite id of the controlling client.
+ * @return True when the kite belongs to that client.
+ */
+bool tkbc_client_live_kite_belongs_to_client(Env *env, const Kite_State *state, size_t own_kite_id) {
+    Script *script = tkbc_live_script_for_kite(env, state);
+    if (!tkbc_script_is_client_live_script(script)) {
+        return false;
+    }
+    // A literal connection kite moved into the script belongs to exactly
+    // the client whose connection kite id it carries.
+    if (state->kite_id >= CLIENT_BASE_ID) {
+        return state->kite_id == own_kite_id;
+    }
+    ssize_t own_rank = tkbc_client_kite_rank(env, own_kite_id);
+    if (own_rank < 0) {
+        return false;
+    }
+    ssize_t rank = tkbc_live_script_kite_rank(env, script, state->kite_id);
+    return rank >= 0 && rank == own_rank;
+}
+
+/**
+ * @brief Activates the input handler of the Live Script kite belonging to
+ * the given client, so it can be flown directly while the script executes.
+ *
+ * @param env The global state of the application.
+ * @param script_id The executing Live Script.
+ * @param own_kite_id The connection kite id of the client.
+ * @return True when the belonging kite was found and activated/kept active.
+ */
+bool tkbc_activate_client_live_script_kite(Env *env, UUID script_id, size_t own_kite_id) {
+    Script *script = tkbc_find_script_by_id(env, script_id);
+    if (!tkbc_script_is_client_live_script(script) || !tkbc_script_id_is_executing(env, script_id)) {
+        return false;
+    }
+    for (size_t i = 0; i < env->kite_array.count; ++i) {
+        Kite_State *state = &env->kite_array.elements[i];
+        if (tkbc_client_live_kite_belongs_to_client(env, state, own_kite_id)) {
+            state->is_kite_input_handler_active = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * @brief Creates a new empty script named "Live Script" owning every kite
+ * that belongs to a client connection (ids >= CLIENT_BASE_ID: on a client
+ * the own and every remote client's kite, offline the single default kite).
+ * When no connection kite exists (standalone choreographer) one default
+ * kite from the vanilla defaults is generated for the script instead. The
+ * kites keep their current position/angle as start positions, so the empty
+ * script (one zero-length WAIT block, like every live script) shows them
+ * unchanged and they can be flown and recorded on its timeline right away.
+ *
+ * It is a normal script afterwards (not a live-editor draft): executable in
+ * parallel with other scripts, downloadable and sendable like any other.
+ * With execute_locally the execution starts here and every included kite
+ * gets its input handler activated; otherwise (online client) the script
+ * update and the execution add are queued for the server, which executes it
+ * and mirrors the timeline to every client (each client activates its own
+ * kite's input handler from tkbc_activate_client_live_script_kite()).
+ *
+ * @param env The global state of the application.
+ * @param execute_locally True where this side executes (offline/standalone).
+ * @return The new script's id, or the nil UUID on failure.
+ */
+UUID tkbc_create_client_live_script(Env *env, bool execute_locally) {
+    if (!env) {
+        return tkbc_uuid_nil();
+    }
+
+    Space ids_space = {0};
+    Kite_Ids kite_ids = {0};
+    for (size_t i = 0; i < env->kite_array.count; ++i) {
+        Kite_State *state = &env->kite_array.elements[i];
+        if (state->kite && !state->is_ghost && state->kite_id >= CLIENT_BASE_ID &&
+            !tkbc_contains_id(kite_ids, state->kite_id)) {
+            space_dap(&ids_space, &kite_ids, state->kite_id);
+        }
+    }
+
+    UUID script_id = tkbc_create_live_script(env);
+    if (tkbc_uuid_is_nil(script_id)) {
+        space_free_space(&ids_space);
+        return script_id;
+    }
+    Script *script = tkbc_find_script_by_id(env, script_id);
+    tkbc_set_script_name(script, (char *) "Live Script");
+    script->is_live = false;
+    script->was_send = false;
+
+    if (kite_ids.count == 0) {
+        // No connection kite (standalone choreographer): generate one kite
+        // from the vanilla defaults for the new script, like the live
+        // editor's add-kite does.
+        UUID saved_scratch_id = env->scratch_buf_script.id;
+        env->scratch_buf_script.id = script_id;
+        Kite_Ids generated = tkbc_kite_array_generate(env, 1);
+        env->scratch_buf_script.id = saved_scratch_id;
+        for (size_t i = 0; i < generated.count; ++i) {
+            if (!tkbc_contains_id(kite_ids, generated.elements[i])) {
+                space_dap(&ids_space, &kite_ids, generated.elements[i]);
+            }
+        }
+        free(generated.elements);
+        tkbc_reset_script_scratch_creation(env);
+        script = tkbc_find_script_by_id(env, script_id);
+    }
+
+    for (size_t i = 0; i < kite_ids.count; ++i) {
+        Id kite_id = kite_ids.elements[i];
+        if (!tkbc_contains_id(script->owned_kite_ids, kite_id)) {
+            space_dap(&script->space, &script->owned_kite_ids, kite_id);
+        }
+        Kite_State *state = tkbc_get_kite_state_by_id(env, kite_id);
+        if (state) {
+            state->is_script_kite = true;
+            state->owner_script_id = script_id;
+        }
+    }
+
+    // Start positions in every block (the empty script has one), so loading
+    // the script keeps the kites where they are and serialization transmits
+    // them as orphans with their start geometry.
+    for (size_t bi = 0; bi < script->count; ++bi) {
+        Frames *block = &script->elements[bi];
+        for (size_t ki = 0; ki < kite_ids.count; ++ki) {
+            Id kite_id = kite_ids.elements[ki];
+            bool contains = false;
+            for (size_t pi = 0; pi < block->kite_frame_positions.count; ++pi) {
+                if (block->kite_frame_positions.elements[pi].kite_id == kite_id) {
+                    contains = true;
+                    break;
+                }
+            }
+            if (contains) {
+                continue;
+            }
+            Kite_State *state = tkbc_get_kite_state_by_id(env, kite_id);
+            if (!state || !state->kite) {
+                continue;
+            }
+            Kite_Position position = {
+                .kite_id = kite_id,
+                .position = state->kite->center,
+                .angle = state->kite->angle,
+            };
+            space_dap(&script->space, &block->kite_frame_positions, position);
+        }
+    }
+
+    if (execute_locally) {
+        // Starts the timeline locally (in parallel with any other
+        // executions); the load clears the included kites' input handlers,
+        // so activate them afterwards: every included kite is this user's.
+        if (tkbc_add_script_execution(env, script_id, false)) {
+            for (size_t i = 0; i < kite_ids.count; ++i) {
+                Kite_State *state = tkbc_get_kite_state_by_id(env, kite_ids.elements[i]);
+                if (state) {
+                    state->is_active = true;
+                    state->is_kite_input_handler_active = true;
+                }
+            }
+        }
+    } else {
+        // The server registers, executes and broadcasts the script; every
+        // client mirrors its timeline and activates its own kite there.
+        tkbc_dap(&env->pending_script_updates, script_id);
+        tkbc_queue_script_execution_add(env, script_id);
+    }
+
+    space_free_space(&ids_space);
+    return script_id;
 }
 
 static void live_clear_kite_ids(Kite_Ids *ids) {

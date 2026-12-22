@@ -10,6 +10,27 @@
 extern Client client;
 
 /**
+ * @brief Hands this client's own connection kite back to the non-script
+ * state: visible and with its input handler active. That covers the plain
+ * free-fly kite and a connection kite that a "Live Script" had borrowed
+ * (it is literally moved into that script while it executes; with no
+ * execution left it must show in the non-script state again). A kite of a
+ * regular script stays hidden.
+ */
+static void tkbc_restore_own_non_script_kite(void) {
+    if (client.kite_id < 0) {
+        return;
+    }
+    Kite_State *own = tkbc_get_kite_state_by_id(env, (size_t) client.kite_id);
+    if (own && (!own->is_script_kite || tkbc_is_client_live_script_kite(env, own))) {
+        own->is_script_kite = false;
+        own->owner_script_id = tkbc_uuid_nil();
+        own->is_active = true;
+        own->is_kite_input_handler_active = true;
+    }
+}
+
+/**
  * @brief The function parses the script meta data message that contains one
  * execution of the server: its script id, frames count and index, its
  * play/pause state, its optional timestamps and whether it is executing.
@@ -82,13 +103,7 @@ bool tkbc_messages_script_meta_data(Message *reader) {
         tkbc_clear_ghost_kites(env);
         // tkbc_clear_script_executions already restored the non-script
         // visibility. Keep the local client's own free-fly kite selected.
-        if (client.kite_id >= 0) {
-            Kite_State *own = tkbc_get_kite_state_by_id(env, (size_t) client.kite_id);
-            if (own && !own->is_script_kite) {
-                own->is_active = true;
-                own->is_kite_input_handler_active = true;
-            }
-        }
+        tkbc_restore_own_non_script_kite();
         return true;
     }
 
@@ -102,13 +117,7 @@ bool tkbc_messages_script_meta_data(Message *reader) {
             // to the free-fly no-script view, like the nil broadcast above,
             // including re-selecting the local client's own kite.
             tkbc_clear_ghost_kites(env);
-            if (client.kite_id >= 0) {
-                Kite_State *own = tkbc_get_kite_state_by_id(env, (size_t) client.kite_id);
-                if (own && !own->is_script_kite) {
-                    own->is_active = true;
-                    own->is_kite_input_handler_active = true;
-                }
-            }
+            tkbc_restore_own_non_script_kite();
         }
         return true;
     }
@@ -161,6 +170,13 @@ bool tkbc_messages_script_meta_data(Message *reader) {
         env->server_script_duration = execution->duration;
         env->server_script_times_valid = execution->times_valid;
         env->script_finished = execution->finished;
+    }
+
+    // Directly activate this client's own kite of an executing "Live Script"
+    // (the new-execution branch above cleared every input handler). Kites
+    // that only arrive with the following snapshot are activated on receipt.
+    if (client.kite_id >= 0) {
+        tkbc_activate_client_live_script_kite(env, parsed_id, (size_t) client.kite_id);
     }
 
     return true;
