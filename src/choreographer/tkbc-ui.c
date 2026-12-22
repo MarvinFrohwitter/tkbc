@@ -2830,7 +2830,7 @@ bool tkbc_ui_script_menu(Env *env) {
     // execution, so its timeline shows right away for recording. The menus
     // close like CONFIRM so the timeline and the activated input handlers
     // are usable immediately.
-    tkbc_draw_circle_with_kite(live_kite_center, circle_radius,
+    tkbc_draw_circle_with_kite(env, live_kite_center, circle_radius,
                                CheckCollisionPointCircle(mouse, live_kite_center, circle_radius)
                                    ? TKBC_UI_PURPLE_ALPHA
                                    : TKBC_UI_TEAL_ALPHA);
@@ -2838,7 +2838,7 @@ bool tkbc_ui_script_menu(Env *env) {
         tooltip_client_live_script = true;
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
             DrawCircleV(live_kite_center, circle_radius, TKBC_UI_PURPLE_ALPHA);
-            tkbc_draw_circle_with_kite(live_kite_center, circle_radius, TKBC_UI_PURPLE_ALPHA);
+            tkbc_draw_circle_with_kite(env, live_kite_center, circle_radius, TKBC_UI_PURPLE_ALPHA);
             UUID new_id = tkbc_create_client_live_script(env, offline_mode);
             if (!tkbc_uuid_is_nil(new_id)) {
                 tkbc_script_menu_remove_all_selected_targets(env);
@@ -8844,30 +8844,57 @@ void tkbc_draw_circle_with_arrow(Vector2 center, float radius, Color color) {
 }
 
 /**
- * @brief Draws a filled circle with a vanilla kite (leading edge on top, body
- * tapering to the bottom point) inside it.
+ * @brief Draws a filled circle with the actual vanilla kite (env->vanilla_kite:
+ * its left/right body triangles in the body color and its leading edge in the
+ * top color, drawn like a color kite in the scene) scaled down to fit inside
+ * the circle.
  *
+ * @param env The global state carrying the vanilla kite template.
  * @param center The center of the circle.
  * @param radius The radius of the circle.
  * @param color The fill color of the circle.
  */
-void tkbc_draw_circle_with_kite(Vector2 center, float radius, Color color) {
+void tkbc_draw_circle_with_kite(Env *env, Vector2 center, float radius, Color color) {
     DrawCircleV(center, radius, color);
-    const float inner = radius * 0.62f;
-    const float thick = fmaxf(radius * 0.08f, 1.5f);
-    const Vector2 top_left = {center.x - inner, center.y - inner * 0.45f};
-    const Vector2 top_center = {center.x, center.y - inner * 0.45f};
-    const Vector2 top_right = {center.x + inner, center.y - inner * 0.45f};
-    const Vector2 bottom = {center.x, center.y + inner * 0.75f};
-    const Vector2 inner_left = {center.x - inner * 0.18f, center.y + inner * 0.28f};
-    const Vector2 inner_right = {center.x + inner * 0.18f, center.y + inner * 0.28f};
-    DrawLineEx(top_left, top_right, thick, TKBC_UI_BLACK);
-    DrawLineEx(top_left, bottom, thick, TKBC_UI_BLACK);
-    DrawLineEx(top_right, bottom, thick, TKBC_UI_BLACK);
-    DrawLineEx(top_center, inner_left, thick, TKBC_UI_BLACK);
-    DrawLineEx(top_center, inner_right, thick, TKBC_UI_BLACK);
-    DrawLineEx(inner_left, bottom, thick, TKBC_UI_BLACK);
-    DrawLineEx(inner_right, bottom, thick, TKBC_UI_BLACK);
+    if (!env || !env->vanilla_kite) {
+        return;
+    }
+    const Kite *kite = env->vanilla_kite;
+    // Every corner of the vanilla kite: the two body triangles (indices
+    // 0..5) and the leading-edge rectangle (indices 6..9).
+    const Vector2 points[] = {
+        kite->left.v1, kite->left.v2, kite->left.v3, kite->right.v1, kite->right.v2, kite->right.v3,
+        {kite->rec.x, kite->rec.y},
+        {kite->rec.x + kite->rec.width, kite->rec.y},
+        {kite->rec.x, kite->rec.y + kite->rec.height},
+        {kite->rec.x + kite->rec.width, kite->rec.y + kite->rec.height},
+    };
+    const size_t point_count = sizeof(points) / sizeof(points[0]);
+    Vector2 min = points[0];
+    Vector2 max = points[0];
+    for (size_t i = 1; i < point_count; ++i) {
+        min.x = fminf(min.x, points[i].x);
+        min.y = fminf(min.y, points[i].y);
+        max.x = fmaxf(max.x, points[i].x);
+        max.y = fmaxf(max.y, points[i].y);
+    }
+    const float width = max.x - min.x;
+    const float height = max.y - min.y;
+    if (width <= 0.0f || height <= 0.0f || radius <= 0.0f) {
+        return;
+    }
+    const float fit = 2.0f * radius * 0.75f;
+    const float scale = fminf(fit / width, fit / height);
+    const Vector2 origin = {(min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f};
+    Vector2 mapped[10];
+    for (size_t i = 0; i < point_count; ++i) {
+        mapped[i] = (Vector2){center.x + (points[i].x - origin.x) * scale,
+                              center.y + (points[i].y - origin.y) * scale};
+    }
+    DrawTriangle(mapped[0], mapped[1], mapped[2], BLACK);
+    DrawTriangle(mapped[3], mapped[4], mapped[5], BLACK);
+    DrawTriangle(mapped[6], mapped[7], mapped[9], kite->top_color);
+    DrawTriangle(mapped[6], mapped[9], mapped[8], kite->top_color);
 }
 
 /**

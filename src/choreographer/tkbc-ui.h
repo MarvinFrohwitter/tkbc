@@ -70,7 +70,7 @@ void tkbc_draw_circle_with_up_arrow(Vector2 center, float radius, Color color);
 void tkbc_draw_circle_with_plus(Vector2 center, float radius, Color color);
 void tkbc_draw_circle_with_pen(Vector2 center, float radius, Color color);
 void tkbc_draw_circle_with_arrow(Vector2 center, float radius, Color color);
-void tkbc_draw_circle_with_kite(Vector2 center, float radius, Color color);
+void tkbc_draw_circle_with_kite(Env *env, Vector2 center, float radius, Color color);
 void tkbc_draw_circle_with_check_box(Vector2 center, float radius, bool enabled, Color color);
 bool tkbc_activate_script_text_input(Text_Input *input, void *data);
 void tkbc_draw_tool_tip(Env *env, Font font, Vector2 mouse, float width, float height, const char *text, int font_size,

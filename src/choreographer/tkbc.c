@@ -1404,7 +1404,7 @@ static Color tkbc_dim_color(Color color, float factor) {
  * @param factor The dim factor between 0 and 1, 1 means no dimming.
  * @param camera The camera of the kite scene, used to clamp to the visible area.
  */
-static void tkbc_draw_kite_with_factor(Kite_State *state, float factor, const Camera2D *camera) {
+void tkbc_draw_kite_with_factor(Kite_State *state, float factor, const Camera2D *camera) {
     assert(state);
     assert(state->kite);
     if (state->is_kite_input_handler_active) {  // Clamping to the visible scene area
