@@ -3298,8 +3298,7 @@ bool tkbc_script_upscaled_timeline_times(const Script *script, size_t frames_ind
     return frames_count == 0 || upscaled_index == frames_count;
 }
 
-bool tkbc_script_insertion_at_index(Env *env, UUID script_id, size_t upscaled_index, float fps,
-                                    Script_Insertion *out) {
+bool tkbc_script_insertion_at_index(Env *env, UUID script_id, size_t upscaled_index, float fps, Script_Insertion *out) {
     if (!env || !out || fps <= 0.0f) {
         return false;
     }
@@ -3409,8 +3408,8 @@ bool tkbc_script_splice_frames(Env *env, UUID script_id, const Script_Insertion 
         }
     }
 
-    size_t new_count = source_count - (at < source_count ? 1 : 0) + (has_head ? 1 : 0) + recorded_count +
-                       (has_tail ? 1 : 0);
+    size_t new_count =
+        source_count - (at < source_count ? 1 : 0) + (has_head ? 1 : 0) + recorded_count + (has_tail ? 1 : 0);
     Frames *blocks = new_count > 0 ? space_malloc(&script->space, sizeof(*blocks) * new_count) : NULL;
     if (new_count > 0 && !blocks) {
         return false;
@@ -5954,6 +5953,24 @@ void tkbc_add_script(Env *env, Script script, bool evict_when_full) {
 }
 
 /**
+ * @brief Handles the start-position reset key (default KEY_ENTER): sets every
+ * respected kite back to its start position at angle 0.
+ *
+ * This is deliberately separate from tkbc_input_handler_script() so the main
+ * loops can call it outside the menu/popup/text-input interaction gate. The
+ * reset therefore works at any time, including when no script is loaded.
+ *
+ * @param env The global state of the application.
+ */
+void tkbc_input_handler_start_position(Env *env) {
+    // Hard reset to startposition angel 0
+    // KEY_ENTER
+    if (tkbc_check_keymaps_full(env->keymaps, KMH_SET_KITES_TO_START_POSITION, KEY_MAP_CHECK_KEY_PRESSED)) {
+        tkbc_kite_array_start_position(env, &env->kite_array, env->window_width, env->window_height, true);
+    }
+}
+
+/**
  * @brief The function checks for the user input that is related to a script
  * execution. It can control the timeline and stop and start the execution.
  *
@@ -5966,12 +5983,10 @@ void tkbc_input_handler_script(Env *env) {
     env->pending_script_deletes.count = 0;
     env->pending_script_updates.count = 0;
     tkbc_clear_pending_script_executions(env);
-
-    // Hard reset to startposition angel 0
-    // KEY_ENTER
-    if (tkbc_check_keymaps_full(env->keymaps, KMH_SET_KITES_TO_START_POSITION, KEY_MAP_CHECK_KEY_PRESSED)) {
-        tkbc_kite_array_start_position(env, &env->kite_array, env->window_width, env->window_height, true);
-    }
+    // Start-position reset (default KEY_ENTER) works at any time: handle
+    // it before the interaction gate below, even with no script loaded
+    // or a menu, popup or text input open.
+    tkbc_input_handler_start_position(env);
 
     // Combined transport button (offline/standalone): toggles every
     // executing script together (pauses all when any plays, else plays all).

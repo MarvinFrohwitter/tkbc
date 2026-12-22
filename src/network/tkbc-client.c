@@ -677,8 +677,7 @@ bool received_message_handler(Message *message) {
                 if (client.kite_id >= 0) {
                     Kite_State *assigned = tkbc_get_kite_state_by_id(env, kite_id);
                     if (assigned && !tkbc_uuid_is_nil(assigned->owner_script_id)) {
-                        tkbc_activate_client_live_script_kite(env, assigned->owner_script_id,
-                                                              (size_t) client.kite_id);
+                        tkbc_activate_client_live_script_kite(env, assigned->owner_script_id, (size_t) client.kite_id);
                     }
                 }
             }
@@ -1452,27 +1451,53 @@ static void tkbc_client_send_script_scrub(UUID script_id, size_t target_index) {
 }
 
 /**
- * @brief The function warps the user key inputs for script control into
- * messages that are send to the server.
+ * @brief Handles the start-position reset key (default KEY_ENTER) at any
+ * time, independently of any loaded script and of the menu/popup/text-input
+ * interaction gate in the main loop.
+ *
+ * Offline the kites are reset locally. Online the reset is requested from
+ * the server (which resets its authoritative kites and broadcasts the
+ * result), so it can only be sent once the handshake passed; before that
+ * there is no connection to reset through yet.
  */
-void tkbc_client_input_handler_script(void) {
-    if (client.socket_id != -1 && !client.handshake_passed) {
-        // Handshake not done yet: only HELLO may be sent. Defer without
-        // consuming new_script_selected or scrub state.
+static void tkbc_client_handle_start_position_key(void) {
+    if (offline_mode) {
+        tkbc_input_handler_start_position(env);
         return;
     }
-    tkbc_client_send_pending_script_deletes();
-
-    if (env->scripts.count <= 0) {
+    if (client.socket_id == -1 || !client.handshake_passed) {
         return;
     }
-
     // Hard reset to startposition angel 0
     // KEY_ENTER
     if (tkbc_check_keymaps_full(env->keymaps, KMH_SET_KITES_TO_START_POSITION, KEY_MAP_CHECK_KEY_PRESSED)) {
         size_t offset = tkbc_message_write_begin(&client.send_msg_buffer, &client.send_msg_buffer_space,
                                                  MESSAGE_KITES_POSITIONS_RESET);
         tkbc_message_write_end(&client.send_msg_buffer, offset);
+    }
+}
+
+/**
+ * @brief The function warps the user key inputs for script control into
+ * messages that are send to the server.
+ */
+void tkbc_client_input_handler_script(void) {
+
+    if (client.socket_id != -1 && !client.handshake_passed) {
+        // Handshake not done yet: only HELLO may be sent. Defer without
+        // consuming new_script_selected or scrub state.
+        return;
+    }
+
+    // Start-position reset (default KEY_ENTER) works at any time: handle
+    // it before every gate below, even with no script loaded or a menu,
+    // popup or text input open. Online it is a no-op until the handshake
+    // passed (see tkbc_client_handle_start_position_key).
+    tkbc_client_handle_start_position_key();
+    tkbc_client_send_pending_script_deletes();
+
+    if (env->scripts.count <= 0) {
+        return;
     }
 
     // KEY_SPACE
@@ -1721,6 +1746,7 @@ int main(int argc, char *argv[]) {
         }
 
         EndDrawing();
+
         if (connection.active || disconnect.active || loading.active || client.kite_id == -1) {
             continue;
         }

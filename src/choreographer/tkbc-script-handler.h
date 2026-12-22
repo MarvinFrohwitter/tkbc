@@ -98,6 +98,7 @@ size_t tkbc_calculate_script_byte_size(Script script);
 void tkbc_add_script(Env *env, Script script, bool evict_when_full);
 void tkbc_reset_script_scratch_creation(Env *env);
 void tkbc_input_handler_script(Env *env);
+void tkbc_input_handler_start_position(Env *env);
 
 // -------Live script editing-------
 Script *tkbc_find_script_by_id(Env *env, UUID script_id);
