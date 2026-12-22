@@ -26,7 +26,10 @@ static void tkbc_restore_own_non_script_kite(void) {
         own->is_script_kite = false;
         own->owner_script_id = tkbc_uuid_nil();
         own->is_active = true;
-        own->is_kite_input_handler_active = true;
+        // Stay false while a script plays or a timeline is interacted with;
+        // the timeline sync re-activates the handler once that ends.
+        own->is_kite_input_handler_active =
+            !tkbc_timeline_input_inhibited(env) && !tkbc_timeline_interaction_active(env);
     }
 }
 
@@ -140,6 +143,13 @@ bool tkbc_messages_script_meta_data(Message *reader) {
         // mirror (scrub keys, combined transport, kite input gating).
         env->focused_execution = env->script_executions.count - 1;
         execution = &env->script_executions.elements[env->focused_execution];
+
+        // A newly mirrored "Live Script" starts with its kite input desired
+        // (the activation at the end of this handler and the play/stop sync
+        // honor this captured state from here on).
+        if (tkbc_script_is_client_live_script(tkbc_find_script_by_id(env, parsed_id))) {
+            env->timeline_input_was_active = true;
+        }
 
         if (was_empty) {
             // The first executing script: from here visibility is

@@ -2209,6 +2209,132 @@ bool tkbc_any_script_execution_playing(Env *env) {
 }
 
 /**
+ * @brief Checks whether kite input must currently stay disabled because a
+ * script is playing. A playing script owns its kites' motion, so while this
+ * is true no kite input handler may be enabled by anyone, including a
+ * "Live Script"'s direct control; the per-tick snapshot/meta activation must
+ * not toggle it back on. This only gates the handlers; how a kite is flown
+ * is unchanged, and the script transport itself (play/pause/scrub keys and
+ * buttons) stays usable. Timeline hover/scrubbing alone does not inhibit.
+ *
+ * @param env The global state of the application.
+ * @return True while any execution is playing.
+ */
+bool tkbc_timeline_input_inhibited(Env *env) {
+    return tkbc_any_script_execution_playing(env);
+}
+
+/**
+ * @brief Checks whether a timeline UI element is currently being interacted
+ * with (a script bar is being scrubbed, or a music bar/volume slider is
+ * being dragged). While this is true, no input-handler switching may happen:
+ * the flag is frozen exactly as it is, whatever the underlying play state.
+ * Switching (disable on execution, re-enable on stop) happens only outside
+ * of timeline interactions, driven by the play state alone.
+ *
+ * @param env The global state of the application.
+ * @return True while any timeline interaction is in progress.
+ */
+bool tkbc_timeline_interaction_active(Env *env) {
+    if (!env) {
+        return false;
+    }
+    for (size_t i = 0; i < env->script_executions.count; ++i) {
+        if (env->script_executions.elements[i].bar_interaction) {
+            return true;
+        }
+    }
+    for (size_t i = 0; i < env->music_tracks.count; ++i) {
+        if (env->music_tracks.elements[i].bar_interaction || env->music_tracks.elements[i].volume_interaction) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * @brief Synchronizes the belonging "Live Script" kite's input handler with
+ * the playback inhibition, edge-based so the flag never toggles constantly:
+ * when playback starts the handler's current state is captured and the flag
+ * is cleared (and stays cleared while playing); when playback stops the
+ * captured state is restored exactly once (active if it was active before
+ * play, staying disabled if it was disabled before play). While a timeline
+ * UI element is being interacted with (e.g. scrubbing) the flag is frozen
+ * as-is: no switching happens during the interaction, pending switching is
+ * applied on the first frame after it ends.
+ * Call once per frame before kite input is processed.
+ *
+ * @param env The global state of the application.
+ * @param own_kite_id The connection kite id of this client (unused when
+ *                    has_own_kite_id is false, e.g. the standalone app whose
+ *                    Live Script kites all belong to the local user).
+ * @param has_own_kite_id True on a client with a connection kite id.
+ * @return True while kite input must not run this frame (playing, or a
+ *         timeline interaction in progress whose mouse must not fly kites).
+ */
+bool tkbc_sync_timeline_input_handlers(Env *env, size_t own_kite_id, bool has_own_kite_id) {
+    if (!env) {
+        return false;
+    }
+    if (tkbc_timeline_interaction_active(env)) {
+        // Freeze the flag during timeline interaction; the edge state is
+        // kept so the play/stop switching applies right after it ends.
+        return true;
+    }
+    bool inhibited = tkbc_timeline_input_inhibited(env);
+    if (inhibited) {
+        if (!env->timeline_input_was_inhibited) {
+            // Playback just started: capture the pre-play state (a handler
+            // already enabled by creation/first mirror stays desired even
+            // though playback already cleared the flag).
+            bool was_active = env->timeline_input_was_active;
+            for (size_t i = 0; i < env->kite_array.count; ++i) {
+                Kite_State *state = &env->kite_array.elements[i];
+                if (state->is_kite_input_handler_active && tkbc_is_client_live_script_kite(env, state) &&
+                    (!has_own_kite_id || tkbc_client_live_kite_belongs_to_client(env, state, own_kite_id))) {
+                    was_active = true;
+                }
+            }
+            env->timeline_input_was_active = was_active;
+        }
+        for (size_t i = 0; i < env->kite_array.count; ++i) {
+            Kite_State *state = &env->kite_array.elements[i];
+            if (tkbc_is_client_live_script_kite(env, state) &&
+                (!has_own_kite_id || tkbc_client_live_kite_belongs_to_client(env, state, own_kite_id))) {
+                state->is_kite_input_handler_active = false;
+            }
+        }
+    } else if (env->timeline_input_was_inhibited && env->timeline_input_was_active) {
+        if (has_own_kite_id) {
+            for (size_t i = 0; i < env->script_executions.count; ++i) {
+                tkbc_activate_client_live_script_kite(env, env->script_executions.elements[i].script_id, own_kite_id);
+            }
+            tkbc_activate_client_live_script_kite(env, env->server_script_id, own_kite_id);
+        } else {
+            for (size_t i = 0; i < env->kite_array.count; ++i) {
+                Kite_State *state = &env->kite_array.elements[i];
+                if (tkbc_is_client_live_script_kite(env, state) && !tkbc_uuid_is_nil(state->owner_script_id) &&
+                    tkbc_script_id_is_executing(env, state->owner_script_id)) {
+                    state->is_kite_input_handler_active = true;
+                }
+            }
+        }
+    } else if (env->timeline_input_was_inhibited) {
+        // Playback stopped and the handler was disabled before play: it
+        // stays disabled (undo any activation from this frame's snapshots).
+        for (size_t i = 0; i < env->kite_array.count; ++i) {
+            Kite_State *state = &env->kite_array.elements[i];
+            if (tkbc_is_client_live_script_kite(env, state) &&
+                (!has_own_kite_id || tkbc_client_live_kite_belongs_to_client(env, state, own_kite_id))) {
+                state->is_kite_input_handler_active = false;
+            }
+        }
+    }
+    env->timeline_input_was_inhibited = inhibited;
+    return inhibited;
+}
+
+/**
  * @brief Finds the first known script that owns/references a kite.
  *
  * @param env The global state of the application.
@@ -4627,6 +4753,18 @@ bool tkbc_activate_client_live_script_kite(Env *env, UUID script_id, size_t own_
     if (!tkbc_script_is_client_live_script(script) || !tkbc_script_id_is_executing(env, script_id)) {
         return false;
     }
+    // Never (re-)enable while a script plays or a timeline is interacted
+    // with: the snapshot/meta callers run every tick and would otherwise
+    // toggle the handler on again each frame during playback (and scrubbing
+    // broadcasts its meta/snapshot repeatedly, too). Also honor the state
+    // captured before play: a handler disabled before play stays disabled
+    // instead of being re-enabled by the next snapshot.
+    // Re-activation happens once, on the playback falling edge outside of
+    // timeline interactions, in tkbc_sync_timeline_input_handlers().
+    if (tkbc_timeline_input_inhibited(env) || tkbc_timeline_interaction_active(env) ||
+        !env->timeline_input_was_active) {
+        return false;
+    }
     for (size_t i = 0; i < env->kite_array.count; ++i) {
         Kite_State *state = &env->kite_array.elements[i];
         if (tkbc_client_live_kite_belongs_to_client(env, state, own_kite_id)) {
@@ -4749,11 +4887,16 @@ UUID tkbc_create_client_live_script(Env *env, bool execute_locally) {
         // executions); the load clears the included kites' input handlers,
         // so activate them afterwards: every included kite is this user's.
         if (tkbc_add_script_execution(env, script_id, false)) {
+            // The new execution starts playing, which inhibits kite input;
+            // record the desired state so the timeline sync activates the
+            // handlers once playback stops.
+            env->timeline_input_was_active = true;
+            bool activate = !tkbc_timeline_input_inhibited(env);
             for (size_t i = 0; i < kite_ids.count; ++i) {
                 Kite_State *state = tkbc_get_kite_state_by_id(env, kite_ids.elements[i]);
                 if (state) {
                     state->is_active = true;
-                    state->is_kite_input_handler_active = true;
+                    state->is_kite_input_handler_active = activate;
                 }
             }
         }

@@ -152,7 +152,11 @@ int main(void) {
             }
         }
 
-        tkbc_input_handler_kite_array(env);
+        // While a script plays, no kite input handler is enabled; the script
+        // transport below stays usable to stop playback.
+        if (!tkbc_sync_timeline_input_handlers(env, 0, false)) {
+            tkbc_input_handler_kite_array(env);
+        }
         tkbc_input_handler_script(env);
 
         // The end of the current frame has to be executed so ffmpeg gets the full

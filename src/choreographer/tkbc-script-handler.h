@@ -61,6 +61,16 @@ Script_Execution *tkbc_focused_script_execution(Env *env);
 bool tkbc_script_id_is_executing(Env *env, UUID script_id);
 bool tkbc_has_active_script_execution(Env *env);
 bool tkbc_any_script_execution_playing(Env *env);
+// True while kite input must stay disabled: any script is playing.
+bool tkbc_timeline_input_inhibited(Env *env);
+// True while a timeline UI element is being interacted with (script/music
+// bar scrub or volume drag). During interaction the input handler flag must
+// not switch at all: no disabling and no re-activation happens then.
+bool tkbc_timeline_interaction_active(Env *env);
+// Edge-based sync of the belonging Live Script kite's input handler: clears
+// it while inhibited (continuously, no toggling) and re-activates it once
+// when inhibition ends. Returns the current inhibition state.
+bool tkbc_sync_timeline_input_handlers(Env *env, size_t own_kite_id, bool has_own_kite_id);
 UUID tkbc_find_script_owner_for_kite(Env *env, size_t kite_id);
 bool tkbc_add_script_execution(Env *env, UUID script_id, bool fresh);
 bool tkbc_remove_script_execution(Env *env, UUID script_id);

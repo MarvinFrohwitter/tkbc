@@ -6350,32 +6350,27 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
         // outside the bar keeps scrubbing as before. Only one bar scrubs
         // at a time.
         // @Speed This should not be handled like this.
-        bool is_at_least_one_acitv = false;
-        for (size_t i = 0; i < env->kite_array.count; ++i) {
-            if (env->kite_array.elements[i].is_kite_input_handler_active) {
-                is_at_least_one_acitv = true;
-                break;
-            }
+        // Scrubbing is armed even while a kite input handler is active; the
+        // kite input dispatch is gated during the interaction (see
+        // tkbc_sync_timeline_input_handlers), so the mouse cannot fly the
+        // kite while scrubbing, and the handler flag itself is not switched.
+        for (size_t i = 0; i < env->script_executions.count; ++i) {
+            env->script_executions.elements[i].bar_interaction = false;
         }
-        if (!is_at_least_one_acitv) {
-            for (size_t i = 0; i < env->script_executions.count; ++i) {
-                env->script_executions.elements[i].bar_interaction = false;
-            }
-            if (in_list) {
+        if (in_list) {
+            execution->bar_interaction = true;
+            bar_dragging = true;
+            tkbc_focus_script_execution(env, execution->script_id);
+            // Focusing may have reallocated the execution list while
+            // capturing the previous legacy view: re-resolve this bar.
+            Script_Execution *refound = tkbc_find_script_execution(env, script_unload_id);
+            if (refound && refound != execution) {
+                execution = refound;
                 execution->bar_interaction = true;
                 bar_dragging = true;
-                tkbc_focus_script_execution(env, execution->script_id);
-                // Focusing may have reallocated the execution list while
-                // capturing the previous legacy view: re-resolve this bar.
-                Script_Execution *refound = tkbc_find_script_execution(env, script_unload_id);
-                if (refound && refound != execution) {
-                    execution = refound;
-                    execution->bar_interaction = true;
-                    bar_dragging = true;
-                }
             }
-            env->timeline_interaction = true;
         }
+        env->timeline_interaction = true;
     }
 
     size_t segments = frames_index + 1;

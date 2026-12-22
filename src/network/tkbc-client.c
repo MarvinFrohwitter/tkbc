@@ -1178,6 +1178,15 @@ void tkbc_client_input_handler_kite(void) {
     if (tkbc_alt_is_down()) {
         return;
     }
+
+    // While a script plays, no kite input handler may be enabled by anyone.
+    // The flight handling below is unchanged, it is simply not fed. The sync
+    // keeps the belonging "Live Script" kite's handler continuously cleared
+    // in that state and re-activates it once when playback stops.
+    if (tkbc_sync_timeline_input_handlers(env, (size_t) client.kite_id, client.kite_id >= 0)) {
+        return;
+    }
+
     if (tkbc_has_active_script_execution(env)) {
 
         {  ///////////////////////////////////////////////////////////////////////
@@ -1205,6 +1214,10 @@ void tkbc_client_input_handler_kite(void) {
 
             if (IsKeyPressed(9 - --max_contolling + 48)) {
                 s->is_kite_input_handler_active = !s->is_kite_input_handler_active;
+                if (tkbc_is_client_live_script_kite(env, s)) {
+                    // Manual toggle is the desired state across play/stop.
+                    env->timeline_input_was_active = s->is_kite_input_handler_active;
+                }
                 // The server broadcast clears this client's ghost on the other
                 // clients and keeps ghosts of still controlling clients alive.
                 tkbc_client_send_kite_selection(s->kite_id, s->is_kite_input_handler_active);
@@ -1227,6 +1240,9 @@ void tkbc_client_input_handler_kite(void) {
 
         if (IsKeyPressed(KEY_ONE)) {
             kite_state->is_kite_input_handler_active = !kite_state->is_kite_input_handler_active;
+            if (tkbc_is_client_live_script_kite(env, kite_state)) {
+                env->timeline_input_was_active = kite_state->is_kite_input_handler_active;
+            }
             // Free-fly kites are unique per client, but the server still tracks
             // the selection so its controller count stays consistent.
             tkbc_client_send_kite_selection(kite_state->kite_id, kite_state->is_kite_input_handler_active);
@@ -1801,7 +1817,8 @@ int main(int argc, char *argv[]) {
             bool script_mode = tkbc_has_active_script_execution(env);
             if (was_script_mode && !script_mode && client.kite_id >= 0) {
                 Kite_State *own = tkbc_get_kite_state_by_id(env, (size_t) client.kite_id);
-                if (own && own->is_active && !own->is_script_kite) {
+                if (own && own->is_active && !own->is_script_kite && !tkbc_timeline_input_inhibited(env) &&
+                    !tkbc_timeline_interaction_active(env)) {
                     own->is_kite_input_handler_active = true;
                 }
             }

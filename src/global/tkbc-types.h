@@ -1026,6 +1026,14 @@ typedef struct {
                                    // functions like scrubbing when the user can not even
                                    // see the script.
     bool script_toggle_pending;    // UI requested script play/pause toggle.
+    bool timeline_input_was_inhibited;  // Previous frame's timeline/playback
+                                        // input inhibition (edge detection for
+                                        // re-enabling Live Script kite input).
+    bool timeline_input_was_active;     // The Live Script kite input state to
+                                        // restore when playback stops: the state
+                                        // captured when play started (or set by
+                                        // creation/manual toggles), so a handler
+                                        // disabled before play stays disabled.
     bool transport_linked;         // When true, one transport button controls music+script together.
     bool transport_audio_linked;   // Inner audio bracket: one button controls all music tracks together
                                    // (unless transport_linked already merges them with the script).
