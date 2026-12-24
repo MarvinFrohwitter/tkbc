@@ -2057,11 +2057,14 @@ static void tkbc_audio_menu_hide_all_timelines(Env *env) {
 }
 
 /**
- * @brief Allows digits, a sign and a decimal point in the live editor's value
- * fields, so negative angles and fractional durations can be typed in.
+ * @brief Allows digits, a sign and a decimal separator in the live editor's
+ * value fields, so negative angles and fractional durations can be typed in.
+ * Both '.' and ',' are accepted because ',' is the decimal separator on
+ * e.g. German keyboard layouts; it is normalized to '.' when parsed.
  */
 static bool tkbc_live_editor_number_codepoint(int codepoint) {
-    return (codepoint >= '0' && codepoint <= '9') || codepoint == '.' || codepoint == '-' || codepoint == '+';
+    return (codepoint >= '0' && codepoint <= '9') || codepoint == '.' || codepoint == ',' || codepoint == '-' ||
+           codepoint == '+';
 }
 
 /**
@@ -3545,9 +3548,21 @@ static float tkbc_live_editor_input_float(const Text_Input *input, float fallbac
     if (!text || text[0] == '\0') {
         return fallback;
     }
+    // Normalize a typed decimal comma (German layout) to the '.' strtof
+    // expects in the C locale, so "1,5" parses as 1.5 like "1.5".
+    char buffer[64];
+    if (strlen(text) >= sizeof(buffer)) {
+        return fallback;
+    }
+    strcpy(buffer, text);
+    for (size_t i = 0; buffer[i] != '\0'; ++i) {
+        if (buffer[i] == ',') {
+            buffer[i] = '.';
+        }
+    }
     char *end = NULL;
-    float value = strtof(text, &end);
-    if (end == text || (end && *end != '\0')) {
+    float value = strtof(buffer, &end);
+    if (end == buffer || (end && *end != '\0')) {
         return fallback;
     }
     return value;

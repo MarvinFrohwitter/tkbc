@@ -62,6 +62,46 @@ void tkbc_error_func(void *opaque, const char *msg) {
 }
 
 /**
+ * @brief Loads a font with an international character set.
+ *
+ * LoadFont() only loads the default ASCII set (95 glyphs, codepoints
+ * 32-126), so characters typed on non-English layouts such as ä, ö or
+ * ü are stored correctly via GetCharPressed() but render as the '?'
+ * fallback glyph. Loading the Latin, Greek and Cyrillic ranges (plus
+ * common punctuation) makes those characters display in every text
+ * field regardless of the active keyboard layout. Glyphs the chosen
+ * font does not contain are skipped by raylib and fall back to '?'.
+ *
+ * @param font_path The path of the font file to load.
+ * @return The loaded font, invalid when the file could not be loaded.
+ */
+Font tkbc_load_font_international(const char *font_path) {
+    static const int ranges[][2] = {
+        {32, 0xFF},        // ASCII + Latin-1 Supplement (ä ö ü ß é ç ñ å ...)
+        {0x100, 0x17F},    // Latin Extended-A (ł ő ğ ş ı ...)
+        {0x180, 0x24F},    // Latin Extended-B (ș ț ...)
+        {0x370, 0x3FF},    // Greek
+        {0x400, 0x52F},    // Cyrillic + Cyrillic Supplement
+        {0x1EA0, 0x1EF9},  // Latin Extended Additional (Vietnamese)
+        {0x2010, 0x2027},  // General punctuation (dashes, quotes, ellipsis)
+        {0x20AC, 0x20AC},  // Euro sign
+        {0x2122, 0x2122},  // Trade mark sign
+    };
+    int codepoints[2048];
+    int codepoint_count = 0;
+    for (size_t i = 0; i < ARRAY_LENGTH(ranges); ++i) {
+        for (int codepoint = ranges[i][0]; codepoint <= ranges[i][1]; ++codepoint) {
+            if (codepoint_count < (int) ARRAY_LENGTH(codepoints)) {
+                codepoints[codepoint_count++] = codepoint;
+            }
+        }
+    }
+    // 32 is the base size LoadFont() loads at, keeping the scaling of
+    // every DrawTextEx()/MeasureTextEx() call unchanged.
+    return LoadFontEx(font_path, 32, codepoints, codepoint_count);
+}
+
+/**
  * @brief The function initializes a new Env.
  *
  * @return The new allocated Env.
@@ -176,7 +216,7 @@ Env *tkbc_init_env(void) {
     }
 #endif
     if (font_path != NULL) {
-        env->font = LoadFont(font_path);
+        env->font = tkbc_load_font_international(font_path);
     }
 #endif
     if (!IsFontValid(env->font)) {

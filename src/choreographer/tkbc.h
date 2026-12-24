@@ -138,5 +138,6 @@ void tkbc_set_kite_texture_id(Kite *kite, UUID texture_id);
 void tkbc_update_kites_for_resize_window(Env *env);
 
 Color tkbc_get_random_color(void);
+Font tkbc_load_font_international(const char *font_path);
 
 #endif  // TKBC_H_
