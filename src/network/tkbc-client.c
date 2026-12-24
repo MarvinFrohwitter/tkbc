@@ -1793,7 +1793,7 @@ int main(int argc, char *argv[]) {
         }
 
         if (env->live_editor.active || env->menus_interaction || env->text_input_active || env->keymaps_interaction ||
-            env->kite_order_popup.active || env->mic_popup.active) {
+            env->kite_order_popup.active || env->mic_popup.active || env->script_download_popup.active) {
             continue;
         }
 

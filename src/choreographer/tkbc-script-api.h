@@ -24,6 +24,8 @@
     X(void, tkbc__set_begin, Env *env)                                                                           \
     X(Frames *, tkbc__register_frames, Env *env, ...)                                                                \
     X(void, tkbc_register_frames_array, Env *env, Frames *frames)                                                      \
+    X(Frames *, tkbc_frames_capture_begin, Env *env, Frames_Mode mode)                                                 \
+    X(Frames *, tkbc_frames_capture_end, Env *env)                                                                     \
     X(Kite_Ids, tkbc__indexs_append, Space *space, ...)                                                                \
     X(Kite_Ids, tkbc_indexs_range_space, Space *space, int start, int end)                                             \
     X(Kite_Ids, tkbc_indexs_range, int start, int end)                                                                 \
@@ -76,6 +78,13 @@ void tkbc__script_input(Env *env);
 // operator sequences tkbc__set_begin() before the arguments are evaluated.
 #define SET(...) (tkbc__set_begin(env), tkbc__register_frames(env, __VA_ARGS__, NULL))
 #define COLLECTION(...) SET(__VA_ARGS__)
+
+// Runs the given SET statements as one SEQUENTIAL chain instead of
+// consecutive script blocks, so the chain can be nested inside a SET(...)
+// as an element running sequentially in itself but in parallel with its
+// siblings. Only meaningful inside SET(...); at the top level a sequence
+// of SET statements already runs sequentially.
+#define SEQUENCE(...) (tkbc_frames_capture_begin(env, FRAMES_SEQUENTIAL), __VA_ARGS__, tkbc_frames_capture_end(env))
 
 // Expands the named, already finished script (script_end() called) as a
 // SEQUENTIAL chain of its blocks: inside SET(...) it runs in parallel with

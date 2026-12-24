@@ -134,7 +134,8 @@ int main(void) {
 
         tkbc_file_handler(env);
         if (env->live_editor.active || env->keymaps_interaction || env->menus_interaction ||
-            env->text_input_active || env->kite_order_popup.active || env->mic_popup.active) {
+            env->text_input_active || env->kite_order_popup.active || env->mic_popup.active ||
+            env->script_download_popup.active) {
             continue;
         }
 

@@ -3037,16 +3037,27 @@ bool tkbc_delete_script(Env *env, UUID script_id) {
 
 /**
  * @brief The function can be used to export all scripts to disk that are tagged selected.
+ * Every selected script is written in the one format picked in the script
+ * menu's download popup, so a multi download always ends up in a single
+ * file type.
  *
  * @param env The global state of the application.
+ * @param format The format every selected script should be exported in.
  */
-void tkbc_download_all_selected_scripts(Env *env) {
+void tkbc_download_all_selected_scripts(Env *env, Script_Download_Format format) {
     for (size_t i = 0; i < env->scripts.count; ++i) {
         Script *script = &env->scripts.elements[i];
         if (!script->selected) continue;
 
-        const char *filepath = space_tprintf("%s%s.kite", env->tkbc_dir, tkbc_script_name(script));
-        int err = tkbc_export_script_to_dot_kite_file_from_mem(space_get_tspace(), script, filepath);
+        const char *filepath;
+        int err;
+        if (format == SCRIPT_DOWNLOAD_DOT_C) {
+            filepath = space_tprintf("%s%s.c", env->tkbc_dir, tkbc_script_name(script));
+            err = tkbc_export_script_to_dot_c_file_from_mem(space_get_tspace(), script, filepath);
+        } else {
+            filepath = space_tprintf("%s%s.kite", env->tkbc_dir, tkbc_script_name(script));
+            err = tkbc_export_script_to_dot_kite_file_from_mem(space_get_tspace(), script, filepath);
+        }
         if (err) {
             tkbc_fprintf(stderr, "WARNING", "Failed to download all selected scripts!");
         }

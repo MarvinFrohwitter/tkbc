@@ -309,6 +309,15 @@ void tkbc_draw_ui(Env *env) {
         goto flush;
     }
 
+    if (env->script_download_popup.active) {
+        // The script download format popup (script menu DOWNLOAD button)
+        // is modal too: only it is drawn (and receives input) until a
+        // format is picked or it is cancelled. The menus stay open
+        // underneath, with the download selection kept until the pick.
+        tkbc_ui_script_download_popup(env);
+        goto flush;
+    }
+
     // Refresh the hover timeout once per frame, before any bottom bar is drawn,
     // so the timeline, music bar, transport buttons and bracket all share the
     // same visibility state.
@@ -1115,6 +1124,198 @@ bool tkbc_ui_mic_popup(Env *env) {
         Vector2 hint_size = tkbc_reduce_str_to_fit_box(env->font, hint, &hint_font_size, 1, hint_box);
         DrawTextEx(env->font, hint, (Vector2){hint_box.x, hint_box.y + hint_box.height / 2 - hint_size.y / 2},
                    hint_font_size, 1, popup->status[0] != '\0' ? TKBC_UI_RED : TKBC_UI_LIGHTGRAY);
+    }
+
+check:
+    EndScissorMode();
+    return ok;
+}
+
+// Defined below with the script menu selection helpers; the download
+// popup's pick action clears the selection like the DOWNLOAD button used
+// to right after writing the files.
+static void tkbc_script_menu_remove_all_selected_targets(Env *env);
+
+/**
+ * @brief Opens the script download format popup at the current mouse
+ * position, like the microphone popup is anchored at its opening click.
+ *
+ * @param env The global state of the application.
+ */
+static void tkbc_script_download_popup_open(Env *env) {
+    if (env == NULL) return;
+    Script_Download_Popup *popup = &env->script_download_popup;
+    Vector2 mouse = GetMousePosition();
+    popup->base.x = 0;
+    popup->base.y = mouse.y;
+    popup->active = true;
+}
+
+/**
+ * @brief Closes the script download format popup without downloading.
+ * The script menu selection is kept, so another button (or DOWNLOAD
+ * again) can still act on it.
+ *
+ * @param env The global state of the application.
+ */
+static void tkbc_script_download_popup_close(Env *env) {
+    if (env == NULL) return;
+    env->script_download_popup.active = false;
+}
+
+/**
+ * @brief Draws the script download format popup opened by the script
+ * menu's DOWNLOAD button, styled like the microphone selection popup:
+ * black panel with a white outline, header with close button, one row
+ * per choice and a hint footer. The first row downloads every selected
+ * script as a .kite file, the second as a .c file using the script C
+ * API; either way all selected scripts end up in the same format.
+ * ESC, the close button or a click outside cancels without downloading.
+ *
+ * @param env The global state of the application.
+ * @return True while the popup is active (modal), otherwise false.
+ */
+bool tkbc_ui_script_download_popup(Env *env) {
+    bool ok = true;
+    Script_Download_Popup *popup = &env->script_download_popup;
+    if (!popup->active) {
+        return false;
+    }
+
+    const float padding = 12.0f;
+    const float row_height = 36.0f;
+    const float header_height = 36.0f;
+    const float footer_height = 38.0f;
+    const float panel_roundness = 0.5f;
+    const float panel_corner_segments = 10.0f;
+    Vector2 mouse = GetMousePosition();
+
+    static const struct {
+        const char *label;
+        Script_Download_Format format;
+    } options[] = {
+        {".kite file", SCRIPT_DOWNLOAD_DOT_KITE},
+        {".c file", SCRIPT_DOWNLOAD_DOT_C},
+    };
+    const size_t count = ARRAY_LENGTH(options);
+
+    const float width = fminf(420.0f, fmaxf((float) env->window_width - 2 * padding, 0.0f));
+    popup->base.width = width;
+    popup->base.height = header_height + count * row_height + footer_height;
+    float max_x = (float) env->window_width - width - padding;
+    if (max_x < padding) {
+        max_x = padding;
+    }
+    float max_y = (float) env->window_height - popup->base.height - padding;
+    if (max_y < padding) {
+        max_y = padding;
+    }
+    popup->base.x = tkbc_clamp(popup->base.x, padding, max_x);
+    popup->base.y = tkbc_clamp(popup->base.y, padding, max_y);
+    Rectangle base = popup->base;
+    tkbc_BeginScissorMode(base);
+
+    const float close_radius = header_height * 0.3f;
+    Vector2 close_center = {base.x + base.width - padding - close_radius, base.y + header_height / 2};
+    bool close_hovered = CheckCollisionPointCircle(mouse, close_center, close_radius);
+
+    if (IsKeyPressed(KEY_ESCAPE)) {
+        tkbc_script_download_popup_close(env);
+        check_return(false);
+    }
+    if (close_hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        tkbc_script_download_popup_close(env);
+        check_return(false);
+    }
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !CheckCollisionPointRec(mouse, base)) {
+        tkbc_script_download_popup_close(env);
+        check_return(false);
+    }
+
+    const float roundness = 0.1f;
+    DrawRectangleRounded(base, roundness, panel_corner_segments, TKBC_UI_BLACK_ALPHA);
+    DrawRectangleRoundedLinesEx(base, roundness, panel_corner_segments, 2, TKBC_UI_WHITE);
+
+    DrawTextEx(env->font, "SELECT DOWNLOAD FORMAT", (Vector2){base.x + padding, base.y + (header_height - 22.0f) / 2},
+               22, 2, TKBC_UI_WHITE);
+    tkbc_draw_circle_with_x(close_center, close_radius, close_hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
+
+    Rectangle list_content = {
+        base.x + padding,
+        base.y + header_height,
+        fmaxf(base.width - 2 * padding, 0.0f),
+        count * row_height,
+    };
+
+    bool picked = false;
+    Script_Download_Format picked_format = SCRIPT_DOWNLOAD_DOT_KITE;
+    tkbc_BeginScissorMode(list_content);
+    for (size_t i = 0; i < count; ++i) {
+        Rectangle row = {
+            list_content.x,
+            list_content.y + i * row_height,
+            list_content.width,
+            row_height - 4.0f,
+        };
+        bool row_hovered = CheckCollisionPointRec(mouse, row);
+        if (row_hovered) {
+            DrawRectangleRounded(row, panel_roundness, panel_corner_segments, TKBC_UI_DARKPURPLE_ALPHA);
+        } else {
+            DrawRectangleRounded(row, panel_roundness, panel_corner_segments, TKBC_UI_GRAY_ALPHA);
+        }
+
+        if (row_hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            picked = true;
+            picked_format = options[i].format;
+            DrawRectangleRounded(row, panel_roundness, panel_corner_segments, TKBC_UI_PURPLE_ALPHA);
+            break;
+        }
+
+        Rectangle label_box = {
+            row.x + padding,
+            row.y,
+            fmaxf(row.width - 2 * padding, 0.0f),
+            row.height,
+        };
+        int label_font_size = 18;
+        Vector2 label_size = tkbc_reduce_str_to_fit_box(env->font, options[i].label, &label_font_size, 2, label_box);
+        tkbc_BeginScissorMode(label_box);
+        DrawTextEx(env->font, options[i].label, (Vector2){label_box.x, row.y + row.height / 2 - label_size.y / 2},
+                   label_font_size, 2, TKBC_UI_WHITE);
+        EndScissorMode();
+    }
+    EndScissorMode();
+
+    if (picked) {
+        // Download every selected script in the picked format, then clear
+        // the selection exactly like the DOWNLOAD button did before the
+        // popup existed.
+        tkbc_make_dir_recursive_if_not_existis(env->tkbc_dir);
+        tkbc_download_all_selected_scripts(env, picked_format);
+
+        tkbc_script_menu_remove_all_selected_targets(env);
+        env->script_menu_mouse_interaction_box = -1;
+        env->script_menu_mouse_interaction = false;
+        env->script_menu_selection_anchor = -1;
+
+        tkbc_script_download_popup_close(env);
+        check_return(false);
+    }
+
+    {
+        const char *hint = "Click a format - ESC cancels";
+        Rectangle hint_box = {
+            base.x + padding,
+            base.y + base.height - footer_height + 6.0f,
+            fmaxf(base.width - 2 * padding, 0.0f),
+            footer_height - 12.0f,
+        };
+        int hint_font_size = 16;
+        Vector2 hint_size = tkbc_reduce_str_to_fit_box(env->font, hint, &hint_font_size, 1, hint_box);
+        DrawTextEx(env->font, hint,
+                   (Vector2){hint_box.x + hint_box.width / 2 - hint_size.x / 2,
+                             hint_box.y + hint_box.height / 2 - hint_size.y / 2},
+                   hint_font_size, 1, TKBC_UI_LIGHTGRAY);
     }
 
 check:
@@ -2664,15 +2865,12 @@ bool tkbc_ui_script_menu(Env *env) {
             assert(env->script_menu_mouse_interaction_box != -1);
             assert(env->scripts.count >= (size_t) env->script_menu_mouse_interaction_box);
 
-            tkbc_make_dir_recursive_if_not_existis(env->tkbc_dir);
+            // The format popup takes over from here: it downloads every
+            // selected script in the picked format (and clears the
+            // selection there), so the selection is only gathered now.
             tkbc_script_menu_add__script_menu_mouse_interaction_box__to_selected_scripts_if_not_other_selection_exists(
                 env);
-            tkbc_download_all_selected_scripts(env);
-
-            tkbc_script_menu_remove_all_selected_targets(env);
-            env->script_menu_mouse_interaction_box = -1;
-            env->script_menu_mouse_interaction = false;
-            env->script_menu_selection_anchor = -1;
+            tkbc_script_download_popup_open(env);
         }
     }
 

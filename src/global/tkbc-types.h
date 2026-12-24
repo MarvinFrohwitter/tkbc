@@ -834,6 +834,27 @@ typedef struct {
     char status[128];           // Enumeration result text ("No microphone found", ...).
 } Mic_Popup;
 
+/**
+ * @brief The file format a script download writes. The script menu's
+ * DOWNLOAD button opens a popup to pick between the two; every selected
+ * script is then written in the chosen format.
+ */
+typedef enum {
+    SCRIPT_DOWNLOAD_DOT_KITE = 0,  // .kite script (tkbc_export_script_to_dot_kite_file_from_mem).
+    SCRIPT_DOWNLOAD_DOT_C,         // .c script using the script C API (tkbc_export_script_to_dot_c_file_from_mem).
+} Script_Download_Format;
+
+/**
+ * @brief State of the script download format popup, opened by the script
+ * menu's DOWNLOAD button. Picking a format downloads every selected
+ * script in that format; ESC, the close button or a click outside
+ * cancels without downloading anything.
+ */
+typedef struct {
+    bool active;         // The popup is currently displayed (modal).
+    Rectangle base;      // Popup rectangle, anchored at the opening click, clamped per frame.
+} Script_Download_Popup;
+
 typedef struct Mic_Process Mic_Process;  // Recorder device + ring buffer (tkbc-mic-recorder.c).
 
 /**
@@ -990,6 +1011,7 @@ typedef struct {
     Live_Editor live_editor;       // State of the live script editing window.
     Kite_Order_Popup kite_order_popup;  // State of the ALT+right-click kite order popup.
     Mic_Popup mic_popup;           // State of the microphone selection popup (audio menu plus button).
+    Script_Download_Popup script_download_popup;  // State of the script download format popup (script menu DOWNLOAD button).
     Mic_Rec_Session mic_recorder;  // The single active microphone recording session, if any.
     Kite_Rec_Session kite_recorder;  // The single active kite recording session, if any.
     bool kite_array_order_pending;      // The kite order popup changed the local kite array order, a

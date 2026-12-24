@@ -20,6 +20,7 @@ void tkbc_scrollbar(Scrollbar *scrollbar, Rectangle outer_container, size_t item
 bool tkbc_ui_script_menu(Env *env);
 bool tkbc_ui_audio_menu(Env *env);
 bool tkbc_ui_mic_popup(Env *env);
+bool tkbc_ui_script_download_popup(Env *env);
 void tkbc_ui_menus_handle_keys(Env *env);
 void tkbc_ui_close_menus(Env *env);
 void tkbc_ui_open_menus(Env *env);

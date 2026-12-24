@@ -89,7 +89,7 @@ void tkbc_clear_pending_script_executions(Env *env);
 void tkbc_unload_script(Env *env);
 int tkbc_unload_script_from_memory(Env *env, UUID script_id);
 bool tkbc_delete_script(Env *env, UUID script_id);
-void tkbc_download_all_selected_scripts(Env *env);
+void tkbc_download_all_selected_scripts(Env *env, Script_Download_Format format);
 
 size_t tkbc_calculate_frame_byte_size(Frame frame);
 size_t tkbc_calculate_frames_byte_size(Frames frames);
