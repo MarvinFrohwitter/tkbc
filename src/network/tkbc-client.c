@@ -2202,6 +2202,21 @@ void tkbc_connection_input(Env *env, Popup *popup, const char *host_default, con
         port_input->font_size = popup->font_size;
     }
 
+    // TAB (with or without SHIFT, there are only two fields) moves the
+    // focus to the other input and selects its text, so typing right away
+    // replaces the prefilled host/port instead of appending to it. The
+    // global TAB keybind cannot fire while this popup is open because the
+    // client loop skips the input handlers until it is answered.
+    if (IsKeyPressed(KEY_TAB)) {
+        Text_Input *next_input = host_input->is_active ? port_input : host_input;
+        Text_Input *previous_input = host_input->is_active ? host_input : port_input;
+        previous_input->is_active = false;
+        previous_input->selection_start = SIZE_MAX;
+        next_input->is_active = true;
+        next_input->cursor_pos = next_input->text.count;
+        next_input->selection_start = next_input->text.count > 0 ? 0 : SIZE_MAX;
+    }
+
     tkbc_handle_text_input(host_input, &connection_input_space);
     port_input->is_active = !host_input->is_active;
     tkbc_handle_text_input(port_input, &connection_input_space);
