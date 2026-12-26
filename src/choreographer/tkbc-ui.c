@@ -2384,7 +2384,9 @@ static void tkbc_script_menu_open_live_editor(Env *env, UUID script_id) {
     editor->last_clicked_kind = -1;
     editor->top_action = 0;
     editor->top_kite = 0;
+    editor->middle_top = 0;
     editor->kite_scrollbar.interaction = false;
+    editor->middle_scrollbar.interaction = false;
     editor->drag_action_index = -1;
     editor->action_drag_active = false;
     editor->drag_target_index = -1;
@@ -3564,11 +3566,37 @@ bool tkbc_ui_audio_menu(Env *env) {
 }
 
 /**
+ * @brief Intersects a box with the middle column viewport
+ * (env.live_editor.middle_viewport, set while the palette, values and the
+ * buttons below them are drawn and zero-sized outside that section).
+ * Returns a zero-sized box when they do not overlap. A zero-sized
+ * viewport leaves the box unchanged.
+ */
+static Rectangle tkbc_live_editor_clip_to_middle_viewport(const Env *env, Rectangle box) {
+    Rectangle viewport = env->live_editor.middle_viewport;
+    if (viewport.width <= 0.0f || viewport.height <= 0.0f) {
+        return box;
+    }
+    float x0 = fmaxf(box.x, viewport.x);
+    float y0 = fmaxf(box.y, viewport.y);
+    float x1 = fminf(box.x + box.width, viewport.x + viewport.width);
+    float y1 = fminf(box.y + box.height, viewport.y + viewport.height);
+    if (x1 <= x0 || y1 <= y0) {
+        return (Rectangle){0};
+    }
+    return (Rectangle){x0, y0, x1 - x0, y1 - y0};
+}
+
+/**
  * @brief Draws a labeled button of the live editor.
  *
  * @return True when the button was clicked in this frame.
  */
 static bool tkbc_live_editor_button(Env *env, Rectangle box, const char *label, bool enabled, bool active) {
+    box = tkbc_live_editor_clip_to_middle_viewport(env, box);
+    if (box.width <= 0.0f || box.height <= 0.0f) {
+        return false;
+    }
     Vector2 mouse = GetMousePosition();
     bool hovered = CheckCollisionPointRec(mouse, box);
     if (!enabled) {
@@ -3629,6 +3657,10 @@ static float tkbc_live_editor_label_gap(float field_height) {
  * @brief Draws the label and the box of a numeric live editor text field.
  */
 static void tkbc_live_editor_draw_field(Env *env, Text_Input *input, Rectangle box, const char *label) {
+    box = tkbc_live_editor_clip_to_middle_viewport(env, box);
+    if (box.width <= 0.0f || box.height <= 0.0f) {
+        return;
+    }
     float label_height = tkbc_live_editor_field_label_height(env, label);
     float label_gap = tkbc_live_editor_label_gap(box.height);
     float label_y = box.y - label_gap - label_height;
@@ -4667,20 +4699,60 @@ void tkbc_ui_live_script_editor(Env *env) {
         EndScissorMode();
     }
 
+    /* ----------------- middle column (scrollable) ------------------------- */
+    /* Everything between the script name field and the bottom buttons lives
+     * in this column. Its content has a fixed height (the value rows are
+     * reserved for every action kind), so in a smaller window the bottom
+     * buttons would fall below the panel. Scroll the column in row_height
+     * rows like the two lists next to it: tkbc_scrollbar() owns the wheel
+     * and drag handling, and every y below is offset by the scroll amount
+     * and clipped to the viewport. */
+    // tkbc_scrollbar() sizes its base to 2.5% of the outer container width,
+    // so pass a list-sized outer container (the kite/action lists use
+    // list_width - 2*padding) to give the middle column the same scrollbar
+    // width as the lists, with its right edge on the middle column's edge.
+    const float middle_scroll_outer_width = fmaxf(list_width - 2 * padding, 0.0f);
+    const float middle_scrollbar_width = middle_scroll_outer_width * 0.025f;
+    const float middle_content_width = fmaxf(middle.width - middle_scrollbar_width, 0.0f);
+    const Rectangle middle_viewport = {middle.x, middle.y + padding, middle_content_width,
+                                       fmaxf(middle.height - 2 * padding, 0.0f)};
+    const char *values_title = "VALUES";
+    const float values_title_height = tkbc_live_editor_text_height(env, values_title, TKBC_LIVE_EDITOR_TITLE_FONT_SIZE,
+                                                                   TKBC_LIVE_EDITOR_TITLE_SPACING);
+    const float values_title_y_base =
+        middle.y + padding + section_title_offset + palette_rows * palette_row_step + padding;
+    const float values_y_base = values_title_y_base + values_title_height + label_height + 2 * label_gap;
+    const float middle_content_height =
+        (values_y_base + 8 * value_row_step + field_height) - (middle.y + padding);
+    const size_t middle_items = (size_t) ceilf(middle_content_height / row_height);
+    size_t middle_screen_items = (size_t) (middle_viewport.height / row_height);
+    if (middle_screen_items == 0) {
+        middle_screen_items = 1;
+    }
+    const Rectangle middle_scroll_outer = {middle.x + middle.width - middle_scroll_outer_width, middle_viewport.y,
+                                           middle_scroll_outer_width, middle_viewport.height};
+    tkbc_scrollbar(&editor->middle_scrollbar, middle_scroll_outer, row_height, middle_items, middle_screen_items,
+                   &editor->middle_top);
+    const float middle_scroll = editor->middle_top * row_height;
+    const float middle_content_top = middle.y + padding - middle_scroll;
+
+    editor->middle_viewport = middle_viewport;
+    tkbc_BeginScissorMode(middle_viewport);
+
     /* ----------------------------- action palette --------------------------- */
-    DrawTextEx(env->font, section_title, (Vector2){middle.x + padding, middle.y + padding},
+    DrawTextEx(env->font, section_title, (Vector2){middle.x + padding, middle_content_top},
                TKBC_LIVE_EDITOR_SECTION_FONT_SIZE, TKBC_LIVE_EDITOR_TEXT_SPACING, TKBC_UI_WHITE);
 
     float palette_column_width = 0;
-    if (middle.width > 2 * padding) {
-        palette_column_width = (middle.width - 2 * padding) / 2;
+    if (middle_content_width > 2 * padding) {
+        palette_column_width = (middle_content_width - 2 * padding) / 2;
     }
     for (size_t i = 0; i < palette_entry_count; ++i) {
         size_t column = i % 2;
         size_t row = i / 2;
         Rectangle box = {
             .x = middle.x + padding + column * palette_column_width,
-            .y = middle.y + padding + section_title_offset + row * palette_row_step,
+            .y = middle_content_top + section_title_offset + row * palette_row_step,
             .width = palette_column_width - palette_cell_gap,
             .height = palette_button_height,
         };
@@ -4713,14 +4785,11 @@ void tkbc_ui_live_script_editor(Env *env) {
     }
 
     /* ------------------------------- values --------------------------------- */
-    const char *values_title = "VALUES";
-    const float values_title_y = middle.y + padding + section_title_offset + palette_rows * palette_row_step + padding;
+    const float values_title_y = values_title_y_base - middle_scroll;
     const float field_left_x = middle.x + padding;
-    const float field_width = (middle.width - 3 * padding) / 2;
+    const float field_width = (middle_content_width - 3 * padding) / 2;
     const float right_field_x = field_left_x + field_width + padding;
 
-    const float values_title_height = tkbc_live_editor_text_height(env, values_title, TKBC_LIVE_EDITOR_TITLE_FONT_SIZE,
-                                                                   TKBC_LIVE_EDITOR_TITLE_SPACING);
     DrawTextEx(env->font, values_title, (Vector2){field_left_x, values_title_y}, TKBC_LIVE_EDITOR_TITLE_FONT_SIZE,
                TKBC_LIVE_EDITOR_TITLE_SPACING, TKBC_UI_WHITE);
 
@@ -4822,7 +4891,7 @@ void tkbc_ui_live_script_editor(Env *env) {
     Rectangle set_box = {
         field_left_x,
         controls_y,
-        is_tip ? field_width : middle.width - 2 * padding,
+        is_tip ? field_width : middle_content_width - 2 * padding,
         field_height,
     };
     if (tkbc_live_editor_button(env, set_box, "SET WITH PREVIOUS", true, editor->join_set)) {
@@ -4861,6 +4930,9 @@ void tkbc_ui_live_script_editor(Env *env) {
         editor->join_set = false;
         tkbc_live_editor_reset_current_inputs(env);
     }
+
+    EndScissorMode();
+    editor->middle_viewport = (Rectangle){0};
 
     // Ctrl+A marks every action like it does in the script menu. Active text
     // inputs keep their own select-all shortcut.

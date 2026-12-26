@@ -755,6 +755,9 @@ typedef struct {
     Scrollbar scrollbar;                 // Scrollbar of the action list.
     size_t top_kite;                     // First visible row of the added kites list.
     Scrollbar kite_scrollbar;            // Scrollbar of the added kites list.
+    size_t middle_top;                   // First visible row of the middle column (palette/values/buttons).
+    Scrollbar middle_scrollbar;          // Scrollbar of the middle column.
+    Rectangle middle_viewport;           // Viewport the middle column is clipped to while drawn; zero-sized outside it.
     ssize_t drag_action_index;           // Action held for reordering, -1 when no drag is in progress.
     bool action_drag_active;             // The held action moved far enough to count as a drag.
     ssize_t drag_target_index;           // Action currently hovered as a drop target, -1 when none.

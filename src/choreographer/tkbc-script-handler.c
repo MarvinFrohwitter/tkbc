@@ -5828,6 +5828,7 @@ void tkbc_live_editor_finalize(Env *env) {
     env->live_editor.selection_anchor = -1;
     tkbc_live_editor_clear_kite_marks(env);
     env->live_editor.kite_scrollbar.interaction = false;
+    env->live_editor.middle_scrollbar.interaction = false;
     env->live_editor.scrollbar.interaction = false;
     // Directly set the shared flag: tkbc_ui_open_menus() lives in tkbc-ui.c,
     // which the server binary does not link.
