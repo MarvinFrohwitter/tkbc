@@ -3630,8 +3630,12 @@ static float tkbc_live_editor_label_gap(float field_height) {
  */
 static void tkbc_live_editor_draw_field(Env *env, Text_Input *input, Rectangle box, const char *label) {
     float label_height = tkbc_live_editor_field_label_height(env, label);
-    float label_y = box.y - tkbc_live_editor_label_gap(box.height) - label_height;
-    tkbc_BeginScissorMode(box);
+    float label_gap = tkbc_live_editor_label_gap(box.height);
+    float label_y = box.y - label_gap - label_height;
+    // The scissor must cover the label above the box, not just the box
+    // itself, or the label (drawn at label_y < box.y) is clipped away.
+    Rectangle labeled_box = {box.x, label_y, box.width, label_height + label_gap + box.height};
+    tkbc_BeginScissorMode(labeled_box);
     DrawTextEx(env->font, label, (Vector2){box.x, label_y}, TKBC_LIVE_EDITOR_LABEL_FONT_SIZE,
                TKBC_LIVE_EDITOR_LABEL_SPACING, TKBC_UI_WHITE);
     EndScissorMode();
@@ -4403,7 +4407,10 @@ void tkbc_ui_live_script_editor(Env *env) {
     const float close_radius = header_height * 0.3f;
     const float create_width = fminf(width * 0.2f, 220.0f);
     const float name_box_height = 30.0f;
-    const float name_box_y = padding + header_title_offset;
+    const char *name_label = "script name";
+    const float name_label_height = tkbc_live_editor_field_label_height(env, name_label);
+    const float name_label_gap = tkbc_live_editor_label_gap(name_box_height);
+    const float name_box_y = padding + header_title_offset + name_label_height + name_label_gap;
     const float title_section_gap = 2 * padding;
 
     /* Section title parameters. */
@@ -4477,6 +4484,13 @@ void tkbc_ui_live_script_editor(Env *env) {
         int name_font_size = TKBC_LIVE_EDITOR_TITLE_FONT_SIZE;
         (void) tkbc_reduce_str_to_fit_box(env->font, tkbc_script_name(script), &name_font_size,
                                           TKBC_LIVE_EDITOR_TITLE_SPACING, name_box);
+        Rectangle name_label_box = {
+            name_box.x, name_box.y - name_label_gap - name_label_height, name_box.width,
+            name_label_height + name_label_gap + name_box.height};
+        tkbc_BeginScissorMode(name_label_box);
+        DrawTextEx(env->font, name_label, (Vector2){name_box.x, name_label_box.y}, TKBC_LIVE_EDITOR_LABEL_FONT_SIZE,
+                   TKBC_LIVE_EDITOR_LABEL_SPACING, TKBC_UI_WHITE);
+        EndScissorMode();
         DrawRectangleRounded(name_box, panel_roundness, panel_corner_segments, TKBC_UI_LIGHTGRAY_ALPHA);
         script->name_input.box = name_box;
         script->name_input.font_size = name_font_size;
@@ -4725,51 +4739,82 @@ void tkbc_ui_live_script_editor(Env *env) {
     bool show_p4 =
         is_bezier && (editor->bezier_kind == LIVE_BEZIER_CUBIC || editor->bezier_kind == LIVE_BEZIER_CUBIC_ADD);
 
+    // Field labels name the action property each input writes (see
+    // tkbc_live_editor_action_from_inputs()): absolute vs. added values and
+    // Bezier point roles differ per selected kind.
+    bool is_move_add = !is_bezier && editor->kind == ACTION_KITE_MOVE_ADD;
+    bool is_rotation_add = !is_bezier && (editor->kind == ACTION_KITE_ROTATION_ADD ||
+                                          editor->kind == ACTION_KITE_TIP_ROTATION_ADD);
+    bool bezier_add = is_bezier && (editor->bezier_kind == LIVE_BEZIER_QUADRATIC_ADD ||
+                                    editor->bezier_kind == LIVE_BEZIER_CUBIC_ADD);
+    const char *duration_label = is_bezier ? "move duration (s)" : "duration (s)";
+    const char *angle_label =
+        is_bezier ? "rotation angle (\u00b0)" : is_rotation_add ? "angle added (\u00b0)" : "angle (\u00b0)";
+    const char *x_label = is_move_add ? "x offset" : "x position";
+    const char *y_label = is_move_add ? "y offset" : "y position";
+    const char *p2_x_label = bezier_add ? "P2 control offset x" : "P2 control x";
+    const char *p2_y_label = bezier_add ? "P2 control offset y" : "P2 control y";
+    const char *p3_x_label = editor->bezier_kind == LIVE_BEZIER_QUADRATIC
+                                 ? "P3 end x"
+                                 : editor->bezier_kind == LIVE_BEZIER_QUADRATIC_ADD
+                                       ? "P3 end offset x"
+                                       : bezier_add ? "P3 control offset x"
+                                                  : "P3 control x";
+    const char *p3_y_label = editor->bezier_kind == LIVE_BEZIER_QUADRATIC
+                                 ? "P3 end y"
+                                 : editor->bezier_kind == LIVE_BEZIER_QUADRATIC_ADD
+                                       ? "P3 end offset y"
+                                       : bezier_add ? "P3 control offset y"
+                                                  : "P3 control y";
+    const char *p4_x_label = bezier_add ? "P4 end offset x" : "P4 end x";
+    const char *p4_y_label = bezier_add ? "P4 end offset y" : "P4 end y";
+
     tkbc_live_editor_draw_field(env, &editor->duration_input,
-                                (Rectangle){field_left_x, values_y, field_width, field_height}, "duration");
+                                (Rectangle){field_left_x, values_y, field_width, field_height}, duration_label);
     if (is_rotation || is_bezier) {
         tkbc_live_editor_draw_field(env, &editor->angle_input,
-                                    (Rectangle){right_field_x, values_y, field_width, field_height}, "angle");
+                                    (Rectangle){right_field_x, values_y, field_width, field_height}, angle_label);
     }
     if (is_move) {
         float row_y = values_y + value_row_step;
         tkbc_live_editor_draw_field(env, &editor->x_input, (Rectangle){field_left_x, row_y, field_width, field_height},
-                                    "x");
+                                    x_label);
         tkbc_live_editor_draw_field(env, &editor->y_input, (Rectangle){right_field_x, row_y, field_width, field_height},
-                                    "y");
+                                    y_label);
     }
     if (show_p1) {
         float row_y = values_y + 2 * value_row_step;
         tkbc_live_editor_draw_field(env, &editor->p1x_input,
-                                    (Rectangle){field_left_x, row_y, field_width, field_height}, "p1x");
+                                    (Rectangle){field_left_x, row_y, field_width, field_height}, "P1 start x");
         tkbc_live_editor_draw_field(env, &editor->p1y_input,
-                                    (Rectangle){right_field_x, row_y, field_width, field_height}, "p1y");
+                                    (Rectangle){right_field_x, row_y, field_width, field_height}, "P1 start y");
     }
     if (show_p2) {
         float row_y = values_y + 3 * value_row_step;
         tkbc_live_editor_draw_field(env, &editor->p2x_input,
-                                    (Rectangle){field_left_x, row_y, field_width, field_height}, "p2x");
+                                    (Rectangle){field_left_x, row_y, field_width, field_height}, p2_x_label);
         tkbc_live_editor_draw_field(env, &editor->p2y_input,
-                                    (Rectangle){right_field_x, row_y, field_width, field_height}, "p2y");
+                                    (Rectangle){right_field_x, row_y, field_width, field_height}, p2_y_label);
     }
     if (show_p3) {
         float row_y = values_y + 4 * value_row_step;
         tkbc_live_editor_draw_field(env, &editor->p3x_input,
-                                    (Rectangle){field_left_x, row_y, field_width, field_height}, "p3x");
+                                    (Rectangle){field_left_x, row_y, field_width, field_height}, p3_x_label);
         tkbc_live_editor_draw_field(env, &editor->p3y_input,
-                                    (Rectangle){right_field_x, row_y, field_width, field_height}, "p3y");
+                                    (Rectangle){right_field_x, row_y, field_width, field_height}, p3_y_label);
     }
     if (show_p4) {
         float row_y = values_y + 5 * value_row_step;
         tkbc_live_editor_draw_field(env, &editor->p4x_input,
-                                    (Rectangle){field_left_x, row_y, field_width, field_height}, "p4x");
+                                    (Rectangle){field_left_x, row_y, field_width, field_height}, p4_x_label);
         tkbc_live_editor_draw_field(env, &editor->p4y_input,
-                                    (Rectangle){right_field_x, row_y, field_width, field_height}, "p4y");
+                                    (Rectangle){right_field_x, row_y, field_width, field_height}, p4_y_label);
     }
     if (is_bezier) {
         float row_y = values_y + 6 * value_row_step;
         tkbc_live_editor_draw_field(env, &editor->rotation_duration_input,
-                                    (Rectangle){field_left_x, row_y, field_width, field_height}, "rotation duration");
+                                    (Rectangle){field_left_x, row_y, field_width, field_height},
+                                    "rotation duration (s)");
     }
 
     /* Reserve this row for every action kind so the buttons below never move. */
