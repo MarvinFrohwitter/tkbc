@@ -3715,12 +3715,10 @@ static const char *tkbc_live_editor_bezier_name(Live_Bezier_Kind kind) {
  * @brief Formats one action of the live script for its list row.
  */
 static void tkbc_live_editor_action_text(const Live_Action *action, char *buffer, size_t buffer_size) {
-    const char *indent = action->nesting_depth >= 3   ? "      "
-                         : action->nesting_depth == 2 ? "    "
-                         : action->nesting_depth == 1 ? "  "
-                                                      : "";
+    // No text indentation: the nesting depth is shown by indenting the
+    // whole row box (and its connector lines), not the label text.
     char set_buf[24];
-    snprintf(set_buf, sizeof(set_buf), "%s%s", indent, action->same_set_as_previous ? "SET " : "");
+    snprintf(set_buf, sizeof(set_buf), "%s", action->same_set_as_previous ? "SET " : "");
     const char *set = set_buf;
     size_t kite_count = action->kite_ids.count;
 
@@ -4138,6 +4136,51 @@ static size_t tkbc_live_editor_group_end(const Live_Editor *editor, size_t index
         ++end;
     }
     return end;
+}
+
+/**
+ * @brief Returns the SET nesting depth at which a row is rebuilt: its
+ * loaded nesting depth wins, then an explicit SET join, then being the
+ * first row of a SET group whose following row joins it. Mirrors
+ * live_item_effective_depth() in tkbc-script-handler.c, which decides
+ * where the row lands in the rebuilt Frames tree; keep the two in sync.
+ */
+static int tkbc_live_editor_row_depth(const Live_Editor *editor, size_t index) {
+    const Live_Action *row = &editor->actions.elements[index];
+    if (row->nesting_depth > 0) {
+        return row->nesting_depth;
+    }
+    if (tkbc_live_editor_joins_previous(editor, index)) {
+        return 1;
+    }
+    if (index + 1 < editor->actions.count) {
+        const Live_Action *next = &editor->actions.elements[index + 1];
+        if (tkbc_live_editor_joins_previous(editor, index + 1) && next->nesting_depth == 0 &&
+            next->sequence_group == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/**
+ * @brief Finds the contiguous run of rows at least `depth` deep around
+ * index, bounded by its flat SET group [flat_start, flat_end]. For every
+ * depth level up to a row's own depth this is the subgroup whose connector
+ * line links the row inside the surrounding groups.
+ */
+static void tkbc_live_editor_depth_group_range(const Live_Editor *editor, size_t index, int depth, size_t flat_start,
+                                               size_t flat_end, size_t *range_start, size_t *range_end) {
+    size_t start = index;
+    size_t end = index;
+    while (start > flat_start && tkbc_live_editor_row_depth(editor, start - 1) >= depth) {
+        --start;
+    }
+    while (end < flat_end && tkbc_live_editor_row_depth(editor, end + 1) >= depth) {
+        ++end;
+    }
+    *range_start = start;
+    *range_end = end;
 }
 
 /**
@@ -4976,12 +5019,13 @@ void tkbc_ui_live_script_editor(Env *env) {
 
     tkbc_BeginScissorMode(list_content);
     for (size_t i = editor->top_action; i < editor->actions.count && i < editor->top_action + screen_items; ++i) {
-        size_t group_start = tkbc_live_editor_group_start(editor, i);
-        size_t group_end = tkbc_live_editor_group_end(editor, i);
-        bool grouped = group_end > group_start;
-        // SET groups are drawn as an indented list. The connector stays in the
-        // gutter at the original left edge so it still links the whole group.
-        const float group_indent = grouped ? padding : 0.0f;
+        const int depth = tkbc_live_editor_row_depth(editor, i);
+        bool grouped = depth > 0;
+        // SET groups are drawn as indented boxes, one step per nesting
+        // level (clamped so the box keeps a minimum width at deep levels).
+        const float indent_step = padding;
+        const float max_indent = fmaxf(list_content.width - 80.0f, 0.0f);
+        const float group_indent = fminf(depth * indent_step, max_indent);
         Rectangle row = {
             list_content.x + group_indent,
             list_content.y + (i - editor->top_action) * row_height,
@@ -5007,16 +5051,34 @@ void tkbc_ui_live_script_editor(Env *env) {
         }
 
         if (grouped) {
+            // One connector line per nesting level, in the gutter left of
+            // the box indentation for that level. A level links the row to
+            // the contiguous subgroup at that depth inside its flat SET
+            // group, so deeper rows get inner lines in addition to the
+            // outer ones. Levels whose subgroup is this row alone have no
+            // sibling to link to and draw nothing.
             const float marker_radius = 3.0f;
-            float marker_x = list_content.x + padding * 0.5f;
             float marker_y = row.y + row.height / 2;
-            if (i > group_start) {
-                DrawLineEx((Vector2){marker_x, row.y}, (Vector2){marker_x, marker_y}, 2, TKBC_UI_PURPLE);
+            size_t flat_start = tkbc_live_editor_group_start(editor, i);
+            size_t flat_end = tkbc_live_editor_group_end(editor, i);
+            for (int level = 1; level <= depth; ++level) {
+                size_t range_start;
+                size_t range_end;
+                tkbc_live_editor_depth_group_range(editor, i, level, flat_start, flat_end, &range_start, &range_end);
+                if (range_end <= range_start) {
+                    continue;
+                }
+                float level_indent = fminf(level * indent_step, max_indent);
+                float marker_x = list_content.x + level_indent - indent_step * 0.5f;
+                if (i > range_start) {
+                    DrawLineEx((Vector2){marker_x, row.y}, (Vector2){marker_x, marker_y}, 2, TKBC_UI_PURPLE);
+                }
+                if (i < range_end) {
+                    DrawLineEx((Vector2){marker_x, marker_y}, (Vector2){marker_x, row.y + row.height}, 2,
+                               TKBC_UI_PURPLE);
+                }
+                DrawCircle(marker_x, marker_y, marker_radius, TKBC_UI_PURPLE);
             }
-            if (i < group_end) {
-                DrawLineEx((Vector2){marker_x, marker_y}, (Vector2){marker_x, row.y + row.height}, 2, TKBC_UI_PURPLE);
-            }
-            DrawCircle(marker_x, marker_y, marker_radius, TKBC_UI_PURPLE);
         }
         // The outline keeps the wider selection visible even when the active
         // editing row or a SET group uses a different background color.
