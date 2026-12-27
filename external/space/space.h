@@ -89,7 +89,7 @@ struct Planet {
     size_t count;
     size_t capacity;
     size_t id;
-};  // 48 Bytes
+};  // 32 Bytes
 
 typedef struct Big_Planet Big_Planet;
 struct Big_Planet {
@@ -164,6 +164,7 @@ struct Space {
     size_t count;
 
     size_t id_counter;
+    unsigned int init_size;  // This is intentionally just an INT to save bytes in the structure.
     unsigned char alloc_method;
     unsigned char memory_layout;
 #ifdef SPACE_DEBUGGER
@@ -282,6 +283,11 @@ SPACEDECL bool space_report_allocations(Space *space, Space_Report *report);
 #ifndef SPACE_DAP_CAP
 #define SPACE_DAP_CAP 64
 #endif
+
+#ifndef SPACE_PLANET_MIN_SIZE
+#define SPACE_PLANET_MIN_SIZE (4 * 1024)  // getpagesize() is not cross-platform
+#endif
+
 #define space_dap_impl(space, realloc_function, dynamic_array, element)                                                \
     do {                                                                                                               \
         if ((dynamic_array)->capacity <= (dynamic_array)->count) {                                                     \
@@ -1513,6 +1519,10 @@ SPACEDEF bool space_init_planet(Space *space, size_t size_in_bytes, Planet *plan
 
     planet->id = 0;
     planet->count = 0;
+    size_t min_capacity = space->init_size == 0 ? SPACE_PLANET_MIN_SIZE : space->init_size;
+    if (size_in_bytes < min_capacity) {
+        size_in_bytes = min_capacity;
+    }
     planet->capacity = size_in_bytes;
     planet->elements = space__alloc_memory(space, size_in_bytes);
     if (!planet->elements) {
