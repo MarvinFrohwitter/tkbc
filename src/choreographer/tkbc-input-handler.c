@@ -416,11 +416,10 @@ void tkbc_input_check_speed(Key_Maps keymaps, Kite_State *state) {
     int min = 0;
 
     // KEY_P && KEY_LEFT_SHIFT && KEY_RIGHT_SHIFT
-    if (tkbc_check_keymaps_full(keymaps, KMH_REDUCE_FLY_SPEED, KEY_MAP_CHECK_DOWN)) {
-
+    if (tkbc_check_keymaps_full(keymaps, KMH_REDUCE_FLY_SPEED, KEY_MAP_CHECK_KEY_PRESSED_REPEAT_MOD_DOWN)) {
         state->kite->fly_speed = tkbc_clamp(state->kite->fly_speed - 1, min, max);
         // KEY_P
-    } else if (tkbc_check_keymaps_full(keymaps, KMH_INCREASE_FLY_SPEED, KEY_MAP_CHECK_DOWN)) {
+    } else if (tkbc_check_keymaps_full(keymaps, KMH_INCREASE_FLY_SPEED, KEY_MAP_CHECK_KEY_PRESSED_REPEAT_MOD_DOWN)) {
         state->kite->fly_speed = tkbc_clamp(state->kite->fly_speed + 1, min, max);
     }
 
@@ -438,10 +437,10 @@ void tkbc_input_check_speed(Key_Maps keymaps, Kite_State *state) {
     }
 
     // KEY_O && KEY_LEFT_SHIFT && KEY_RIGHT_SHIFT
-    if (tkbc_check_keymaps_full(keymaps, KMH_REDUCE_TURN_SPEED, KEY_MAP_CHECK_DOWN)) {
+    if (tkbc_check_keymaps_full(keymaps, KMH_REDUCE_TURN_SPEED, KEY_MAP_CHECK_KEY_PRESSED_REPEAT_MOD_DOWN)) {
         state->kite->turn_speed = tkbc_clamp(state->kite->turn_speed - 1, min, max);
         // KEY_O
-    } else if (tkbc_check_keymaps_full(keymaps, KMH_INCREASE_TURN_SPEED, KEY_MAP_CHECK_DOWN)) {
+    } else if (tkbc_check_keymaps_full(keymaps, KMH_INCREASE_TURN_SPEED, KEY_MAP_CHECK_KEY_PRESSED_REPEAT_MOD_DOWN)) {
         state->kite->turn_speed = tkbc_clamp(state->kite->turn_speed + 1, min, max);
     }
 }

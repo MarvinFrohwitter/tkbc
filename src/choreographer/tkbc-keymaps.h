@@ -57,6 +57,12 @@ static const Key_Map_Check_Config KEY_MAP_CHECK_KEY_PRESSED_MOD_DOWN = {
     .selection_key = MODE_DOWN,  // Don't care for default behavior
 };
 
+static const Key_Map_Check_Config KEY_MAP_CHECK_KEY_PRESSED_REPEAT_MOD_DOWN = {
+    .key = MODE_PRESSED_REPEAT,
+    .mod_key = MODE_DOWN,
+    .selection_key = MODE_DOWN,  // Don't care for default behavior
+};
+
 static const Key_Map_Check_Config KEY_MAP_CHECK_KEY_PRESSED = {
     .key = MODE_PRESSED,
     .mod_key = MODE_DOWN,        // Don't care for default behavior
