@@ -24,7 +24,9 @@
 
 #include "libtcc.h"
 
+#ifndef TKBC_SERVER
 #include "tkbc-script-api-header-string.h"
+#endif
 
 extern Assets assets;
 

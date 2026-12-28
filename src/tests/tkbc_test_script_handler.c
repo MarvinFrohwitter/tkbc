@@ -34,10 +34,7 @@ Test init_frame(void) {
     cassert_ptr_neq(frame, frame_before);
     cassert_set_last_cassert_description(&test, "Frame before and after should not be the same.");
 
-    free(frame);
-    frame = NULL;
-
-    space_free_space_internals_without_freeing_data(&space);
+    space_free_space(&space);
     return test;
 }
 
@@ -164,16 +161,10 @@ Test deep_copy_frame(void) {
     free(kite_ids.elements);
     kite_ids.elements = NULL;
 
-    free(frame_copy.kite_id_array.elements);
-    frame_copy.kite_id_array.elements = NULL;
-
     free(frame->kite_id_array.elements);
     frame->kite_id_array.elements = NULL;
 
-    free(frame);
-    frame = NULL;
-
-    space_free_space_internals_without_freeing_data(&space);
+    space_free_space(&space);
     return test;
 }
 
@@ -240,10 +231,7 @@ Test deep_copy_frames(void) {
     free(frames->kite_frame_positions.elements);
     free(frames);
 
-    free(new_frames.elements[0].as.frame.kite_id_array.elements);
-    free(new_frames.elements);
-    free(new_frames.kite_frame_positions.elements);
-    space_free_space_internals_without_freeing_data(&space);
+    space_free_space(&space);
     return test;
 }
 
@@ -299,18 +287,12 @@ Test deep_copy_script(void) {
     for (size_t i = 0; i < script.count; ++i) {
         tkbc_destroy_frames_internal_data(&script.elements[i]);
     }
-    for (size_t i = 0; i < new_script.count; ++i) {
-        tkbc_destroy_frames_internal_data(&new_script.elements[i]);
-    }
     free(script.elements);
-    free(new_script.elements);
     script.elements = NULL;
-    new_script.elements = NULL;
     cassert_ptr_eq(script.elements, NULL);
-    cassert_ptr_eq(new_script.elements, NULL);
 
-    space_free_space_internals_without_freeing_data(&space);
-    space_free_space_internals_without_freeing_data(&upscale_space);
+    space_free_space(&space);
+    space_free_space(&upscale_space);
     return test;
 }
 
@@ -1377,14 +1359,12 @@ Test script_kite_ownership_is_not_position_based(void) {
     cassert_size_t_eq(orphans.count, (size_t) 1);
     cassert_size_t_eq(orphans.elements[0].kite_id, (size_t) 1);
 
-    free(ids.elements);
-    free(orphans.elements);
     free(script.owned_kite_ids.elements);
     free(script.elements);
     free(frames.elements[0].as.frame.kite_id_array.elements);
     free(frames.elements);
     free(frames.kite_frame_positions.elements);
-    space_free_space_internals_without_freeing_data(&space);
+    space_free_space(&space);
     return test;
 }
 

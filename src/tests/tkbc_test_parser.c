@@ -1,6 +1,8 @@
 #include "../../external/cassert/cassert.h"
 
 #include "../choreographer/tkbc-parser.h"
+#include "../choreographer/tkbc-script-api.h"
+#include "../choreographer/tkbc-script-converter.h"
 #include "../choreographer/tkbc.h"
 #include "../global/tkbc-types.h"
 #include "../global/tkbc-utils.h"
@@ -45,7 +47,8 @@ static Kite_Ids parser_test_setup_env(Env **out_env) {
  * @return True if the parsing and frame construction has worked, otherwise
  * false.
  */
-static bool parser_test_parse_bezier(Env *env, Kite_Ids *script_kis, char *source, bool cubic, bool add, Frames *collector) {
+static bool parser_test_parse_bezier(Env *env, Kite_Ids *script_kis, char *source, bool cubic, bool add,
+                                     Frames *collector) {
     Kite_Id_Remap remap = {0};
     Kite_Ids destination_kis = {0};
     Content tmp_buffer = {0};
@@ -55,8 +58,7 @@ static bool parser_test_parse_bezier(Env *env, Kite_Ids *script_kis, char *sourc
         return false;
     }
     Lexer *l = lexer_new("bezier-test", content, strlen(content), 0);
-    bool ok =
-        tkbc_parse_bezier_curve(env, l, cubic, add, &destination_kis, script_kis, &remap, collector, &tmp_buffer);
+    bool ok = tkbc_parse_bezier_curve(env, l, cubic, add, &destination_kis, script_kis, &remap, collector, &tmp_buffer);
     lexer_del(l);
     // The parser allocations (destination_kis, tmp_buffer and remap) are owned
     // by the temporary space and are released by space_free_tspace() in the

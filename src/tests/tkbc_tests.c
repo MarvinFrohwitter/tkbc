@@ -1,3 +1,4 @@
+#include "raylib.h"
 #define SPACE_IMPLEMENTATION
 #include "../../external/space/space.h"
 #undef SPACE_IMPLEMENTATION
@@ -12,20 +13,20 @@
 
 #include "tkbc_test_geometrics.c"
 #include "tkbc_test_kite_array.c"
-#include "tkbc_test_script_handler.c"
-#include "tkbc_test_script_api.c"
-#include "tkbc_test_parser.c"
-#include "tkbc_test_orbit.c"
-#include "tkbc_test_utils.c"
-#include "tkbc_test_music.c"
 #include "tkbc_test_kite_recorder.c"
+#include "tkbc_test_music.c"
+#include "tkbc_test_orbit.c"
+#include "tkbc_test_parser.c"
+#include "tkbc_test_script_api.c"
+#include "tkbc_test_script_handler.c"
+#include "tkbc_test_utils.c"
 
 #define eps 0.01
 #define CASSERT_IMPLEMENTATION
 #include "../../external/cassert/cassert.h"
 
-#include "../choreographer/tkbc-asset-handler.h"
 #include "../assets/CE_NG/Kites/CE_NG_1.h"
+#include "../choreographer/tkbc-asset-handler.h"
 Assets assets = {0};
 Env *env = {0};
 Client client = {0};
@@ -49,6 +50,7 @@ Test baked_design_hash_matches_decoded_pixels(void) {
 }
 
 int main(void) {
+    SetTraceLogLevel(LOG_NONE);
     append_assets();
     cassert_tests {
         tkbc_test_utils(&tests);

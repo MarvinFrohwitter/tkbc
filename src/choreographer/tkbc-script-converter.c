@@ -11,6 +11,8 @@
 #include <stdio.h>
 #include <string.h>
 
+typedef Orbit_HT(Id, Id) Export_Ids;
+
 /**
  * @brief The function prints the serialized form of the kite ids.
  *
@@ -25,7 +27,7 @@
  * @param all_ids Maps every distinct kite id of the whole script to its
  * file-local index (assigned in first appearance order).
  */
-void tkbc_print_kites(Space *tspace, Content *buffer, Kite_Ids ids, Orbit_HT(Id, Id) * all_ids) {
+void tkbc_print_kites(Space *tspace, Content *buffer, Kite_Ids ids, Export_Ids *all_ids) {
     space_dapf(tspace, buffer, "(");
     for (size_t i = 0; i < ids.count; ++i) {
         if (i > 0) {
@@ -38,8 +40,6 @@ void tkbc_print_kites(Space *tspace, Content *buffer, Kite_Ids ids, Orbit_HT(Id,
     }
     space_dapf(tspace, buffer, ")");
 }
-
-typedef Orbit_HT(Id, Id) Export_Ids;
 
 static inline void *alloc_space_callback(void *alloc_data, size_t size) {
     return space_malloc(alloc_data, size);
@@ -67,8 +67,7 @@ static void tkbc_collect_export_ids(const Frames *node, Export_Ids *ids) {
     }
 }
 
-static void tkbc_print_export_element(Space *tspace, Content *out, const Frame_Element *element,
-                                      void *ids);
+static void tkbc_print_export_element(Space *tspace, Content *out, const Frame_Element *element, void *ids);
 
 static void tkbc_print_export_node_contents(Space *tspace, Content *out, const Frames *node, Export_Ids *ids) {
     for (size_t i = 0; i < node->count; ++i) {
@@ -79,10 +78,8 @@ static void tkbc_print_export_node_contents(Space *tspace, Content *out, const F
 // Prints one element of a sequential chain: a parallel segment becomes a
 // {...} group (or a bare line for a single leaf segment, which the parser
 // wraps back into its own segment).
-static void tkbc_print_export_segment(Space *tspace, Content *out, const Frame_Element *element,
-                                      void *ids) {
-    if (element->kind == FRAME_NODE_FRAMES && element->as.frames &&
-        element->as.frames->mode == FRAMES_PARALLEL) {
+static void tkbc_print_export_segment(Space *tspace, Content *out, const Frame_Element *element, void *ids) {
+    if (element->kind == FRAME_NODE_FRAMES && element->as.frames && element->as.frames->mode == FRAMES_PARALLEL) {
         const Frames *segment = element->as.frames;
         if (segment->count == 1 && segment->elements[0].kind == FRAME_NODE_FRAME) {
             tkbc_print_kite_frame(tspace, out, &segment->elements[0].as.frame, ids);
@@ -96,8 +93,7 @@ static void tkbc_print_export_segment(Space *tspace, Content *out, const Frame_E
     tkbc_print_export_element(tspace, out, element, ids);
 }
 
-static void tkbc_print_export_element(Space *tspace, Content *out, const Frame_Element *element,
-                                      void *ids) {
+static void tkbc_print_export_element(Space *tspace, Content *out, const Frame_Element *element, void *ids) {
     if (element->kind == FRAME_NODE_FRAME) {
         tkbc_print_kite_frame(tspace, out, &element->as.frame, ids);
         return;

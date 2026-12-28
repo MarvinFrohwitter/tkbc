@@ -3859,10 +3859,13 @@ static void add_upscale_kite_with_current_frame_position(Env *env, Space *space,
     // the default kite geometry instead of dereferencing NULL; the stored
     // block start below overrides the position either way.
     Kite *live_kite = tkbc_get_kite_by_id(env, id);
-    Upscale_Kite slot = {
-        .id = id,
-        .kite = live_kite ? *live_kite : (env->vanilla_kite ? *env->vanilla_kite : ((Kite){0})),
-    };
+    Upscale_Kite slot = {0};
+    slot.id = id;
+    if (live_kite) {
+        slot.kite = *live_kite;
+    } else if (env->vanilla_kite) {
+        slot.kite = *env->vanilla_kite;
+    }
     slot.kite.old_center = slot.kite.center;
     slot.kite.old_angle = slot.kite.angle;
 

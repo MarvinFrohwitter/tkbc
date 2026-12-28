@@ -187,7 +187,7 @@ int tkbc_fprintf(FILE *stream, const char *level, const char *fmt, ...);
 char *tkbc_ptoa(char *buffer, size_t buffer_size, void *number, Types type);
 char *tkbc_shift_args(int *argc, char ***argv);
 
-inline uint64_t tkbc_next_pow2(uint64_t number);
+uint64_t tkbc_next_pow2(uint64_t number);
 int tkbc_read_file(const char *filename, Content *content);
 int tkbc_read_file_allocator(const char *filename, Content *content, Space *space);
 long tkbc_read_entire_file(const char *filename, Content *content);
@@ -443,7 +443,7 @@ int tkbc_read_file(const char *filename, Content *content) {
  * @param number The number that should be expanded to the next power of 2.
  * @return The next nearest power of 2 relative to the number.
  */
-inline uint64_t tkbc_next_pow2(uint64_t number) {
+uint64_t tkbc_next_pow2(uint64_t number) {
     if (number == 0) {
         return number;
     }
