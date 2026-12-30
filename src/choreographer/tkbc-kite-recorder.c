@@ -122,9 +122,10 @@ static float kite_rec_unwrap_angle(float angle, float reference) {
     return angle;
 }
 
-// Samples every currently active kite once and appends the tick. Only
-// aspects changed beyond the epsilon since the kite's last emitted pose
-// are flagged; a kite seen for the first time emits its full pose.
+// Samples every currently active, record-enabled kite once and appends the
+// tick. Only aspects changed beyond the epsilon since the kite's last
+// emitted pose are flagged; a kite seen for the first time emits its full
+// pose.
 static void kite_rec_capture_tick(Env *env, float duration) {
     Kite_Rec_Session *session = &env->kite_recorder;
     Kite_Rec_Tick tick = {0};
@@ -132,7 +133,7 @@ static void kite_rec_capture_tick(Env *env, float duration) {
 
     for (size_t i = 0; i < env->kite_array.count; ++i) {
         Kite_State *state = &env->kite_array.elements[i];
-        if (!state->is_active || state->is_ghost || !state->kite) {
+        if (!state->is_active || state->is_ghost || !state->kite || !state->is_record_enabled) {
             continue;
         }
         Id kite_id = state->kite_id;

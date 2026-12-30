@@ -624,6 +624,28 @@ static void tkbc_draw_circle_with_eye(Vector2 center, float radius, bool visible
 }
 
 /**
+ * @brief Draws a small record-dot icon used as the per-kite recording toggle
+ * in the kite order popup. A filled inner dot means the kite is tracked by
+ * script recording (when visible); an empty ring means it is excluded.
+ *
+ * @param center The center of the icon circle.
+ * @param radius The radius of the icon circle.
+ * @param enabled Whether the kite is tracked by script recording.
+ * @param color The fill color of the circle.
+ */
+static void tkbc_draw_circle_with_record_dot(Vector2 center, float radius, bool enabled, Color color) {
+    DrawCircleV(center, radius, color);
+    if (enabled) {
+        DrawCircleV(center, radius * 0.32f, TKBC_UI_RED);
+        DrawCircleLines((int) center.x, (int) center.y, radius * 0.32f, TKBC_UI_BLACK);
+    } else {
+        DrawCircleLines((int) center.x, (int) center.y, radius * 0.32f, TKBC_UI_BLACK);
+        DrawLineEx((Vector2){center.x - radius * 0.32f, center.y + radius * 0.32f},
+                   (Vector2){center.x + radius * 0.32f, center.y - radius * 0.32f}, 1.5f, TKBC_UI_BLACK);
+    }
+}
+
+/**
  * @brief Draws a kite's texture as an icon in the row's swatch area.
  *
  * Only texture kites get an icon: a kite whose body color is BLANK is drawn
@@ -716,7 +738,7 @@ bool tkbc_ui_kite_order_popup(Env *env) {
     }
 
     const size_t count = env->kite_array.count;
-    const float width = fminf(430.0f, fmaxf((float) env->window_width - 2 * padding, 0.0f));
+    const float width = fminf(560.0f, fmaxf((float) env->window_width - 2 * padding, 0.0f));
     const float max_height =
         fmaxf((float) env->window_height - 2 * padding, header_height + footer_height + row_height);
     size_t max_rows = (size_t) ((max_height - header_height - footer_height) / row_height);
@@ -836,8 +858,9 @@ bool tkbc_ui_kite_order_popup(Env *env) {
         }
 
         char label[96];
-        snprintf(label, sizeof(label), "%zu. Kite %zu%s%s", i + 1, state->kite_id,
-                 state->is_script_kite ? " (script)" : "", state->is_active ? "" : " (hidden)");
+        snprintf(label, sizeof(label), "%zu. Kite %zu%s%s%s", i + 1, state->kite_id,
+                 state->is_script_kite ? " (script)" : "", state->is_active ? "" : " (hidden)",
+                 state->is_record_enabled ? "" : " (not tracked)");
 
         // The swatch area at the right end of the row: wide/high enough for a
         // readable texture icon, but kept inside the row with a small inset
@@ -867,7 +890,19 @@ bool tkbc_ui_kite_order_popup(Env *env) {
             env->kite_array_order_pending = true;
         }
 
-        if (!popup->drag_active && row_hovered && !check_hovered && !vis_hovered &&
+        // Recording toggle sits left of the eye. It only affects tracking
+        // while the kite is visible and a recording is running.
+        Vector2 rec_center = {vis_center.x - padding - vis_radius * 2.0f, row.y + row.height / 2};
+        bool rec_hovered = CheckCollisionPointCircle(mouse, rec_center, vis_radius);
+        bool rec_armed = state->is_active && state->is_record_enabled;
+        tkbc_draw_circle_with_record_dot(
+            rec_center, vis_radius, rec_armed,
+            rec_hovered ? TKBC_UI_DARKPURPLE_ALPHA : (state->is_active ? TKBC_UI_TEAL_ALPHA : TKBC_UI_GRAY_ALPHA));
+        if (rec_hovered && !popup->drag_active && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            state->is_record_enabled = !state->is_record_enabled;
+        }
+
+        if (!popup->drag_active && row_hovered && !check_hovered && !vis_hovered && !rec_hovered &&
             IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
             popup->anchor_kite_id = state->kite_id;
             popup->drag_index = (ssize_t) i;
@@ -881,7 +916,7 @@ bool tkbc_ui_kite_order_popup(Env *env) {
         Rectangle label_box = {
             check_center.x + check_radius + padding,
             row.y,
-            fmaxf(vis_center.x - vis_radius - padding - (check_center.x + check_radius + padding), 0.0f),
+            fmaxf(rec_center.x - vis_radius - padding - (check_center.x + check_radius + padding), 0.0f),
             row.height,
         };
         int label_font_size = 18;
@@ -903,7 +938,7 @@ bool tkbc_ui_kite_order_popup(Env *env) {
     }
     EndScissorMode();
 
-    const char *hint = "Drag to reorder - checkbox: ENTER - eye: visible";
+    const char *hint = "Drag to reorder - checkbox: ENTER - rec: track - eye: visible";
     Rectangle hint_box = {
         base.x + padding,
         base.y + base.height - footer_height + 2.0f,

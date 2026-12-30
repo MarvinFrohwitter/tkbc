@@ -276,6 +276,11 @@ typedef struct {
                                         // tkbc_kite_array_start_position() (ENTER).
                                         // Set via the checkbox in the kite order
                                         // popup; defaults to true in tkbc_init_kite().
+    bool is_record_enabled;             // If the kite should be tracked by kite
+                                        // script recording while it is visible.
+                                        // Toggled in the kite order popup (left
+                                        // of the visibility eye); defaults to
+                                        // true in tkbc_init_kite().
     bool is_kite_input_handler_active;  // Representation of a manual user control
                                         // selection.
 

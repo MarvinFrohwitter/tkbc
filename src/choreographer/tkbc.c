@@ -323,6 +323,7 @@ Kite_State tkbc_init_kite(void) {
     // part of tkbc_set_kite_state_defaults() so a hard reset (ENTER) does
     // not silently re-check kites the user unchecked.
     state.is_start_position_selected = true;
+    state.is_record_enabled = true;
     tkbc_set_kite_defaults(state.kite, true);
 
     int viewport_padding = state.kite->width > state.kite->height ? state.kite->width / 2 : state.kite->height;
