@@ -46,11 +46,12 @@ void tkbc_music_set_volume(Music_Track *track, float volume, bool queue_network)
  * @brief Shows or hides a track's timeline bar and stores the state, mirroring
  * tkbc_music_set_volume() for the volume.
  *
- * Hiding also cancels any in-progress seek/volume drag on that bar. When
- * queue_network is true the change is announced to the server (which stores
- * it as authoritative and rebroadcasts it) by the next
- * tkbc_client_music_send_pending_actions(); receivers of a broadcast apply
- * it with queue_network false so it is not announced again.
+ * Hiding also cancels any in-progress seek/volume drag on that bar and stops
+ * playback, seeking the track back to its start. When queue_network is true the
+ * change is announced to the server (which stores it as authoritative and
+ * rebroadcasts it) by the next tkbc_client_music_send_pending_actions();
+ * receivers of a broadcast apply it with queue_network false so it is not
+ * announced again.
  *
  * @param track The track whose timeline should be shown or hidden.
  * @param visible True to show the timeline, false to hide it.
@@ -63,6 +64,28 @@ void tkbc_music_set_timeline_visible(Music_Track *track, bool visible, bool queu
     if (!visible) {
         track->bar_interaction = false;
         track->volume_interaction = false;
+
+        // Removing the timeline should leave the track stopped at its start.
+        if (IsMusicValid(track->music)) {
+            if (IsMusicStreamPlaying(track->music)) {
+                PauseMusicStream(track->music);
+            }
+            // Play resets raylib's internal playback counters; the following
+            // Seek+Update+Pause reliably applies position 0 (see
+            // tkbc_music_apply_pause()).
+            PlayMusicStream(track->music);
+            SeekMusicStream(track->music, 0.0f);
+            UpdateMusicStream(track->music);
+            PauseMusicStream(track->music);
+            track->is_playing = false;
+            track->position = 0.0f;
+            if (queue_network) {
+                track->pending_pause = true;
+                track->pending_pause_pos = 0.0f;
+                track->pending_play = false;
+                track->last_local_action_time = tkbc_get_time();
+            }
+        }
     }
 
     if (queue_network) {
