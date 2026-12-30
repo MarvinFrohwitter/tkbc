@@ -452,7 +452,9 @@ bool tkbc_messages_script(Env *env, Message *reader, Client *client, bool *scrip
                                      generated_kite_ids.elements[i]);
                         continue;
                     }
-                    tkbc_message_append_clientkite(kite_state->kite_id, &t_message, space_get_tspace());
+                    // The state was just resolved by id; append it directly
+                    // instead of searching kite_array a second time.
+                    tkbc_message_append_kite(kite_state, &t_message, space_get_tspace());
                 }
                 tkbc_message_write_end(&t_message, offset);
                 tkbc_write_to_all_send_msg_buffers(t_message);

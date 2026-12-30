@@ -906,17 +906,10 @@ void tkbc_message_clientkites(Message *t_message, Space *tspace, bool overwrite_
             continue;
         }
 
-        if (!tkbc_message_append_clientkite(kite_state->kite_id, t_message, tspace)) {
-            Client *client = tkbc_get_client_by_kite_id(kite_state->kite_id);
-            if (client != NULL) {
-                // Defer shutdown: this function can run while clients are being
-                // iterated, and shutdown mutates the clients array.
-                tkbc_server_defer_client_shutdown(client->socket_id);
-            } else {
-                // This was not a client that was registered, so it has to be a script
-                // kite.
-            }
-        }
+        // We already hold the element from the array: append it directly
+        // instead of re-scanning kite_array by id for every single kite
+        // (which made this per-tick snapshot O(n^2)).
+        tkbc_message_append_kite(kite_state, t_message, tspace);
     }
     tkbc_message_write_end(t_message, offset);
 }
