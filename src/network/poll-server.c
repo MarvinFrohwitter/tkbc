@@ -52,7 +52,6 @@
 #define MAX_BUFFER_CAPACITY 1024 * 1024
 #define BUFFER_CAPACITY 1024 * 1024
 static Sockets server_sockets;
-static int clients_visited = 0;
 Env *env = {0};
 Clients clients = {0};
 FDs fds = {0};
@@ -1102,7 +1101,6 @@ bool tkbc_server_accept(int listening_socket) {
             tkbc_socket_error("setsockopt(TCP_NODELAY)");
         }
 
-        clients_visited++;
         struct pollfd client_fd = {
             .fd = client_socket_id,
             .events = POLLRDNORM,
@@ -1511,8 +1509,8 @@ void tkbc_message_clientkites_write_to_all_send_msg_buffers(bool overwrite_is_ac
  * @param executing Whether the script is executing after this message.
  */
 void tkbc_message_script_meta_data(Message *message, UUID script_id, size_t script_count, size_t frames_index,
-                                   bool script_finished, float script_elapsed, float script_duration,
-                                   bool times_valid, bool executing) {
+                                   bool script_finished, float script_elapsed, float script_duration, bool times_valid,
+                                   bool executing) {
     size_t off = tkbc_message_write_begin(message, space_get_tspace(), MESSAGE_SCRIPT_META_DATA);
     tkbc_message_write_uuid(message, space_get_tspace(), script_id);
     tkbc_message_write_u64(message, space_get_tspace(), (uint64_t) script_count);
@@ -1563,8 +1561,7 @@ void tkbc_message_script_meta_data_write_to_all_send_msg_buffers(UUID script_id,
                                                                  size_t frames_index, bool script_finished) {
     float script_elapsed = 0.0f;
     float script_duration = 0.0f;
-    bool has_script_times = env->script != NULL && script_count > 0 &&
-                            tkbc_uuid_equals(env->script->id, script_id);
+    bool has_script_times = env->script != NULL && script_count > 0 && tkbc_uuid_equals(env->script->id, script_id);
     if (has_script_times) {
         tkbc_script_timeline_times(env->script, frames_index, &script_elapsed, &script_duration);
     }
@@ -1581,8 +1578,7 @@ void tkbc_message_script_meta_data_write_to_send_msg_buffer(Client *client, UUID
                                                             size_t frames_index, bool script_finished) {
     float script_elapsed = 0.0f;
     float script_duration = 0.0f;
-    bool has_script_times = env->script != NULL && script_count > 0 &&
-                            tkbc_uuid_equals(env->script->id, script_id);
+    bool has_script_times = env->script != NULL && script_count > 0 && tkbc_uuid_equals(env->script->id, script_id);
     if (has_script_times) {
         tkbc_script_timeline_times(env->script, frames_index, &script_elapsed, &script_duration);
     }
@@ -1621,8 +1617,7 @@ void tkbc_message_script_meta_data_write_to_all_send_msg_buffers_for_execution(S
  * @param client The client that should receive it.
  * @param execution The execution to announce.
  */
-void tkbc_message_script_meta_data_write_to_send_msg_buffer_for_execution(Client *client,
-                                                                           Script_Execution *execution) {
+void tkbc_message_script_meta_data_write_to_send_msg_buffer_for_execution(Client *client, Script_Execution *execution) {
     if (!execution) {
         return;
     }
@@ -2287,8 +2282,7 @@ bool tkbc_received_message_handler(Client *client) {
         case MESSAGE_MUSIC_TIMELINE_VISIBLE: {
             UUID track_id;
             bool timeline_visible = false;
-            if (!tkbc_message_read_uuid(&reader, &track_id) ||
-                !tkbc_message_read_bool(&reader, &timeline_visible)) {
+            if (!tkbc_message_read_uuid(&reader, &track_id) || !tkbc_message_read_bool(&reader, &timeline_visible)) {
                 goto err;
             }
             Music_Track *track = tkbc_server_music_track_find(env, track_id);
@@ -2296,8 +2290,7 @@ bool tkbc_received_message_handler(Client *client) {
                 // Directly, like the volume case above: the server binary
                 // does not link tkbc-sound-handler.c.
                 track->timeline_visible = timeline_visible;
-                size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(),
-                                                      MESSAGE_MUSIC_TIMELINE_VISIBLE);
+                size_t off = tkbc_message_write_begin(&t_message, space_get_tspace(), MESSAGE_MUSIC_TIMELINE_VISIBLE);
                 tkbc_message_write_uuid(&t_message, space_get_tspace(), track->id);
                 tkbc_message_write_bool(&t_message, space_get_tspace(), timeline_visible);
                 tkbc_message_write_end(&t_message, off);
@@ -2417,7 +2410,9 @@ int main(int argc, char *argv[]) {
         //
         // Marvin Frohwitter 02.11.2026
         tkbc_make_frame_time(TARGET_DT);
-        if (clients_visited >= SERVER_CONNETCTIONS) {
+
+        if (clients.count > SERVER_CONNETCTIONS) {
+            tkbc_fprintf(stderr, "INFO", "There are more concurrent connections than allowed!\n");
             break;
         }
 

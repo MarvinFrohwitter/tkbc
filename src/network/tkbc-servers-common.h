@@ -1,9 +1,21 @@
 #ifndef TKBC_SERVERS_COMMON_H
 #define TKBC_SERVERS_COMMON_H
 
+#include "../choreographer/tkbc.h"
+#include <ctype.h>
+#include <errno.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 //////////////////////////////////////////////////////////////////////////////
 #define PROTOCOL_VERSION "0.4.020"
-#define SERVER_CONNETCTIONS 64
+// This is the maximum connections the server can have because no ids are reused.
+// (SIZE_MAX - CLIENT_BASE_ID)
+#define SERVER_CONNETCTIONS 4096
+static_assert(SIZE_MAX - CLIENT_BASE_ID >= SERVER_CONNETCTIONS, "To manny server connections allowed");
 
 #define TKBC_LOGGING
 #define TKBC_LOGGING_ERROR
@@ -19,13 +31,6 @@
 #include "../global/tkbc-utils.h"
 extern Env *env;
 extern Assets assets;
-
-#include <ctype.h>
-#include <errno.h>
-#include <math.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
