@@ -22,11 +22,11 @@ skystep_script {
     zero = ki.elements[0];
     one = ki.elements[1];
 
-    split_roll_demonstration(env, ki);
+    // split_roll_demonstration(env, ki);
     choreo(env, ki);
-    rotation_checkup_call(env, ki);
-    team_function_demonstration(env, ki);
-    angle_left_right_rotation(env, ki);
+    // rotation_checkup_call(env, ki);
+    // team_function_demonstration(env, ki);
+    // angle_left_right_rotation(env, ki);
 
     //////////////////////////////////////////////////////////////////////
     //
@@ -35,17 +35,17 @@ skystep_script {
     // center displacement is added to the move offset, and the MOVE_ADD handles
     // the full center animation while the tip rotation only affects the angle.
     //
-    script_begin("Combined tip rotation and move adding");
-    SET(
+    // script_begin("Combined tip rotation and move adding");
+    // SET(
 
-        KITE_MOVE_ADD(ID(zero), -kite.width, 0, rotation_duration),
-        KITE_MOVE_ADD(ID(one), kite.width, 0, rotation_duration),
+    //     KITE_MOVE_ADD(ID(zero), -kite.width, 0, rotation_duration),
+    //     KITE_MOVE_ADD(ID(one), kite.width, 0, rotation_duration),
 
-        KITE_TIP_ROTATION_ADD(ID(zero), 180, LEFT_TIP, rotation_duration),
-        KITE_TIP_ROTATION_ADD(ID(one), 180, LEFT_TIP, rotation_duration)
+    //     KITE_TIP_ROTATION_ADD(ID(zero), 180, LEFT_TIP, rotation_duration),
+    //     KITE_TIP_ROTATION_ADD(ID(one), 180, LEFT_TIP, rotation_duration)
 
-    );
-    script_end();
+    // );
+    // script_end();
     //////////////////////////////////////////////////////////////////////
     free(ki.elements);
 
@@ -167,48 +167,48 @@ skystep_script {
 
     script_end();
 
-    script_begin("Multi Set Example");
+    // script_begin("Multi Set Example");
 
-    SET(
+    // SET(
 
-        SET(KITE_TIP_ROTATION(ki, 180, RIGHT_TIP, 2)),
+    //     SET(KITE_TIP_ROTATION(ki, 180, RIGHT_TIP, 2)),
 
-        SET(KITE_ROTATION(ki, 90, 1), KITE_MOVE(ki, 100, 50, 3)),
+    //     SET(KITE_ROTATION(ki, 90, 1), KITE_MOVE(ki, 100, 50, 3)),
 
-        KITE_MOVE_ADD(ki, 10, 10, 1),
+    //     KITE_MOVE_ADD(ki, 10, 10, 1),
 
-        KITE_WAIT(0.5)
+    //     KITE_WAIT(0.5)
 
-    );
+    // );
 
-    SET(KITE_WAIT(1));
+    // SET(KITE_WAIT(1));
 
-    SET(
+    // SET(
 
-        KITE_MOVE(ID(zero), env->window_width / 2.0, env->window_height - kite.height - 500 - kite.width * 3, 0),
-        KITE_MOVE(ID(one), env->window_width / 2.0, env->window_height - kite.height - 500 - kite.width * 2, 0),
-        KITE_MOVE(ID(two), env->window_width / 2.0, env->window_height - kite.height - 500 - kite.width * 1, 0),
-        KITE_MOVE(ID(three), env->window_width / 2.0, env->window_height - kite.height - 500 - kite.width * 0, 0),
+    //     KITE_MOVE(ID(zero), env->window_width / 2.0, env->window_height - kite.height - 500 - kite.width * 3, 0),
+    //     KITE_MOVE(ID(one), env->window_width / 2.0, env->window_height - kite.height - 500 - kite.width * 2, 0),
+    //     KITE_MOVE(ID(two), env->window_width / 2.0, env->window_height - kite.height - 500 - kite.width * 1, 0),
+    //     KITE_MOVE(ID(three), env->window_width / 2.0, env->window_height - kite.height - 500 - kite.width * 0, 0),
 
-        KITE_ROTATION(ki, 0, 0)
+    //     KITE_ROTATION(ki, 0, 0)
 
-    );
+    // );
 
-    SET(
+    // SET(
 
-        TEAM_BOX_LEFT(ki, 300, move_duration, rotation_duration),
-        TEAM_DIAMOND_LEFT(ki, 300, move_duration, rotation_duration)
+    //     TEAM_BOX_LEFT(ki, 300, move_duration, rotation_duration),
+    //     TEAM_DIAMOND_LEFT(ki, 300, move_duration, rotation_duration)
 
-    );
-    script_end();
+    // );
+    // script_end();
 
-    // Refer to the already built scripts by name and play them in parallel
-    // inside a new script. Both referenced scripts drive the same kites, so
-    // they fight over them (the later one in the SET wins per frame); use
-    // disjoint kite groups to fly several scripts together cleanly.
-    script_begin("Combined");
-    SET(script_by_name("Split"), script_by_name("My Immortal"), KITE_WAIT(1));
-    script_end();
+    // // Refer to the already built scripts by name and play them in parallel
+    // // inside a new script. Both referenced scripts drive the same kites, so
+    // // they fight over them (the later one in the SET wins per frame); use
+    // // disjoint kite groups to fly several scripts together cleanly.
+    // script_begin("Combined");
+    // SET(script_by_name("Split"), script_by_name("My Immortal"), KITE_WAIT(1));
+    // script_end();
 
     free(ki.elements);
 }
