@@ -1050,19 +1050,6 @@ void tkbc_message_clientkites_write_to_send_msg_buffer(Client *client, bool over
  */
 void tkbc_client_prolog(Client *client) {
     tkbc_message_hello_write_to_send_msg_buffer(client);
-
-    Kite_State kite_state = tkbc_init_kite();
-    kite_state.kite_id = client->kite_id;
-    kite_state.is_active = true;
-    float r = (float) rand() / (float) RAND_MAX;
-    kite_state.kite->body_color = ColorFromHSV(r * 360, 0.6, (r + 3) / 4);
-    // A joining client stays hidden while the server executes at least one
-    // script (playing or paused); otherwise it joins the free-fly view like
-    // everyone else. Only the kites of the executing scripts are displayed.
-    if (tkbc_has_active_script_execution(env)) {
-        kite_state.is_active = false;
-    }
-    tkbc_kite_array_append(&env->kite_array, kite_state);
 }
 
 /**
@@ -1129,6 +1116,7 @@ bool tkbc_server_accept(int listening_socket) {
         tkbc_fprintf(stderr, "INFO", "CLIENT: " CLIENT_FMT " has connected.\n", CLIENT_ARG(client));
         tkbc_dap(&clients, client);
 
+        // TODO: Add a timer after which the client handshake has to be performed otherwise disconnect.
         tkbc_client_prolog(&clients.elements[clients.count - 1]);
     }
     return true;
@@ -1716,6 +1704,23 @@ bool tkbc_received_message_handler(Client *client) {
                                                      MESSAGE_HELLO_PASSED);
             tkbc_message_write_end(&client->send_msg_buffer, offset);
             client->handshake_passed = true;
+
+            // Moved out of tkbc_client_prolog to protect against dos attacks that just connect to the right IP and
+            // PORT and create there own kites without having passed the handshake.
+            {
+                Kite_State kite_state = tkbc_init_kite();
+                kite_state.kite_id = client->kite_id;
+                kite_state.is_active = true;
+                float r = (float) rand() / (float) RAND_MAX;
+                kite_state.kite->body_color = ColorFromHSV(r * 360, 0.6, (r + 3) / 4);
+                // A joining client stays hidden while the server executes at least one
+                // script (playing or paused); otherwise it joins the free-fly view like
+                // everyone else. Only the kites of the executing scripts are displayed.
+                if (tkbc_has_active_script_execution(env)) {
+                    kite_state.is_active = false;
+                }
+                tkbc_kite_array_append(&env->kite_array, kite_state);
+            }
 
             // Send every kite design this side knows before anything that can
             // reference one. The scripts and the kites below point at their
