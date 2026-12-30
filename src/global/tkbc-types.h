@@ -6,6 +6,7 @@
 #define TKBC_LOGGING_INFO
 #define TKBC_LOGGING_WARNING
 
+#include "../../external/orbit/orbit.h"
 #include "../../external/space/space.h"
 #include "../choreographer/tkbc-asset-handler.h"
 #include "raylib.h"
@@ -336,6 +337,11 @@ typedef struct {
     size_t count;          // The amount of elements in the array.
     size_t capacity;       // The complete allocated space for the array represented as
                            // the number of collection elements of the array type.
+    // O(1) kite_id -> elements[] slot index. Maintained by the kite array
+    // helpers in tkbc.c; disabled for auxiliary arrays (e.g. ghost_kites),
+    // where lookups are by target/source rather than by kite_id.
+    Orbit_HT(Id, size_t) id_index;
+    bool id_index_enabled;
 } Kite_States;             // The dynamic array that can hold kites and its corresponding
                            // state.
 

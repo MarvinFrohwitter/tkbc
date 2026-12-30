@@ -314,12 +314,7 @@ void tkbc_script_parser(Env *env) {
  * @return True if the given kite indies are valid, otherwise false.
  */
 bool tkbc_parsed_kis_is_in_env(Env *env, Index index) {
-    for (size_t i = 0; i < env->kite_array.count; ++i) {
-        if (env->kite_array.elements[i].kite_id == index) {
-            return true;
-        }
-    }
-    return false;
+    return tkbc_kite_array_find_by_id(&env->kite_array, index) != NULL;
 }
 
 /**

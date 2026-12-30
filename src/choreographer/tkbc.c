@@ -130,6 +130,7 @@ Env *tkbc_init_env(void) {
 
     tkbc_set_kite_defaults(env->vanilla_kite, true);
     env->kite_id_counter = 0;
+    env->kite_array.id_index_enabled = true;
     env->script_setup = true;
     env->window_width = tkbc_get_screen_width();
     env->window_height = tkbc_get_screen_height();
@@ -436,6 +437,99 @@ void tkbc_destroy_kite_array(Kite_States *kite_states) {
     }
     free(kite_states->elements);
     kite_states->elements = NULL;
+    orbit_free(&kite_states->id_index);
+    kite_states->id_index_enabled = false;
+}
+
+/**
+ * @brief Rebuilds the kite_id -> elements[] slot hash index from scratch.
+ * The first occurrence of an id wins, matching a linear scan from slot 0.
+ *
+ * @param kite_array The kite array whose index should be rebuilt.
+ */
+void tkbc_kite_array_index_rebuild(Kite_States *kite_array) {
+    if (!kite_array) {
+        return;
+    }
+    // orbit.h only frees through allocator.free; its default alloc has no
+    // matching free, so wire both explicitly to avoid leaking table memory.
+    if (!kite_array->id_index.allocator.free) {
+        kite_array->id_index.allocator.alloc = orbit_alloc;
+        kite_array->id_index.allocator.free = orbit_dealloc;
+    }
+    orbit_free(&kite_array->id_index);
+    for (size_t i = 0; i < kite_array->count; ++i) {
+        Id kite_id = kite_array->elements[i].kite_id;
+        if (orbit_get(&kite_array->id_index, kite_id) == NULL) {
+            orbit_put(&kite_array->id_index, kite_id, i);
+        }
+    }
+}
+
+/**
+ * @brief Appends a kite state to the array and keeps the id hash index in sync.
+ *
+ * @param kite_array The kite array to append to.
+ * @param state The kite state to append (its kite_id must already be set).
+ */
+void tkbc_kite_array_append(Kite_States *kite_array, Kite_State state) {
+    if (!kite_array) {
+        return;
+    }
+    if (kite_array->id_index_enabled && kite_array->id_index.count != kite_array->count) {
+        tkbc_kite_array_index_rebuild(kite_array);
+    }
+    tkbc_dap(kite_array, state);
+    if (kite_array->id_index_enabled) {
+        orbit_put(&kite_array->id_index, state.kite_id, kite_array->count - 1);
+    }
+}
+
+/**
+ * @brief Truncates the kite array to new_count and keeps the id hash index in sync.
+ *
+ * @param kite_array The kite array to truncate.
+ * @param new_count The number of elements to keep (must be <= kite_array->count).
+ */
+void tkbc_kite_array_truncate(Kite_States *kite_array, size_t new_count) {
+    if (!kite_array || new_count >= kite_array->count) {
+        return;
+    }
+    kite_array->count = new_count;
+    if (kite_array->id_index_enabled) {
+        tkbc_kite_array_index_rebuild(kite_array);
+    }
+}
+
+/**
+ * @brief Finds a kite state by id in O(1) using the hash index. For auxiliary
+ * arrays without an index (e.g. temporary bake states), or when raw appends
+ * made the index go out of sync, it falls back to a linear scan / rebuild.
+ *
+ * @param kite_array The kite array to search.
+ * @param kite_id The id to look up.
+ * @return The matching kite state, or NULL when no kite has that id.
+ */
+Kite_State *tkbc_kite_array_find_by_id(Kite_States *kite_array, Id kite_id) {
+    if (!kite_array || !kite_array->elements || kite_array->count == 0) {
+        return NULL;
+    }
+    if (!kite_array->id_index_enabled) {
+        for (size_t i = 0; i < kite_array->count; ++i) {
+            if (kite_array->elements[i].kite_id == kite_id) {
+                return &kite_array->elements[i];
+            }
+        }
+        return NULL;
+    }
+    if (kite_array->id_index.count != kite_array->count) {
+        tkbc_kite_array_index_rebuild(kite_array);
+    }
+    size_t *slot = orbit_get(&kite_array->id_index, kite_id);
+    if (!slot || *slot >= kite_array->count || kite_array->elements[*slot].kite_id != kite_id) {
+        return NULL;
+    }
+    return &kite_array->elements[*slot];
 }
 
 /**
@@ -464,6 +558,9 @@ void tkbc_remove_non_script_kites_except(Kite_States *kite_array, size_t kite_id
         kite_array->elements[kite_array->count - 1].kite = NULL;
         kite_array->count -= 1;
     }
+    if (kite_array->id_index_enabled) {
+        tkbc_kite_array_index_rebuild(kite_array);
+    }
 }
 
 /**
@@ -490,6 +587,9 @@ bool tkbc_remove_ordered_kite_from_list(Kite_States *kite_array, size_t kite_id)
             }
 
             kite_array->count -= 1;
+            if (kite_array->id_index_enabled) {
+                tkbc_kite_array_index_rebuild(kite_array);
+            }
             return true;
         }
     }
@@ -517,6 +617,12 @@ bool tkbc_remove_unordered_kite_from_list(Kite_States *kite_array, size_t kite_i
             free(kite_array->elements[kite_array->count - 1].kite);
             kite_array->elements[kite_array->count - 1].kite = NULL;
             kite_array->count -= 1;
+            if (kite_array->id_index_enabled) {
+                orbit_delete(&kite_array->id_index, kite_id);
+                if (i < kite_array->count) {
+                    orbit_put(&kite_array->id_index, kite_array->elements[i].kite_id, i);
+                }
+            }
             return true;
         }
     }
@@ -550,6 +656,9 @@ bool tkbc_kite_array_move(Kite_States *kite_array, size_t from_index, size_t to_
                 (from_index - to_index) * sizeof(*kite_array->elements));
     }
     kite_array->elements[to_index] = moved;
+    if (kite_array->id_index_enabled) {
+        tkbc_kite_array_index_rebuild(kite_array);
+    }
     return true;
 }
 
@@ -609,6 +718,9 @@ void tkbc_kite_array_apply_order(Kite_States *kite_array, const size_t *kite_ids
     memcpy(kite_array->elements, reordered, total * sizeof(*reordered));
     free(reordered);
     free(placed);
+    if (kite_array->id_index_enabled) {
+        tkbc_kite_array_index_rebuild(kite_array);
+    }
 }
 
 /**

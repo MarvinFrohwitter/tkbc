@@ -565,18 +565,18 @@ Kite_Ids tkbc_kite_array_generate(Env *env, size_t kite_count) {
     Kite_Ids ids = {0};
     size_t previous_count = env->kite_array.count;
     for (size_t i = 0; i < kite_count; ++i) {
-        tkbc_dap(&env->kite_array, tkbc_init_kite());
         // The id starts from 0.
         assert(env->kite_id_counter < CLIENT_BASE_ID);
         Id next_kite_id = env->kite_id_counter++;
-        Kite_State *state = &env->kite_array.elements[env->kite_array.count - 1];
-        state->kite_id = next_kite_id;
-        state->kite->body_color = tkbc_get_random_color();
-        state->is_script_kite = true;
+        Kite_State state = tkbc_init_kite();
+        state.kite_id = next_kite_id;
+        state.kite->body_color = tkbc_get_random_color();
+        state.is_script_kite = true;
         // Generation happens while a script is being built, so remember which
         // script this kite belongs to. This lets stale remote edits be rejected
         // after the view switches to another script.
-        state->owner_script_id = env->scratch_buf_script.id;
+        state.owner_script_id = env->scratch_buf_script.id;
+        tkbc_kite_array_append(&env->kite_array, state);
 
         // Record ownership on the script currently being built. Generated kites
         // are not necessarily referenced by a frame action (orphans), and

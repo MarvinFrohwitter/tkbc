@@ -305,7 +305,7 @@ bool tkbc_messages_script(Env *env, Message *reader, Client *client, bool *scrip
                 created.is_script_kite = true;
                 created.owner_script_id = scb_script->id;
                 created.kite->body_color = tkbc_get_random_color();
-                tkbc_dap(&env->kite_array, created);
+                tkbc_kite_array_append(&env->kite_array, created);
                 state = tkbc_get_kite_state_by_id(env, collected_id);
             }
             if (state) {

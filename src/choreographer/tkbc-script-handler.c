@@ -273,12 +273,8 @@ void tkbc_emit_frames_chain_as_blocks(Env *env, Frames *chain) {
  * @return A pointer to the requested kite or NULL if the kite doesn't exist.
  */
 Kite *tkbc_get_kite_by_id(Env *env, size_t id) {
-    for (size_t i = 0; i < env->kite_array.count; ++i) {
-        if (env->kite_array.elements[i].kite_id == id) {
-            return env->kite_array.elements[i].kite;
-        }
-    }
-    return NULL;
+    Kite_State *state = tkbc_kite_array_find_by_id(&env->kite_array, id);
+    return state ? state->kite : NULL;
 }
 
 /**
@@ -290,12 +286,7 @@ Kite *tkbc_get_kite_by_id(Env *env, size_t id) {
  * @return A pointer to the requested kite or NULL if the kite doesn't exist.
  */
 Kite_State *tkbc_get_kite_state_by_id(Env *env, size_t id) {
-    for (size_t i = 0; i < env->kite_array.count; ++i) {
-        if (env->kite_array.elements[i].kite_id == id) {
-            return &env->kite_array.elements[i];
-        }
-    }
-    return NULL;
+    return tkbc_kite_array_find_by_id(&env->kite_array, id);
 }
 
 /**
@@ -1966,7 +1957,7 @@ static void tkbc_ensure_script_kites_exist(Env *env, Script *script) {
         state.kite->old_angle = state.kite->angle;
 
         tkbc_fprintf(stderr, "WARNING", "Recreated missing script kite %zu.\n", id);
-        tkbc_dap(&env->kite_array, state);
+        tkbc_kite_array_append(&env->kite_array, state);
     }
 
     space_free_space(&temp_space);

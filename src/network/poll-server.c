@@ -950,7 +950,7 @@ void tkbc_client_prolog(Client *client) {
     if (tkbc_has_active_script_execution(env)) {
         kite_state.is_active = false;
     }
-    tkbc_dap(&env->kite_array, kite_state);
+    tkbc_kite_array_append(&env->kite_array, kite_state);
 }
 
 /**

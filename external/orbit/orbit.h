@@ -58,7 +58,7 @@
         __Satellite(key_type, value_type) * satellite_to_visit_next;                                                   \
                                                                                                                        \
         value_type default_value;                                                                                      \
-        __VA_OPT__(__VA_ARGS__;)                                                                                       \
+        __VA_ARGS__;                                                                                                   \
     }
 
 typedef Orbit_HT(void *, void *) Orbit_Generic_HT;
@@ -246,8 +246,8 @@ bool orbit__delete(Orbit_Generic_HT *ht, int (*key_compare)(const void *, const 
         if (!(ht)) {                                                                                                   \
             break;                                                                                                     \
         }                                                                                                              \
-        orbit__free_chain_nodes((Orbit_Generic_HT *) (ht), (ht)->elements, (ht)->capacity,                            \
-                                offsetof(typeof(*(ht)->elements), _next), sizeof(*(ht)->elements));                   \
+        orbit__free_chain_nodes((Orbit_Generic_HT *) (ht), (ht)->elements, (ht)->capacity,                             \
+                                offsetof(typeof(*(ht)->elements), _next), sizeof(*(ht)->elements));                    \
         memset((ht)->elements, 0, (ht)->capacity * sizeof(*(ht)->elements));                                           \
         if (default_value) {                                                                                           \
             for (size_t i = 0; i < (ht)->capacity; ++i) {                                                              \

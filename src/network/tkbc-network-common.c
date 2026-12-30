@@ -353,7 +353,7 @@ int tkbc_parse_single_kite_value(Message *reader, ssize_t kite_id, size_t *parse
         if (!tkbc_uuid_is_nil(parsed_owner_script_id)) {
             state.owner_script_id = parsed_owner_script_id;
         }
-        tkbc_dap(&env->kite_array, state);
+        tkbc_kite_array_append(&env->kite_array, state);
     }
 
 check:

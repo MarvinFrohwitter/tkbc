@@ -297,7 +297,7 @@ void tkbc_register_kite_from_values(size_t kite_id, float x, float y, float angl
     tkbc_assign_values_to_kitestate_from_source(&state, x, y, angle, color, texture_id, is_reversed, is_active,
                                                 is_script_kite, -1, 0, owner_script_id);
 
-    tkbc_dap(&env->kite_array, state);
+    tkbc_kite_array_append(&env->kite_array, state);
 }
 
 /**
@@ -334,7 +334,7 @@ void sending_script_handler(void) {
             free(env->kite_array.elements[i].kite);
             env->kite_array.elements[i].kite = NULL;
         }
-        env->kite_array.count = prev_kite_array_count;
+        tkbc_kite_array_truncate(&env->kite_array, prev_kite_array_count);
     }
 }
 
@@ -1288,7 +1288,7 @@ void tkbc_client_file_handler(void) {
             env->kite_array.elements[i].kite = NULL;
         }
 
-        env->kite_array.count = prev_kite_array_count;
+        tkbc_kite_array_truncate(&env->kite_array, prev_kite_array_count);
     }
 }
 
@@ -2001,7 +2001,7 @@ static void offline_creation(Env *env) {
     client.kite_id = s.kite_id;
     s.is_kite_input_handler_active = true;
     client_kite = *s.kite;
-    tkbc_dap(&env->kite_array, s);
+    tkbc_kite_array_append(&env->kite_array, s);
     offline_mode = true;
     loading.active = false;
 }
