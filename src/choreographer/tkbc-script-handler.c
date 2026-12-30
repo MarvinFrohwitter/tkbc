@@ -5869,7 +5869,7 @@ void tkbc_add_script(Env *env, Script script, bool evict_when_full) {
     }
 
     // This has to be twice as big as the default script amount to be able to remove the evict_when_full guard.
-#define threshold_max_scripts_in_memory 10
+#define threshold_max_scripts_in_memory SIZE_MAX
     if (evict_when_full && env->scripts.count >= threshold_max_scripts_in_memory) {
         Script *first_script = &env->scripts.elements[0];
         // NOTE: this is actually slow because every other script just be moved
