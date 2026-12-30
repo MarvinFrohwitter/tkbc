@@ -2,7 +2,7 @@
 #define TKBC_SERVERS_COMMON_H
 
 //////////////////////////////////////////////////////////////////////////////
-#define PROTOCOL_VERSION "0.4.019"
+#define PROTOCOL_VERSION "0.4.020"
 #define SERVER_CONNETCTIONS 64
 
 #define TKBC_LOGGING
@@ -72,6 +72,12 @@ typedef struct {
 
     size_t script_amount;
     bool handshake_passed;
+
+    // Count of currently queued MESSAGE_CLIENTKITES frames in send_msg_buffer
+    // that are NOT full snapshots of all active kites (overwrite_is_active=true
+    // or subset snapshots). While non-zero, unsent CLIENTKITES snapshots are not
+    // coalesced away. Reset to 0 whenever send_msg_buffer is fully drained.
+    size_t send_buf_special_clientkites;
 
     // The script kites this client currently controls. The server uses this to
     // tell a single controller (the original kite follows the updates) from

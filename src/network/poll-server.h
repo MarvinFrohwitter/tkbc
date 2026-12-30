@@ -51,6 +51,7 @@ bool tkbc_base_execution(void);
 
 void tkbc_message_clientkites(Message *t_message, Space *tspace, bool overwrite_is_active);
 void tkbc_message_clientkites_write_to_all_send_msg_buffers(bool overwrite_is_active);
+void tkbc_write_special_clientkites_to_all_send_msg_buffers(Message message);
 void tkbc_message_script_meta_data(Message *message, UUID script_id, size_t script_count, size_t frames_index,
                                    bool script_finished, float script_elapsed, float script_duration,
                                    bool times_valid, bool executing);

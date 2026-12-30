@@ -59,6 +59,19 @@ FDs fds = {0};
 // The elements ptr is allocated inside of the t_space.
 thread_local Message t_message = {0};
 
+// Last CLIENTKITES snapshot broadcast for each overwrite_is_active mode, heap
+// allocated. Used to skip fan-out on ticks where no kite data changed (e.g.
+// during script holds). Invalidated whenever other kite-affecting messages are
+// sent or received between ticks.
+// TODO: Add a space allocator to this instead of realloc.
+static Message last_clientkites_broadcast[2] = {0};
+static bool last_clientkites_broadcast_valid[2] = {0};
+
+static void tkbc_server_invalidate_clientkites_broadcast_cache(void) {
+    last_clientkites_broadcast_valid[0] = false;
+    last_clientkites_broadcast_valid[1] = false;
+}
+
 // A message handler may decide that another client must be disconnected.
 // Deferring the shutdown keeps client-array iteration safe.
 static int pending_shutdown_client_fds[SERVER_CONNETCTIONS];
@@ -596,6 +609,10 @@ void tkbc_write_to_send_msg_buffer(Client *client, Message message) {
  * @param message The message that should be send to the given clients.
  */
 void tkbc_write_to_all_send_msg_buffers(Message message) {
+    if (message.count > sizeof(uint32_t) && message.elements != NULL &&
+        (uint8_t) message.elements[sizeof(uint32_t)] != MESSAGE_CLIENTKITES) {
+        tkbc_server_invalidate_clientkites_broadcast_cache();
+    }
     bool handshake_only = tkbc_server_message_batch_allowed_before_handshake(&message);
     for (size_t i = 0; i < clients.count; ++i) {
         if (!clients.elements[i].handshake_passed && !handshake_only) {
@@ -618,6 +635,10 @@ void tkbc_write_to_all_send_msg_buffers(Message message) {
  * @param fd The file descriptor where the message should not be send to.
  */
 void tkbc_write_to_all_send_msg_buffers_except(Message message, int fd) {
+    if (message.count > sizeof(uint32_t) && message.elements != NULL &&
+        (uint8_t) message.elements[sizeof(uint32_t)] != MESSAGE_CLIENTKITES) {
+        tkbc_server_invalidate_clientkites_broadcast_cache();
+    }
     bool handshake_only = tkbc_server_message_batch_allowed_before_handshake(&message);
     for (size_t i = 0; i < clients.count; ++i) {
         if (clients.elements[i].socket_id != fd) {
@@ -915,6 +936,98 @@ void tkbc_message_clientkites(Message *t_message, Space *tspace, bool overwrite_
 }
 
 /**
+ * @brief Queues a MESSAGE_CLIENTKITES frame for one client, coalescing away
+ * superseded unsent periodic snapshots when the client cannot keep up.
+ *
+ * A CLIENTKITES snapshot is absolute state for the kites it carries, so when
+ * the socket backs up, older unsent periodic snapshots only add latency and
+ * memory/CPU load. Compaction never touches bytes before send_msg_buffer.i
+ * (already handed to the socket, including the prefix of a partially sent
+ * frame). Special snapshots (overwrite_is_active=true or subset snapshots)
+ * are never coalesced.
+ *
+ * @param client The client that should receive the message.
+ * @param message The complete serialized CLIENTKITES message frame.
+ * @param special True when this snapshot must not be coalesced.
+ */
+static void tkbc_write_clientkites_to_client_buffer(Client *client, Message message, bool special) {
+    Message *buf = &client->send_msg_buffer;
+
+    if (buf->count <= buf->i) {
+        buf->count = 0;
+        buf->i = 0;
+        client->send_buf_special_clientkites = 0;
+    }
+
+    if (!client->handshake_passed) {
+        // Pre-handshake CLIENTKITES is dropped by the filter below.
+        tkbc_write_to_send_msg_buffer(client, message);
+        return;
+    }
+
+    if (special) {
+        client->send_buf_special_clientkites++;
+        tkbc_write_to_send_msg_buffer(client, message);
+        return;
+    }
+
+    if (client->send_buf_special_clientkites == 0 && buf->count > 0) {
+        // Every queued CLIENTKITES frame is now a periodic full snapshot of all
+        // active kites, so all unsent ones are superseded by the new frame.
+        size_t pos = 0;
+        size_t write_pos = 0;
+        while (pos + sizeof(uint32_t) <= buf->count) {
+            uint32_t payload_size;
+            memcpy(&payload_size, buf->elements + pos, sizeof(payload_size));
+            size_t total = sizeof(uint32_t) + (size_t) payload_size;
+            if (total <= sizeof(uint32_t) || pos + total > buf->count) {
+                break;
+            }
+            if (pos < buf->i) {
+                // Fully sent or partially sent: keep untouched in place.
+                write_pos = pos + total;
+                pos += total;
+                continue;
+            }
+            uint8_t kind = (uint8_t) buf->elements[pos + sizeof(uint32_t)];
+            if (kind != MESSAGE_CLIENTKITES) {
+                if (write_pos != pos) {
+                    memmove(buf->elements + write_pos, buf->elements + pos, total);
+                }
+                write_pos += total;
+            }
+            pos += total;
+        }
+        if (pos < buf->count) {
+            size_t tail = buf->count - pos;
+            if (write_pos != pos) {
+                memmove(buf->elements + write_pos, buf->elements + pos, tail);
+            }
+            write_pos += tail;
+        }
+        buf->count = write_pos;
+    }
+
+    tkbc_write_to_send_msg_buffer(client, message);
+}
+
+/**
+ * @brief Broadcasts a non-periodic/subset MESSAGE_CLIENTKITES frame that must
+ * not be coalesced away by periodic snapshots (e.g. generated kite positions).
+ *
+ * @param message The complete serialized CLIENTKITES message.
+ */
+void tkbc_write_special_clientkites_to_all_send_msg_buffers(Message message) {
+    for (size_t i = 0; i < clients.count; ++i) {
+        Client *client = &clients.elements[i];
+        if (!client->handshake_passed) {
+            continue;
+        }
+        tkbc_write_clientkites_to_client_buffer(client, message, true);
+    }
+}
+
+/**
  * @brief The function constructs and send the message CLIENTKITES that
  * contain all the data from the current registered kites.
  *
@@ -924,7 +1037,7 @@ void tkbc_message_clientkites(Message *t_message, Space *tspace, bool overwrite_
  */
 void tkbc_message_clientkites_write_to_send_msg_buffer(Client *client, bool overwrite_is_active) {
     tkbc_message_clientkites(&t_message, space_get_tspace(), overwrite_is_active);
-    tkbc_write_to_send_msg_buffer(client, t_message);
+    tkbc_write_clientkites_to_client_buffer(client, t_message, overwrite_is_active);
 
     tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
 }
@@ -1098,6 +1211,9 @@ bool tkbc_sockets_read(Client *client) {
     }
 
     assert(n != -1);
+    // New client traffic may modify kite states; next tick must broadcast again
+    // even if the periodic snapshot matches a previously cached one.
+    tkbc_server_invalidate_clientkites_broadcast_cache();
     recv_buffer->count += n;
     return true;
 }
@@ -1168,6 +1284,9 @@ static void tkbc_server_prune_send_buffer_for_handshake(Client *client) {
 int tkbc_socket_write(Client *client) {
     tkbc_server_prune_send_buffer_for_handshake(client);
     if (client->send_msg_buffer.count <= client->send_msg_buffer.i) {
+        client->send_msg_buffer.count = 0;
+        client->send_msg_buffer.i = 0;
+        client->send_buf_special_clientkites = 0;
         return 0;
     }
     size_t length = BUFFER_CAPACITY;
@@ -1323,8 +1442,55 @@ void tkbc_socket_handling(void) {
  * is_active and so all kites get treated as active.
  */
 void tkbc_message_clientkites_write_to_all_send_msg_buffers(bool overwrite_is_active) {
+    // Without any client that has passed the handshake, nobody receives the
+    // snapshot. Skip building it so is_texture_new flags are not cleared for
+    // textures no client has received yet.
+    size_t recipients = 0;
+    for (size_t i = 0; i < clients.count; ++i) {
+        if (clients.elements[i].handshake_passed) {
+            recipients++;
+        }
+    }
+    if (recipients == 0) {
+        return;
+    }
+
     tkbc_message_clientkites(&t_message, space_get_tspace(), overwrite_is_active);
-    tkbc_write_to_all_send_msg_buffers(t_message);
+
+    size_t slot = overwrite_is_active ? 1 : 0;
+    Message *cache = &last_clientkites_broadcast[slot];
+    if (last_clientkites_broadcast_valid[slot] && cache->count == t_message.count && t_message.count > 0 &&
+        memcmp(cache->elements, t_message.elements, t_message.count) == 0) {
+        // Identical to the last broadcast and no other kite message was sent in
+        // between: clients already hold this exact state.
+        tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
+        return;
+    }
+
+    // Broadcast directly (bypassing tkbc_write_to_all_send_msg_buffers so the
+    // unchanged-check cache is not invalidated by its own CLIENTKITES frame).
+    for (size_t i = 0; i < clients.count; ++i) {
+        Client *client = &clients.elements[i];
+        if (!client->handshake_passed) {
+            continue;
+        }
+        tkbc_write_clientkites_to_client_buffer(client, t_message, overwrite_is_active);
+    }
+
+    if (t_message.count > 0) {
+        char *copy = (char *) realloc(cache->elements, t_message.count);
+        if (copy != NULL) {
+            memcpy(copy, t_message.elements, t_message.count);
+            cache->elements = copy;
+            cache->count = t_message.count;
+            cache->capacity = t_message.count;
+            last_clientkites_broadcast_valid[slot] = true;
+        } else {
+            last_clientkites_broadcast_valid[slot] = false;
+        }
+    } else {
+        last_clientkites_broadcast_valid[slot] = false;
+    }
 
     tkbc_reset_space_and_null_message(space_get_tspace(), &t_message);
 }
@@ -2443,6 +2609,10 @@ void exit_handler() {
 
     free(clients.elements);
     free(fds.elements);
+    free(last_clientkites_broadcast[0].elements);
+    free(last_clientkites_broadcast[1].elements);
+    last_clientkites_broadcast[0].elements = NULL;
+    last_clientkites_broadcast[1].elements = NULL;
     space_free_tspace();
 
     tkbc_destroy_env(env);

@@ -457,7 +457,9 @@ bool tkbc_messages_script(Env *env, Message *reader, Client *client, bool *scrip
                     tkbc_message_append_kite(kite_state, &t_message, space_get_tspace());
                 }
                 tkbc_message_write_end(&t_message, offset);
-                tkbc_write_to_all_send_msg_buffers(t_message);
+                // Subset snapshot for the newly generated kites: never coalesce
+                // away periodic full snapshots against it.
+                tkbc_write_special_clientkites_to_all_send_msg_buffers(t_message);
             }
         }
         space_reset_tspace();
