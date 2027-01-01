@@ -77,6 +77,7 @@ typedef struct {
 
     size_t script_amount;
     bool handshake_passed;
+    double connected_time;
 
     // Count of currently queued MESSAGE_CLIENTKITES frames in send_msg_buffer
     // that are NOT full snapshots of all active kites (overwrite_is_active=true

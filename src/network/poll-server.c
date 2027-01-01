@@ -55,6 +55,7 @@
 
 #define MAX_BUFFER_CAPACITY 1024 * 1024
 #define BUFFER_CAPACITY 1024 * 1024
+#define HANDSHAKE_TIMEOUT_SECONDS (5.0 * 60.0)
 static Sockets server_sockets;
 Env *env = {0};
 Clients clients = {0};
@@ -1112,6 +1113,7 @@ bool tkbc_server_accept(int listening_socket) {
             .client_address = client_address,
             .client_address_length = address_length,
             .handshake_passed = false,
+            .connected_time = tkbc_get_time(),
         };
 
         space_init_capacity(&client.send_msg_buffer_space, BUFFER_CAPACITY);
@@ -1120,7 +1122,6 @@ bool tkbc_server_accept(int listening_socket) {
         tkbc_fprintf(stderr, "INFO", "CLIENT: " CLIENT_FMT " has connected.\n", CLIENT_ARG(client));
         tkbc_dap(&clients, client);
 
-        // TODO: Add a timer after which the client handshake has to be performed otherwise disconnect.
         tkbc_client_prolog(&clients.elements[clients.count - 1]);
     }
     return true;
@@ -2461,6 +2462,17 @@ int main(int argc, char *argv[]) {
         // Handle messages
         for (size_t i = 0; i < clients.count;) {
             int cur_fd = clients.elements[i].socket_id;
+
+            // Disconnect clients that never completed the handshake in time.
+            if (!clients.elements[i].handshake_passed) {
+                double now = tkbc_get_time();
+                if (now - clients.elements[i].connected_time > HANDSHAKE_TIMEOUT_SECONDS) {
+                    tkbc_fprintf(stderr, "INFO", "CLIENT: " CLIENT_FMT " handshake timeout, disconnecting.\n",
+                                 CLIENT_ARG(clients.elements[i]));
+                    tkbc_server_shutdown_client(clients.elements[i], false);
+                    continue;  // swap-remove placed the next candidate at i
+                }
+            }
 
             if (!tkbc_received_message_handler(&clients.elements[i])) {
                 Client *cur = tkbc_get_client_by_fd(cur_fd);
