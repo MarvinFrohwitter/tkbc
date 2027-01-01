@@ -2336,10 +2336,26 @@ UUID tkbc_find_script_owner_for_kite(Env *env, size_t kite_id) {
     if (!env) {
         return tkbc_uuid_nil();
     }
+    // Fast path: the owned kite ids are the authoritative ownership set
+    // and are recorded by every creation path (API generation, network
+    // receive, live script creation). Scanning them needs no allocation
+    // and no traversal of the script's frames. This lookup runs per kite
+    // per frame from the timeline input sync, so the full collection
+    // below must not be the common case.
+    for (size_t i = 0; i < env->scripts.count; ++i) {
+        if (tkbc_contains_id(env->scripts.elements[i].owned_kite_ids, kite_id)) {
+            return env->scripts.elements[i].id;
+        }
+    }
+    // Legacy fallback for scripts built without an owned set (e.g. by
+    // hand in tests): collect every referenced kite id from their frames.
     Space temp_space = {0};
     Kite_Ids kite_ids = {0};
     UUID owner = tkbc_uuid_nil();
     for (size_t i = 0; i < env->scripts.count; ++i) {
+        if (env->scripts.elements[i].owned_kite_ids.count > 0) {
+            continue;
+        }
         kite_ids.count = 0;
         tkbc_collect_script_kite_ids(&temp_space, &env->scripts.elements[i], &kite_ids);
         if (tkbc_contains_id(kite_ids, kite_id)) {
@@ -3197,21 +3213,51 @@ size_t tkbc_upscale_step_count(float duration, float fps) {
  * @param elapsed Receives the seconds before frames_index. May be NULL.
  * @param duration Receives the total script seconds. May be NULL.
  */
+/**
+ * @brief Drops the cached timeline prefix sums so the next timeline query
+ * rebuilds them from the script's current blocks.
+ *
+ * Called whenever a script's blocks are replaced in place (same Script
+ * object, new block array), where the elements/count key alone could
+ * alias a previous array after arena reuse.
+ *
+ * @param script The script whose timeline cache is invalidated.
+ */
+static void tkbc_script_invalidate_timeline_cache(Script *script) {
+    if (!script) {
+        return;
+    }
+    script->timeline_prefix = NULL;
+    script->timeline_prefix_elements = NULL;
+    script->timeline_prefix_count = 0;
+}
+
 void tkbc_script_timeline_times(const Script *script, size_t frames_index, float *elapsed, float *duration) {
     float before = 0.0f;
     float total = 0.0f;
 
-    if (script) {
-        for (size_t i = 0; i < script->count; ++i) {
-            float block_duration = tkbc_original_duration_across_frames_collection(&script->elements[i]);
-            total += block_duration;
-            if (i < frames_index) {
-                before += block_duration;
+    if (script && script->count > 0) {
+        // The UI (and the server meta broadcast) ask for the elapsed/total
+        // times every frame; re-summing every block and leaf those times
+        // is O(script size) per query. Prefix sums over the blocks are
+        // built once and reused until the block array is replaced.
+        Script *mutable_script = (Script *) script;
+        if (mutable_script->timeline_prefix == NULL ||
+            mutable_script->timeline_prefix_elements != script->elements ||
+            mutable_script->timeline_prefix_count != script->count) {
+            float *prefix = (float *) space_calloc(&mutable_script->space, script->count + 1, sizeof(float));
+            float running = 0.0f;
+            for (size_t i = 0; i < script->count; ++i) {
+                prefix[i] = running;
+                running += tkbc_original_duration_across_frames_collection(&script->elements[i]);
             }
+            prefix[script->count] = running;
+            mutable_script->timeline_prefix = prefix;
+            mutable_script->timeline_prefix_elements = script->elements;
+            mutable_script->timeline_prefix_count = script->count;
         }
-        if (frames_index >= script->count) {
-            before = total;
-        }
+        total = mutable_script->timeline_prefix[script->count];
+        before = frames_index >= script->count ? total : mutable_script->timeline_prefix[frames_index];
     }
 
     if (elapsed) {
@@ -3454,6 +3500,7 @@ bool tkbc_script_splice_frames(Env *env, UUID script_id, const Script_Insertion 
     script->elements = blocks;
     script->count = w;
     script->capacity = w;
+    tkbc_script_invalidate_timeline_cache(script);
     script->original_elements = blocks;
     script->original_count = w;
     script->original_capacity = w;
@@ -4431,6 +4478,7 @@ void tkbc_upscale_script(Env *env, Space *tspace, Script *script, float fps) {
     script->elements = upscaled.elements;
     script->count = upscaled.count;
     script->capacity = upscaled.capacity;
+    tkbc_script_invalidate_timeline_cache(script);
     for (size_t i = 0; i < script->count; ++i) {
         script->elements[i].frames_index = i;
     }
@@ -5483,6 +5531,7 @@ void tkbc_live_editor_apply_actions(Env *env) {
             script->capacity = script->original_capacity;
             script->internal_redirect = true;
         }
+        tkbc_script_invalidate_timeline_cache(script);
         space_reset_space(&script->upscale_space);
         editor->actions_changed = false;
     }
@@ -5605,6 +5654,7 @@ void tkbc_live_editor_apply_actions(Env *env) {
     script->elements = blocks;
     script->count = new_count;
     script->capacity = new_count;
+    tkbc_script_invalidate_timeline_cache(script);
     script->original_elements = blocks;
     script->original_count = new_count;
     script->original_capacity = new_count;

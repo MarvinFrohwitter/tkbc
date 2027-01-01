@@ -525,6 +525,12 @@ typedef struct {
     Kite_Ids owned_kite_ids;  // Kites generated for this script. Authoritative ownership set used for activation,
                               // serialization and deletion. Positions are only geometry, never ownership.
 
+    float *timeline_prefix;              // Cached per-block start-time prefix sums for
+                                         // tkbc_script_timeline_times(), owned by space.
+                                         // Valid only for timeline_prefix_elements/count.
+    Frames *timeline_prefix_elements;    // The elements array the prefix sums were built from.
+    size_t timeline_prefix_count;        // The block count the prefix sums were built from.
+
     bool internal_redirect;  // Indicates if the original_elements are currently pointing at elements. This can be the
                              // case if no upscaling has happened jet.
     bool was_send;           // Indicates if this script was already send to a server.
