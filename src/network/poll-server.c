@@ -15,6 +15,10 @@
 #include "../../external/orbit/orbit.h"
 #undef ORBIT_IMPLEMENTATION
 
+#define PROFILER_IMPLEMENTATION
+#include "../../external/profiler/profiler.h"
+#undef PROFILER_IMPLEMENTATION
+
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>

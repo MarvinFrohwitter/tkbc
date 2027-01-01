@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../external/profiler/profiler.h"
 #include "../global/tkbc-types.h"
 #include "../global/tkbc-utils.h"
 #include "raylib.h"
@@ -279,7 +280,265 @@ void tkbc_draw_original_view(Env *env) {
  *
  * @param env The global state of the application.
  */
+/**
+ * @brief Draws the profiler overlay in the top-left corner: zones sorted by
+ * average time (descending), each with a bar scaled to the slowest zone and
+ * colored by severity, plus avg/last/max ms and the call count. Stats decay
+ * smoothly every second while shown; see profiler.h.
+ *
+ * @param env The global state of the application (font).
+ */
+/**
+ * @brief Formats a millisecond value with adaptive precision: sub-millisecond
+ * zones keep 3 decimals instead of collapsing to 0.00, large values drop
+ * decimals they no longer need (e.g. 0.123 / 1.23 / 12.3 / 123).
+ *
+ * @param buf Destination buffer.
+ * @param size Destination buffer size.
+ * @param ms The value to format.
+ */
+static void tkbc_profiler_format_ms(char *buf, size_t size, double ms) {
+    if (ms < 1.0) {
+        snprintf(buf, size, "%.3f", ms);
+    } else if (ms < 10.0) {
+        snprintf(buf, size, "%.2f", ms);
+    } else if (ms < 100.0) {
+        snprintf(buf, size, "%.1f", ms);
+    } else {
+        snprintf(buf, size, "%.0f", ms);
+    }
+}
+
+static void tkbc_ui_draw_profiler(Env *env) {
+    if (!tkbc_profiler_is_enabled()) {
+        return;
+    }
+    tkbc_profiler_update();
+
+    // Compact to zones that recorded calls in this window, then sort by
+    // average time so the hottest zone is always on top.
+    Tkbc_Prof_Stat stats[64];
+    size_t count = tkbc_profiler_get_stats(stats, 64);
+    size_t shown = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (stats[i].calls > 0) {
+            stats[shown++] = stats[i];
+        }
+    }
+    for (size_t i = 1; i < shown; ++i) {
+        Tkbc_Prof_Stat key = stats[i];
+        size_t j = i;
+        while (j > 0 && stats[j - 1].avg_ms < key.avg_ms) {
+            stats[j] = stats[j - 1];
+            j -= 1;
+        }
+        stats[j] = key;
+    }
+
+    const size_t max_rows = 20;
+    size_t rows = shown < max_rows ? shown : max_rows;
+
+    const float font_size = 15.0f;
+    const float spacing = 1.0f;
+    const float padding = 10.0f;
+    const float name_width = 195.0f;
+    const float bar_width = 110.0f;
+    const float column_gap = 12.0f;
+    const float title_height = font_size + 8.0f;
+    const float line_height = font_size + 5.0f;
+
+    // Fixed panel width: deriving it from the current numbers made the
+    // background resize (flicker) whenever a value changed width. The
+    // height follows the number of currently visible zones (capped at
+    // max_rows, beyond which the list scrolls); with decayed stats zones
+    // fade in/out smoothly instead of popping at a hard reset.
+    const float panel_width = 700.0f;
+    size_t height_rows = shown < max_rows ? shown : max_rows;
+    if (height_rows == 0) {
+        height_rows = 1;
+    }
+    const float panel_height =
+        padding * 2.0f + title_height + 6.0f + line_height * (float) (1 + height_rows + 1);
+
+    // The panel can be dragged around by its title bar.
+    static float panel_x = 10.0f;
+    static float panel_y = 36.0f;
+    static bool dragging = false;
+    static Vector2 drag_offset = {0};
+    Vector2 mouse = GetMousePosition();
+    Rectangle title_bar = {panel_x, panel_y, panel_width, padding + title_height};
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(mouse, title_bar)) {
+        dragging = true;
+        drag_offset = (Vector2){mouse.x - panel_x, mouse.y - panel_y};
+    }
+    if (dragging && !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+        dragging = false;
+    }
+    if (dragging) {
+        panel_x = mouse.x - drag_offset.x;
+        panel_y = mouse.y - drag_offset.y;
+    }
+    float max_x = fmaxf(0.0f, (float) env->window_width - panel_width);
+    float max_y = fmaxf(0.0f, (float) env->window_height - panel_height);
+    panel_x = fminf(fmaxf(panel_x, 0.0f), max_x);
+    panel_y = fminf(fmaxf(panel_y, 0.0f), max_y);
+    if (dragging) {
+        SetMouseCursor(MOUSE_CURSOR_RESIZE_ALL);
+    } else if (CheckCollisionPointRec(mouse, title_bar)) {
+        SetMouseCursor(MOUSE_CURSOR_POINTING_HAND);
+    } else {
+        SetMouseCursor(MOUSE_CURSOR_DEFAULT);
+    }
+
+    // Zone list scrolling uses the shared app scrollbar widget (see the
+    // tkbc_scrollbar call before the row loop), with this persistent offset.
+    static Scrollbar profiler_scrollbar = {0};
+    static size_t profiler_top = 0;
+
+    float x = panel_x + padding;
+    float y = panel_y + padding;
+    const float roundness = 0.08f;
+
+    // Title strip (the drag handle) is darker than the rest of the panel.
+    // Both areas are drawn as the same full-panel rounded rect (identical
+    // corner radius top and bottom), with the body color clipped by a
+    // scissor to below the divider: a separate strip rect would get a
+    // different absolute radius (raylib scales rounding by rect height)
+    // and its corners would poke out of the panel curve.
+    float divider_y = panel_y + padding + title_height - 4.0f;
+    DrawRectangleRounded((Rectangle){panel_x, panel_y, panel_width, panel_height}, roundness, 10,
+                         CLITERAL(Color){0, 0, 0, 205});
+    BeginScissorMode((int) panel_x, (int) divider_y, (int) panel_width,
+                     (int) (panel_y + panel_height - divider_y));
+    DrawRectangleRounded((Rectangle){panel_x, panel_y, panel_width, panel_height}, roundness, 10,
+                         CLITERAL(Color){0, 0, 0, 150});
+    EndScissorMode();
+    DrawRectangleRoundedLinesEx((Rectangle){panel_x, panel_y, panel_width, panel_height}, roundness, 10, 1.0f,
+                                TKBC_UI_TEAL_ALPHA);
+
+    DrawTextEx(env->font, "PROFILER", (Vector2){x, y}, font_size + 1.0f, spacing, TKBC_UI_TEAL);
+    char hint[32] = {0};
+    snprintf(hint, sizeof(hint), "%zu zones", shown);
+    Vector2 hint_size = MeasureTextEx(env->font, hint, font_size, spacing);
+    DrawTextEx(env->font, hint, (Vector2){x + panel_width - padding * 2.0f - hint_size.x, y}, font_size, spacing,
+               TKBC_UI_LIGHTGRAY);
+    y += title_height - 4.0f;
+    DrawLineEx((Vector2){x, y}, (Vector2){x + panel_width - padding * 2.0f, y}, 1.0f, TKBC_UI_TEAL_ALPHA);
+    y += 6.0f;
+
+    // Fixed value columns: header labels and row values are right-aligned
+    // per column, and the separators are vertical lines at fixed x, so the
+    // columns stay aligned regardless of the proportional font. The rows
+    // themselves only carry numbers.
+    const float col_widths[3] = {78.0f, 78.0f, 84.0f};
+    const float col_gap_x = 10.0f;
+    float col_x[4] = {0};
+    col_x[0] = x + name_width + column_gap + bar_width + column_gap;
+    for (size_t c = 1; c < 4; ++c) {
+        col_x[c] = col_x[c - 1] + col_widths[c - 1] + col_gap_x;
+    }
+    const char *labels[3] = {"avg ms", "last ms", "max ms"};
+    for (size_t c = 0; c < 3; ++c) {
+        float tw = MeasureTextEx(env->font, labels[c], font_size, spacing).x;
+        DrawTextEx(env->font, labels[c], (Vector2){col_x[c] + col_widths[c] - tw, y}, font_size, spacing,
+                   TKBC_UI_LIGHTGRAY);
+    }
+    DrawTextEx(env->font, "calls", (Vector2){col_x[3], y}, font_size, spacing, TKBC_UI_LIGHTGRAY);
+    y += line_height;
+    float rows_start_y = y;
+    float rows_bottom = rows_start_y + line_height * (float) height_rows;
+    for (size_t c = 0; c < 3; ++c) {
+        float sep_x = col_x[c] + col_widths[c] + col_gap_x / 2.0f;
+        DrawLineEx((Vector2){sep_x, rows_start_y - line_height - 2.0f}, (Vector2){sep_x, rows_bottom - 2.0f}, 1.0f,
+                   ColorAlpha(TKBC_UI_WHITE, 0.25f));
+    }
+
+    if (rows == 0) {
+        DrawTextEx(env->font, "no zones recorded yet", (Vector2){x, y}, font_size, spacing, TKBC_UI_LIGHTGRAY);
+        return;
+    }
+
+    // Shared app scrollbar: click/drag the handle, click-hold the empty
+    // track to keep scrolling that way, or use the wheel over the list.
+    // Updates profiler_top, which the rows below are drawn from.
+    {
+        Rectangle rows_area = {panel_x, rows_start_y, panel_width, line_height * (float) height_rows};
+        tkbc_scrollbar(&profiler_scrollbar, rows_area, (size_t) line_height, shown, rows, &profiler_top);
+    }
+
+    // Formatted after the scrollbar update so texts and names use the
+    // same scroll offset within this frame.
+    char col_texts[20][3][24] = {0};
+    for (size_t i = 0; i < rows; ++i) {
+        char avg[16] = {0};
+        char last[16] = {0};
+        char max[16] = {0};
+        tkbc_profiler_format_ms(avg, sizeof(avg), stats[profiler_top + i].avg_ms);
+        tkbc_profiler_format_ms(last, sizeof(last), stats[profiler_top + i].last_ms);
+        tkbc_profiler_format_ms(max, sizeof(max), stats[profiler_top + i].max_ms);
+        snprintf(col_texts[i][0], sizeof(col_texts[i][0]), "%s ms", avg);
+        snprintf(col_texts[i][1], sizeof(col_texts[i][1]), "%s ms", last);
+        snprintf(col_texts[i][2], sizeof(col_texts[i][2]), "%s ms", max);
+    }
+
+    double max_avg = stats[0].avg_ms;
+    for (size_t i = 0; i < rows; ++i) {
+        size_t idx = profiler_top + i;
+        if (i % 2 == 0) {
+            // Row boxes end before the scrollbar (plus a small gap).
+            DrawRectangleRounded((Rectangle){x, y - 1.0f,
+                                             panel_width - padding * 2.0f - profiler_scrollbar.base.width - 4.0f,
+                                             line_height - 2.0f},
+                                 roundness, 10, ColorAlpha(TKBC_UI_WHITE, 0.06f));
+        }
+        DrawTextEx(env->font, stats[idx].name, (Vector2){x, y}, font_size, spacing, TKBC_UI_WHITE);
+
+        float bar_x = x + name_width + column_gap;
+        DrawRectangleRounded((Rectangle){bar_x, y + 2.0f, bar_width, font_size - 5.0f}, roundness, 10,
+                             CLITERAL(Color){70, 70, 70, 200});
+        if (max_avg > 0.0 && stats[idx].avg_ms > 0.0) {
+            float fill = bar_width * (float) (stats[idx].avg_ms / max_avg);
+            if (fill < 2.0f) {
+                fill = 2.0f;
+            }
+            Color bar_color = TKBC_UI_TEAL;
+            if (stats[idx].avg_ms >= 8.0) {
+                bar_color = TKBC_UI_RED;
+            } else if (stats[idx].avg_ms >= 4.0) {
+                bar_color = ORANGE;
+            } else if (stats[idx].avg_ms >= 1.0) {
+                bar_color = YELLOW;
+            }
+            DrawRectangleRounded((Rectangle){bar_x, y + 2.0f, fill, font_size - 5.0f}, roundness, 10, bar_color);
+        }
+
+        for (size_t c = 0; c < 3; ++c) {
+            float tw = MeasureTextEx(env->font, col_texts[i][c], font_size, spacing).x;
+            DrawTextEx(env->font, col_texts[i][c], (Vector2){col_x[c] + col_widths[c] - tw, y}, font_size, spacing,
+                       TKBC_UI_WHITE);
+        }
+        char calls_buf[32] = {0};
+        snprintf(calls_buf, sizeof(calls_buf), "x%llu", stats[idx].calls);
+        DrawTextEx(env->font, calls_buf, (Vector2){col_x[3], y}, font_size, spacing, TKBC_UI_WHITE);
+        y += line_height;
+    }
+
+    // Footer at the fixed bottom slot of the reserved row area, so its
+    // position does not jump when zones enter/leave the visible set.
+    float footer_y = rows_start_y + line_height * (float) height_rows;
+    if (shown > max_rows) {
+        char range[64] = {0};
+        snprintf(range, sizeof(range), "zones %zu-%zu of %zu (scroll)", profiler_top + 1, profiler_top + rows,
+                 shown);
+        DrawTextEx(env->font, range, (Vector2){x, footer_y}, font_size, spacing, TKBC_UI_LIGHTGRAY);
+    } else {
+        DrawTextEx(env->font, "drag title bar to move", (Vector2){x, footer_y}, font_size, spacing,
+                   TKBC_UI_LIGHTGRAY);
+    }
+}
+
 void tkbc_draw_ui(Env *env) {
+    Tkbc_Prof_Token prof = tkbc_profiler_begin("draw ui");
     env->window_height = tkbc_get_screen_height();
     env->window_width = tkbc_get_screen_width();
 
@@ -327,6 +586,7 @@ void tkbc_draw_ui(Env *env) {
         !(env->menus_interaction || env->keymaps_interaction)) {
         // One or more scripts are currently executing: draw one timeline
         // bar per execution, stacked above the music bars.
+        Tkbc_Prof_Token prof_timelines = tkbc_profiler_begin("timelines");
 
         if (env->script_executions.count > 0) {
             // Iterate over a snapshot of the execution ids with snapshot
@@ -369,6 +629,7 @@ void tkbc_draw_ui(Env *env) {
             legacy.frames_count = env->script->count;
             tkbc_ui_timeline(env, &legacy, 0, true);
         }
+        tkbc_profiler_end(prof_timelines);
     }
 
     if (!tkbc_ui_bottom_bars_suppressed(env)) {
@@ -398,11 +659,17 @@ void tkbc_draw_ui(Env *env) {
     tkbc_ui_menus_handle_keys(env);
 
     if (env->scripts_parsed) {
+        Tkbc_Prof_Token prof_script_menu = tkbc_profiler_begin("script menu");
         tkbc_ui_script_menu(env);
+        tkbc_profiler_end(prof_script_menu);
     }
 
     // The audio menu mirrors the script menu on the right side of the screen.
-    tkbc_ui_audio_menu(env);
+    {
+        Tkbc_Prof_Token prof_audio_menu = tkbc_profiler_begin("audio menu");
+        tkbc_ui_audio_menu(env);
+        tkbc_profiler_end(prof_audio_menu);
+    }
 
     if (!env->menus_interaction) {
         if (!tkbc_any_colorizer_active(env)) {
@@ -422,6 +689,11 @@ void tkbc_draw_ui(Env *env) {
     // Only now, after every UI element of this frame, draw the one tooltip
     // requested during it (see tkbc_draw_tool_tip()).
 flush:
+    tkbc_profiler_end(prof);
+    if (IsKeyPressed(KEY_F10)) {
+        tkbc_profiler_set_enabled(!tkbc_profiler_is_enabled());
+    }
+    tkbc_ui_draw_profiler(env);
     tkbc_flush_tool_tip(env);
 }
 
@@ -895,9 +1167,9 @@ bool tkbc_ui_kite_order_popup(Env *env) {
         Vector2 rec_center = {vis_center.x - padding - vis_radius * 2.0f, row.y + row.height / 2};
         bool rec_hovered = CheckCollisionPointCircle(mouse, rec_center, vis_radius);
         bool rec_armed = state->is_active && state->is_record_enabled;
-        tkbc_draw_circle_with_record_dot(
-            rec_center, vis_radius, rec_armed,
-            rec_hovered ? TKBC_UI_DARKPURPLE_ALPHA : (state->is_active ? TKBC_UI_TEAL_ALPHA : TKBC_UI_GRAY_ALPHA));
+        tkbc_draw_circle_with_record_dot(rec_center, vis_radius, rec_armed,
+                                         rec_hovered ? TKBC_UI_DARKPURPLE_ALPHA
+                                                     : (state->is_active ? TKBC_UI_TEAL_ALPHA : TKBC_UI_GRAY_ALPHA));
         if (rec_hovered && !popup->drag_active && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
             state->is_record_enabled = !state->is_record_enabled;
         }
@@ -3069,9 +3341,8 @@ bool tkbc_ui_script_menu(Env *env) {
     // close like CONFIRM so the timeline and the activated input handlers
     // are usable immediately.
     tkbc_draw_circle_with_kite(env, live_kite_center, circle_radius,
-                               CheckCollisionPointCircle(mouse, live_kite_center, circle_radius)
-                                   ? TKBC_UI_PURPLE_ALPHA
-                                   : TKBC_UI_TEAL_ALPHA);
+                               CheckCollisionPointCircle(mouse, live_kite_center, circle_radius) ? TKBC_UI_PURPLE_ALPHA
+                                                                                                 : TKBC_UI_TEAL_ALPHA);
     if (CheckCollisionPointCircle(mouse, live_kite_center, circle_radius)) {
         tooltip_client_live_script = true;
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
@@ -4594,9 +4865,8 @@ void tkbc_ui_live_script_editor(Env *env) {
         int name_font_size = TKBC_LIVE_EDITOR_TITLE_FONT_SIZE;
         (void) tkbc_reduce_str_to_fit_box(env->font, tkbc_script_name(script), &name_font_size,
                                           TKBC_LIVE_EDITOR_TITLE_SPACING, name_box);
-        Rectangle name_label_box = {
-            name_box.x, name_box.y - name_label_gap - name_label_height, name_box.width,
-            name_label_height + name_label_gap + name_box.height};
+        Rectangle name_label_box = {name_box.x, name_box.y - name_label_gap - name_label_height, name_box.width,
+                                    name_label_height + name_label_gap + name_box.height};
         tkbc_BeginScissorMode(name_label_box);
         DrawTextEx(env->font, name_label, (Vector2){name_box.x, name_label_box.y}, TKBC_LIVE_EDITOR_LABEL_FONT_SIZE,
                    TKBC_LIVE_EDITOR_LABEL_SPACING, TKBC_UI_WHITE);
@@ -4800,8 +5070,7 @@ void tkbc_ui_live_script_editor(Env *env) {
     const float values_title_y_base =
         middle.y + padding + section_title_offset + palette_rows * palette_row_step + padding;
     const float values_y_base = values_title_y_base + values_title_height + label_height + 2 * label_gap;
-    const float middle_content_height =
-        (values_y_base + 8 * value_row_step + field_height) - (middle.y + padding);
+    const float middle_content_height = (values_y_base + 8 * value_row_step + field_height) - (middle.y + padding);
     const size_t middle_items = (size_t) ceilf(middle_content_height / row_height);
     size_t middle_screen_items = (size_t) (middle_viewport.height / row_height);
     if (middle_screen_items == 0) {
@@ -4890,29 +5159,26 @@ void tkbc_ui_live_script_editor(Env *env) {
     // tkbc_live_editor_action_from_inputs()): absolute vs. added values and
     // Bezier point roles differ per selected kind.
     bool is_move_add = !is_bezier && editor->kind == ACTION_KITE_MOVE_ADD;
-    bool is_rotation_add = !is_bezier && (editor->kind == ACTION_KITE_ROTATION_ADD ||
-                                          editor->kind == ACTION_KITE_TIP_ROTATION_ADD);
-    bool bezier_add = is_bezier && (editor->bezier_kind == LIVE_BEZIER_QUADRATIC_ADD ||
-                                    editor->bezier_kind == LIVE_BEZIER_CUBIC_ADD);
+    bool is_rotation_add =
+        !is_bezier && (editor->kind == ACTION_KITE_ROTATION_ADD || editor->kind == ACTION_KITE_TIP_ROTATION_ADD);
+    bool bezier_add =
+        is_bezier && (editor->bezier_kind == LIVE_BEZIER_QUADRATIC_ADD || editor->bezier_kind == LIVE_BEZIER_CUBIC_ADD);
     const char *duration_label = is_bezier ? "move duration (s)" : "duration (s)";
-    const char *angle_label =
-        is_bezier ? "rotation angle (\u00b0)" : is_rotation_add ? "angle added (\u00b0)" : "angle (\u00b0)";
+    const char *angle_label = is_bezier         ? "rotation angle (\u00b0)"
+                              : is_rotation_add ? "angle added (\u00b0)"
+                                                : "angle (\u00b0)";
     const char *x_label = is_move_add ? "x offset" : "x position";
     const char *y_label = is_move_add ? "y offset" : "y position";
     const char *p2_x_label = bezier_add ? "P2 control offset x" : "P2 control x";
     const char *p2_y_label = bezier_add ? "P2 control offset y" : "P2 control y";
-    const char *p3_x_label = editor->bezier_kind == LIVE_BEZIER_QUADRATIC
-                                 ? "P3 end x"
-                                 : editor->bezier_kind == LIVE_BEZIER_QUADRATIC_ADD
-                                       ? "P3 end offset x"
-                                       : bezier_add ? "P3 control offset x"
-                                                  : "P3 control x";
-    const char *p3_y_label = editor->bezier_kind == LIVE_BEZIER_QUADRATIC
-                                 ? "P3 end y"
-                                 : editor->bezier_kind == LIVE_BEZIER_QUADRATIC_ADD
-                                       ? "P3 end offset y"
-                                       : bezier_add ? "P3 control offset y"
-                                                  : "P3 control y";
+    const char *p3_x_label = editor->bezier_kind == LIVE_BEZIER_QUADRATIC       ? "P3 end x"
+                             : editor->bezier_kind == LIVE_BEZIER_QUADRATIC_ADD ? "P3 end offset x"
+                             : bezier_add                                       ? "P3 control offset x"
+                                                                                : "P3 control x";
+    const char *p3_y_label = editor->bezier_kind == LIVE_BEZIER_QUADRATIC       ? "P3 end y"
+                             : editor->bezier_kind == LIVE_BEZIER_QUADRATIC_ADD ? "P3 end offset y"
+                             : bezier_add                                       ? "P3 control offset y"
+                                                                                : "P3 control y";
     const char *p4_x_label = bezier_add ? "P4 end offset x" : "P4 end x";
     const char *p4_y_label = bezier_add ? "P4 end offset y" : "P4 end y";
 
@@ -6436,9 +6702,9 @@ void tkbc_ui_bottom_bars_update_visibility(Env *env) {
         }
         // An active kite recording on this script keeps the bottom bars up,
         // so its pause/stop buttons stay reachable (like a mic placeholder).
-        any_hover = any_hover || (env->kite_recorder.active &&
-                                  tkbc_uuid_equals(env->kite_recorder.script_id,
-                                                   env->script_executions.elements[i].script_id));
+        any_hover =
+            any_hover || (env->kite_recorder.active &&
+                          tkbc_uuid_equals(env->kite_recorder.script_id, env->script_executions.elements[i].script_id));
         Rectangle script_bar = {0};
         Vector2 script_center = {0};
         float radius = 0;
@@ -6670,7 +6936,7 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
     execution->bar_front.y = execution->bar_base.y;
     if (is_focused || !in_list) {
         // The legacy scrub mapping uses the seekable part of the bar, so
-        // the teal indicator ends up exactly under the mouse/verical line.
+        // the teal indicator ends up exactly under the mouse/vertical line.
         env->timeline_base = seek_rect;
         env->timeline_front = execution->bar_front;
     }
@@ -6865,8 +7131,7 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
         // shows the already captured recording length instead of the
         // script duration its (still unchanged) timeline reports.
         if (env->kite_recorder.active && tkbc_uuid_equals(env->kite_recorder.script_id, script_unload_id)) {
-            tkbc_ui_format_time((float) env->kite_recorder.recorded_seconds, total_time_text,
-                                sizeof(total_time_text));
+            tkbc_ui_format_time((float) env->kite_recorder.recorded_seconds, total_time_text, sizeof(total_time_text));
         } else {
             tkbc_ui_format_time(script_duration, total_time_text, sizeof(total_time_text));
         }
@@ -6992,7 +7257,8 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
                                             : (start_hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA));
         DrawCircleV(start_center, btn_r * 0.45f, can_start || rec_mine ? TKBC_UI_RED : TKBC_UI_GRAY);
 
-        Color pause_color = !can_pause ? TKBC_UI_GRAY_ALPHA : (pause_hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
+        Color pause_color =
+            !can_pause ? TKBC_UI_GRAY_ALPHA : (pause_hovered ? TKBC_UI_DARKPURPLE_ALPHA : TKBC_UI_TEAL_ALPHA);
         if (rec_mine && rec_session->state == KITE_REC_PAUSED) {
             tkbc_draw_circle_with_play(pause_center, btn_r, pause_color);
         } else {
@@ -7011,7 +7277,7 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
             if (start_hovered) {
                 rec_tooltip = can_start ? "start recording" : "recording not available";
             } else if (pause_hovered) {
-                rec_tooltip = !rec_mine                        ? "recording not available"
+                rec_tooltip = !rec_mine                               ? "recording not available"
                               : rec_session->state == KITE_REC_PAUSED ? "resume recording"
                                                                       : "pause recording";
             } else if (stop_hovered) {
@@ -7061,7 +7327,9 @@ bool tkbc_ui_timeline(Env *env, Script_Execution *execution, size_t slot_index, 
  * can still be removed.
  */
 void tkbc_ui_music_bar(Env *env) {
+    Tkbc_Prof_Token prof = tkbc_profiler_begin("music bar");
     if (env->music_tracks.count == 0) {
+        tkbc_profiler_end(prof);
         return;
     }
     if (tkbc_ui_bottom_bars_suppressed(env) || !tkbc_ui_bottom_bars_visible(env)) {
@@ -7069,6 +7337,7 @@ void tkbc_ui_music_bar(Env *env) {
             env->music_tracks.elements[i].bar_interaction = false;
             env->music_tracks.elements[i].volume_interaction = false;
         }
+        tkbc_profiler_end(prof);
         return;
     }
 
@@ -7424,6 +7693,7 @@ void tkbc_ui_music_bar(Env *env) {
         tkbc_draw_tool_tip(env, env->font, mouse_pos, tooltip_size.x + 2 * tooltip_padding, tooltip_size.y,
                            tooltip_text, tooltip_font_size, tooltip_spacing, tooltip_padding);
     }
+    tkbc_profiler_end(prof);
 }
 
 /**
@@ -9285,7 +9555,12 @@ void tkbc_draw_circle_with_kite(Env *env, Vector2 center, float radius, Color co
     // Every corner of the vanilla kite: the two body triangles (indices
     // 0..5) and the leading-edge rectangle (indices 6..9).
     const Vector2 points[] = {
-        kite->left.v1, kite->left.v2, kite->left.v3, kite->right.v1, kite->right.v2, kite->right.v3,
+        kite->left.v1,
+        kite->left.v2,
+        kite->left.v3,
+        kite->right.v1,
+        kite->right.v2,
+        kite->right.v3,
         {kite->rec.x, kite->rec.y},
         {kite->rec.x + kite->rec.width, kite->rec.y},
         {kite->rec.x, kite->rec.y + kite->rec.height},
@@ -9310,8 +9585,7 @@ void tkbc_draw_circle_with_kite(Env *env, Vector2 center, float radius, Color co
     const Vector2 origin = {(min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f};
     Vector2 mapped[10];
     for (size_t i = 0; i < point_count; ++i) {
-        mapped[i] = (Vector2){center.x + (points[i].x - origin.x) * scale,
-                              center.y + (points[i].y - origin.y) * scale};
+        mapped[i] = (Vector2){center.x + (points[i].x - origin.x) * scale, center.y + (points[i].y - origin.y) * scale};
     }
     DrawTriangle(mapped[0], mapped[1], mapped[2], BLACK);
     DrawTriangle(mapped[3], mapped[4], mapped[5], BLACK);

@@ -1,3 +1,4 @@
+#include "../../external/profiler/profiler.h"
 #include "../../external/space/space.h"
 #include "../global/tkbc-types.h"
 #include "../global/tkbc-utils.h"
@@ -1031,11 +1032,15 @@ void tkbc_removed_asset_by_id(UUID uuid) {
  * @return The found asset, if not found NULL.
  */
 Asset *tkbc_find_asset_from_id(UUID id) {
+    Tkbc_Prof_Token prof = tkbc_profiler_begin("find asset");
     for (size_t i = 0; i < assets.count; ++i) {
         if (tkbc_uuid_equals(assets.elements[i].id, id)) {
-            return &assets.elements[i];
+            Asset *found = &assets.elements[i];
+            tkbc_profiler_end(prof);
+            return found;
         }
     }
+    tkbc_profiler_end(prof);
     return NULL;
 }
 

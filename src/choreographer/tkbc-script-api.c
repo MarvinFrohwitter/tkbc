@@ -1,6 +1,7 @@
 // ========================== SCRIPT API =====================================
 
 #include "tkbc-script-api.h"
+#include "../../external/profiler/profiler.h"
 #include "../../external/space/space.h"
 #include "../global/tkbc-types.h"
 #include "../global/tkbc-utils.h"
@@ -188,7 +189,9 @@ void tkbc__script_end(Env *env) {
  * @param env The global state of the application.
  */
 void tkbc_script_update_frames(Env *env) {
+    Tkbc_Prof_Token prof = tkbc_profiler_begin("script update frames");
     if (!env || !env->frames) {
+        tkbc_profiler_end(prof);
         return;
     }
     tkbc_render_frames_with_dt(env, env->frames, tkbc_get_frame_time());
@@ -206,12 +209,14 @@ void tkbc_script_update_frames(Env *env) {
     }
 
     if (!tkbc_check_finished_frames(env)) {
+        tkbc_profiler_end(prof);
         return;
     }
 
     if (env->frames->frames_index + 1 >= env->script->count) {
         env->script_finished = true;
         tkbc_fprintf(stderr, "INFO", "The script has finished successfully.\n");
+        tkbc_profiler_end(prof);
         return;
     }
 
@@ -237,6 +242,7 @@ void tkbc_script_update_frames(Env *env) {
         env->frames->kite_frame_positions.elements[i].angle = kite->angle;
         env->frames->kite_frame_positions.elements[i].position = kite->center;
     }
+    tkbc_profiler_end(prof);
 }
 
 /**

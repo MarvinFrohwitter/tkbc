@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "../../external/space/space.h"
+#include "../../external/profiler/profiler.h"
 #include "../global/tkbc-types.h"
 #include "../global/tkbc-utils.h"
 #include "tkbc-keymaps.h"
@@ -1379,7 +1380,9 @@ void tkbc_collect_frames_leaf_kite_ids(Space *space, const Frames *frames, Kite_
  * @param current_kite_ids The collection that receives the ids.
  */
 void tkbc_collect_script_kite_ids(Space *space, const Script *script, Kite_Ids *current_kite_ids) {
+    Tkbc_Prof_Token prof = tkbc_profiler_begin("collect kite ids");
     if (!script) {
+        tkbc_profiler_end(prof);
         return;
     }
 
@@ -1405,6 +1408,7 @@ void tkbc_collect_script_kite_ids(Space *space, const Script *script, Kite_Ids *
             tkbc_collect_frames_kite_ids(space, &script->elements[i], current_kite_ids);
         }
     }
+    tkbc_profiler_end(prof);
 }
 
 /**
@@ -2264,12 +2268,15 @@ bool tkbc_timeline_interaction_active(Env *env) {
  *         timeline interaction in progress whose mouse must not fly kites).
  */
 bool tkbc_sync_timeline_input_handlers(Env *env, size_t own_kite_id, bool has_own_kite_id) {
+    Tkbc_Prof_Token prof = tkbc_profiler_begin("sync timeline input");
     if (!env) {
+        tkbc_profiler_end(prof);
         return false;
     }
     if (tkbc_timeline_interaction_active(env)) {
         // Freeze the flag during timeline interaction; the edge state is
         // kept so the play/stop switching applies right after it ends.
+        tkbc_profiler_end(prof);
         return true;
     }
     bool inhibited = tkbc_timeline_input_inhibited(env);
@@ -2322,6 +2329,7 @@ bool tkbc_sync_timeline_input_handlers(Env *env, size_t own_kite_id, bool has_ow
         }
     }
     env->timeline_input_was_inhibited = inhibited;
+    tkbc_profiler_end(prof);
     return inhibited;
 }
 
@@ -2333,7 +2341,9 @@ bool tkbc_sync_timeline_input_handlers(Env *env, size_t own_kite_id, bool has_ow
  * @return The owning script id, or the nil uuid when no script contains it.
  */
 UUID tkbc_find_script_owner_for_kite(Env *env, size_t kite_id) {
+    Tkbc_Prof_Token prof = tkbc_profiler_begin("find script owner");
     if (!env) {
+        tkbc_profiler_end(prof);
         return tkbc_uuid_nil();
     }
     // Fast path: the owned kite ids are the authoritative ownership set
@@ -2344,7 +2354,9 @@ UUID tkbc_find_script_owner_for_kite(Env *env, size_t kite_id) {
     // below must not be the common case.
     for (size_t i = 0; i < env->scripts.count; ++i) {
         if (tkbc_contains_id(env->scripts.elements[i].owned_kite_ids, kite_id)) {
-            return env->scripts.elements[i].id;
+            UUID owner = env->scripts.elements[i].id;
+            tkbc_profiler_end(prof);
+            return owner;
         }
     }
     // Legacy fallback for scripts built without an owned set (e.g. by
@@ -2364,6 +2376,7 @@ UUID tkbc_find_script_owner_for_kite(Env *env, size_t kite_id) {
         }
     }
     space_free_space(&temp_space);
+    tkbc_profiler_end(prof);
     return owner;
 }
 
@@ -2779,19 +2792,23 @@ bool tkbc_tick_script_execution(Env *env, Script_Execution *execution) {
  * @param env The global state of the application.
  */
 void tkbc_update_all_script_executions(Env *env) {
+    Tkbc_Prof_Token prof = tkbc_profiler_begin("script tick");
     if (!env) {
+        tkbc_profiler_end(prof);
         return;
     }
     if (env->script_executions.count == 0) {
         if (env->script && env->frames && !env->script_finished) {
             tkbc_script_update_frames(env);
         }
+        tkbc_profiler_end(prof);
         return;
     }
     for (size_t i = 0; i < env->script_executions.count; ++i) {
         tkbc_tick_script_execution(env, &env->script_executions.elements[i]);
     }
     tkbc_sync_legacy_view_to_focused_execution(env);
+    tkbc_profiler_end(prof);
 }
 
 static bool tkbc_uuids_queue_contains(const UUIDs *queue, UUID script_id) {
@@ -3233,6 +3250,7 @@ static void tkbc_script_invalidate_timeline_cache(Script *script) {
 }
 
 void tkbc_script_timeline_times(const Script *script, size_t frames_index, float *elapsed, float *duration) {
+    Tkbc_Prof_Token prof = tkbc_profiler_begin("timeline times");
     float before = 0.0f;
     float total = 0.0f;
 
@@ -3266,6 +3284,7 @@ void tkbc_script_timeline_times(const Script *script, size_t frames_index, float
     if (duration) {
         *duration = total;
     }
+    tkbc_profiler_end(prof);
 }
 
 /**

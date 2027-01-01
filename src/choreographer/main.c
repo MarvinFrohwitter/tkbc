@@ -30,6 +30,9 @@
 #include "../../external/orbit/orbit.h"
 #undef ORBIT_IMPLEMENTATION
 
+#define PROFILER_IMPLEMENTATION
+#include "../../external/profiler/profiler.h"
+#undef PROFILER_IMPLEMENTATION
 #include "tkbc-asset-handler.h"
 #include "tkbc-ffmpeg.h"
 #include "tkbc-input-handler.h"
@@ -155,14 +158,26 @@ int main(void) {
 
         // While a script plays, no kite input handler is enabled; the script
         // transport below stays usable to stop playback.
-        if (!tkbc_sync_timeline_input_handlers(env, 0, false)) {
-            tkbc_input_handler_kite_array(env);
+        {
+            Tkbc_Prof_Token prof = tkbc_profiler_begin("kite input");
+            if (!tkbc_sync_timeline_input_handlers(env, 0, false)) {
+                tkbc_input_handler_kite_array(env);
+            }
+            tkbc_profiler_end(prof);
         }
-        tkbc_input_handler_script(env);
+        {
+            Tkbc_Prof_Token prof = tkbc_profiler_begin("script input");
+            tkbc_input_handler_script(env);
+            tkbc_profiler_end(prof);
+        }
 
         // The end of the current frame has to be executed so ffmpeg gets the full
         // executed fame.
-        tkbc_ffmpeg_handler(env);
+        {
+            Tkbc_Prof_Token prof = tkbc_profiler_begin("ffmpeg");
+            tkbc_ffmpeg_handler(env);
+            tkbc_profiler_end(prof);
+        }
     };
 
     tkbc_mic_recorder_shutdown(env);

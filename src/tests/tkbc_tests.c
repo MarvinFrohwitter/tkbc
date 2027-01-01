@@ -11,6 +11,10 @@
 #include "../../external/orbit/orbit.h"
 #undef ORBIT_IMPLEMENTATION
 
+#define PROFILER_IMPLEMENTATION
+#include "../../external/profiler/profiler.h"
+#undef PROFILER_IMPLEMENTATION
+
 #include "tkbc_test_geometrics.c"
 #include "tkbc_test_kite_array.c"
 #include "tkbc_test_kite_recorder.c"

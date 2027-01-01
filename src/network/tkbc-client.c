@@ -37,6 +37,9 @@
 #include "../choreographer/tkbc-sound-handler.h"
 #include "../choreographer/tkbc-ui.h"
 #include "../choreographer/tkbc.h"
+#define PROFILER_IMPLEMENTATION
+#include "../../external/profiler/profiler.h"
+#undef PROFILER_IMPLEMENTATION
 #include "../global/tkbc-popup.h"
 
 #include "../../tkbc_scripts/first.c"
@@ -1139,15 +1142,18 @@ static bool tkbc_client_send_single_kite_update(Kite_State *kite_state) {
  * @return false If no significant change occurred.
  */
 static bool tkbc_update_kites_input_handling_for_message_single_kite_update(Kite_State *kite_state) {
+    Tkbc_Prof_Token prof = tkbc_profiler_begin("kite input update");
     Vector2 pos = kite_state->kite->center;
     float angle = kite_state->kite->angle;
     tkbc_input_handler(env->keymaps, kite_state, &env->camera);
     if (client.socket_id == -1) {
+        tkbc_profiler_end(prof);
         return true;
     }
     if (!client.handshake_passed) {
         // Handshake not done yet: only HELLO may be sent. Drop the update,
         // the next frame re-evaluates the position anyway.
+        tkbc_profiler_end(prof);
         return false;
     }
 
@@ -1161,10 +1167,13 @@ static bool tkbc_update_kites_input_handling_for_message_single_kite_update(Kite
     float eps = 0.0001;
     if (tkbc_float_equals_epsilon(angle, kite_state->kite->angle, eps) &&
         tkbc_vector2_equals_epsilon(pos, kite_state->kite->center, eps)) {
+        tkbc_profiler_end(prof);
         return false;
     }
 
-    return tkbc_client_send_single_kite_update(kite_state);
+    bool sent = tkbc_client_send_single_kite_update(kite_state);
+    tkbc_profiler_end(prof);
+    return sent;
 }
 
 /**
@@ -1711,9 +1720,21 @@ int main(int argc, char *argv[]) {
     InitAudioDevice();
 
     while (!WindowShouldClose()) {
-        tkbc_update_music_stream(env);
-        tkbc_mic_recorder_update(env);
-        tkbc_kite_recorder_update(env);
+        {
+            Tkbc_Prof_Token prof = tkbc_profiler_begin("music update");
+            tkbc_update_music_stream(env);
+            tkbc_profiler_end(prof);
+        }
+        {
+            Tkbc_Prof_Token prof = tkbc_profiler_begin("mic recorder");
+            tkbc_mic_recorder_update(env);
+            tkbc_profiler_end(prof);
+        }
+        {
+            Tkbc_Prof_Token prof = tkbc_profiler_begin("kite recorder");
+            tkbc_kite_recorder_update(env);
+            tkbc_profiler_end(prof);
+        }
         BeginDrawing();
         ClearBackground(TKBC_UI_SKYBLUE);
 
@@ -1740,7 +1761,10 @@ int main(int argc, char *argv[]) {
             }
 
         } else {
-            if (!tkbc_run(env)) {
+            Tkbc_Prof_Token prof = tkbc_profiler_begin("tkbc_run");
+            bool run_ok = tkbc_run(env);
+            tkbc_profiler_end(prof);
+            if (!run_ok) {
                 break;
             }
         }
@@ -1750,9 +1774,17 @@ int main(int argc, char *argv[]) {
         if (connection.active || disconnect.active || loading.active || client.kite_id == -1) {
             continue;
         }
-        tkbc_ui_post_handler(env);
+        {
+            Tkbc_Prof_Token prof = tkbc_profiler_begin("ui post");
+            tkbc_ui_post_handler(env);
+            tkbc_profiler_end(prof);
+        }
 
-        tkbc_client_file_handler();
+        {
+            Tkbc_Prof_Token prof = tkbc_profiler_begin("file handler");
+            tkbc_client_file_handler();
+            tkbc_profiler_end(prof);
+        }
         // Outside of the interaction gate so that script deletions and
         // explicit re-sends from the script menu are announced to the server
         // immediately, while the menu is still open. Deletions are drained
@@ -1797,8 +1829,16 @@ int main(int argc, char *argv[]) {
             continue;
         }
 
-        tkbc_input_handler_camera(env);
-        tkbc_input_music_handler(env);
+        {
+            Tkbc_Prof_Token prof = tkbc_profiler_begin("camera input");
+            tkbc_input_handler_camera(env);
+            tkbc_profiler_end(prof);
+        }
+        {
+            Tkbc_Prof_Token prof = tkbc_profiler_begin("music input");
+            tkbc_input_music_handler(env);
+            tkbc_profiler_end(prof);
+        }
         // Broadcast local music control actions to server.
         if (!offline_mode) {
             tkbc_client_music_send_pending_actions(&client, env);
@@ -1829,7 +1869,11 @@ int main(int argc, char *argv[]) {
             }
         }
 
-        tkbc_client_input_handler_kite();
+        {
+            Tkbc_Prof_Token prof = tkbc_profiler_begin("kite input");
+            tkbc_client_input_handler_kite();
+            tkbc_profiler_end(prof);
+        }
 
         if (offline_mode) {
             // tkbc_input_handler_kite_array(env);
@@ -1849,14 +1893,24 @@ int main(int argc, char *argv[]) {
                 }
             }
             was_script_mode = script_mode;
-            tkbc_input_handler_script(env);
+            {
+                Tkbc_Prof_Token prof = tkbc_profiler_begin("script input");
+                tkbc_input_handler_script(env);
+                tkbc_profiler_end(prof);
+            }
         } else {
+            Tkbc_Prof_Token prof = tkbc_profiler_begin("script input");
             tkbc_client_input_handler_script();
+            tkbc_profiler_end(prof);
         }
 
         // The end of the current frame has to be executed so ffmpeg gets the full
         // executed fame.
-        tkbc_ffmpeg_handler(env);
+        {
+            Tkbc_Prof_Token prof = tkbc_profiler_begin("ffmpeg");
+            tkbc_ffmpeg_handler(env);
+            tkbc_profiler_end(prof);
+        }
     };
 
     tkbc_fprintf(stderr, "INFO", "Exiting 3...2...1...\n");
@@ -2017,7 +2071,13 @@ static void offline_creation(Env *env) {
 bool tkbc_run(Env *env) {
     if (!offline_mode) {
         bool eof;
-        if (!message_queue_handler(&eof)) {
+        bool queue_ok;
+        {
+            Tkbc_Prof_Token prof = tkbc_profiler_begin("network messages");
+            queue_ok = message_queue_handler(&eof);
+            tkbc_profiler_end(prof);
+        }
+        if (!queue_ok) {
             if (client.kite_id == -1 && eof) {
                 // Discard wrong messages before handshake at RELEASE time when assert is removed.
                 // Currently that would be a bug in the server protocol implementation.
@@ -2037,7 +2097,12 @@ bool tkbc_run(Env *env) {
                 tkbc_close_client_socket();
             }
         }
-        offline_mode = !send_message_send_handler();
+        {
+            Tkbc_Prof_Token prof = tkbc_profiler_begin("send handler");
+            bool sent = send_message_send_handler();
+            tkbc_profiler_end(prof);
+            offline_mode = !sent;
+        }
     }
 
     if (tkbc_check_popup_interaction(&loading)) {
@@ -2103,9 +2168,17 @@ bool tkbc_run(Env *env) {
         tkbc_update_kites_for_resize_window(env);
         tkbc_camera_sync_viewport(&env->camera, tkbc_get_screen_width(), tkbc_get_screen_height());
         BeginMode2D(env->camera);
-        tkbc_draw_grid_lines(env);
+        {
+            Tkbc_Prof_Token prof = tkbc_profiler_begin("draw grid");
+            tkbc_draw_grid_lines(env);
+            tkbc_profiler_end(prof);
+        }
         tkbc_draw_kite_array(env->kite_array, &env->camera);
-        tkbc_draw_ghost_kites(env);
+        {
+            Tkbc_Prof_Token prof = tkbc_profiler_begin("draw ghost kites");
+            tkbc_draw_ghost_kites(env);
+            tkbc_profiler_end(prof);
+        }
         EndMode2D();
         tkbc_draw_ui(env);
     }

@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../external/profiler/profiler.h"
 #include "../global/tkbc-types.h"
 #include "../global/tkbc-utils.h"
 #include "tkbc-asset-handler.h"
@@ -1560,6 +1561,7 @@ static Color tkbc_dim_color(Color color, float factor) {
  * @param camera The camera of the kite scene, used to clamp to the visible area.
  */
 void tkbc_draw_kite_with_factor(Kite_State *state, float factor, const Camera2D *camera) {
+    Tkbc_Prof_Token prof = tkbc_profiler_begin("draw kite");
     assert(state);
     assert(state->kite);
     if (state->is_kite_input_handler_active) {  // Clamping to the visible scene area
@@ -1639,6 +1641,7 @@ void tkbc_draw_kite_with_factor(Kite_State *state, float factor, const Camera2D 
 
         DrawRectanglePro(state->kite->rec, origin, -state->kite->angle, top_color);
     }
+    tkbc_profiler_end(prof);
 }
 
 /**
@@ -1660,11 +1663,13 @@ void tkbc_draw_kite(Kite_State *state, const Camera2D *camera) {
  * @param camera The camera of the kite scene.
  */
 void tkbc_draw_kite_array(Kite_States kite_states, const Camera2D *camera) {
+    Tkbc_Prof_Token prof = tkbc_profiler_begin("draw kite array");
     for (size_t i = 0; i < kite_states.count; ++i) {
         if (kite_states.elements[i].is_active) {
             tkbc_draw_kite(&kite_states.elements[i], camera);
         }
     }
+    tkbc_profiler_end(prof);
 }
 
 /**
