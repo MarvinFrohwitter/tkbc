@@ -11,7 +11,7 @@
 #include <string.h>
 
 //////////////////////////////////////////////////////////////////////////////
-#define PROTOCOL_VERSION "0.4.020"
+#define PROTOCOL_VERSION "0.4.021"
 // This is the maximum connections the server can have because no ids are reused.
 // (SIZE_MAX - CLIENT_BASE_ID)
 #define SERVER_CONNETCTIONS 4096

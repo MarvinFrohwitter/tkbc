@@ -3,7 +3,7 @@
 // No separate ffmpeg process is spawned and no pipe is used, so the
 // dependency can be linked statically.
 //
-// Output: MP4 with H.264 video (libx264 when available, otherwise any H.264
+// Output: MP4 with H.264 video (libopenh264 when available, otherwise any H.264
 // or MPEG-4 encoder) in yuv420p at a constant framerate, plus every loaded sound
 // track mixed into one AAC stream. Play, pause and seek changes are sampled
 // while recording, so the audio follows what was audible during the video.
@@ -17,8 +17,8 @@
 // previous frame and captures that arrive early are dropped, so the constant
 // framerate file keeps the real-time length and speed.
 
-#include "raylib.h"
 #include "../global/tkbc-types.h"
+#include "raylib.h"
 
 #include <float.h>
 #include <stdint.h>
@@ -26,8 +26,8 @@
 #include <string.h>
 #include <time.h>
 
-#include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
 #include <libavutil/audio_fifo.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/error.h>
@@ -69,10 +69,10 @@ typedef struct {
     char *name;           // Display name, used for log messages.
     unsigned char *data;  // Owned snapshot of the encoded bytes.
     size_t data_size;
-    char *file_path;      // Fallback source when no in-memory bytes exist.
-    Space space;          // Per-source arena owning name, data and file_path (packed into one
-                          // exact-size planet), freed in one call when the source is closed.
-    bool valid;           // False when the encoded audio could not be opened.
+    char *file_path;  // Fallback source when no in-memory bytes exist.
+    Space space;      // Per-source arena owning name, data and file_path (packed into one
+                      // exact-size planet), freed in one call when the source is closed.
+    bool valid;       // False when the encoded audio could not be opened.
 
     // State as sampled from the live music track.
     bool sampled_playing;
@@ -126,15 +126,15 @@ struct Process {
     AVCodecContext *video_enc;
     struct SwsContext *sws;
     AVFrame *frame;
-    int64_t frame_count;  // Frames sent to the encoder, duplicates included.
-    int64_t last_pts;      // pts (in 1/fps units) of the last frame sent, -1 before the first.
-    bool has_frame;        // frame holds the last emitted capture and can be re-sent as a duplicate.
-    bool timing_started;   // start_time_sec is anchored at the first captured frame.
-    double start_time_sec; // Monotonic timestamp (tkbc_ffmpeg_now_sec()) of the first captured frame.
-    int width;   // source width (window)
-    int height;  // source height (window)
-    int enc_width;   // encoder width (even aligned)
-    int enc_height;  // encoder height (even aligned)
+    int64_t frame_count;    // Frames sent to the encoder, duplicates included.
+    int64_t last_pts;       // pts (in 1/fps units) of the last frame sent, -1 before the first.
+    bool has_frame;         // frame holds the last emitted capture and can be re-sent as a duplicate.
+    bool timing_started;    // start_time_sec is anchored at the first captured frame.
+    double start_time_sec;  // Monotonic timestamp (tkbc_ffmpeg_now_sec()) of the first captured frame.
+    int width;              // source width (window)
+    int height;             // source height (window)
+    int enc_width;          // encoder width (even aligned)
+    int enc_height;         // encoder height (even aligned)
     int fps;
     char *output_path;
 
@@ -155,7 +155,8 @@ struct Process {
 #include "tkbc-ffmpeg.h"
 #include "tkbc-keymaps.h"
 
-#define TKBC_VIDEO_BIT_RATE (2500 * 1000)
+// Higher bitrate => better visual quality (larger files).
+#define TKBC_VIDEO_BIT_RATE (12000 * 1000)
 #define TKBC_AUDIO_BIT_RATE (192 * 1000)
 // Longest capture gap, in output frames (about two seconds), that is filled
 // with duplicate frames to keep the output constant-framerate. Longer gaps
@@ -187,7 +188,10 @@ static void tkbc_ffmpeg_free_process(Process *p) {
 }
 
 static const AVCodec *tkbc_ffmpeg_find_video_encoder(void) {
-    const AVCodec *c = avcodec_find_encoder_by_name("libx264");
+    // Prefer OpenH264 (BSD-2-Clause, vendored) for H.264 output.
+    const AVCodec *c = avcodec_find_encoder_by_name("libopenh264");
+    if (c) return c;
+    c = avcodec_find_encoder_by_name("libx264");
     if (c) return c;
     c = avcodec_find_encoder(AV_CODEC_ID_H264);
     if (c) return c;
@@ -343,10 +347,10 @@ static int64_t tkbc_ffmpeg_audio_memory_seek(void *opaque, int64_t offset, int w
     int64_t base;
     if (whence == AVSEEK_SIZE) return (int64_t) r->size;
     switch (whence & ~AVSEEK_FORCE) {
-        case SEEK_SET: base = 0; break;
-        case SEEK_CUR: base = (int64_t) r->position; break;
-        case SEEK_END: base = (int64_t) r->size; break;
-        default: return AVERROR(EINVAL);
+    case SEEK_SET: base = 0; break;
+    case SEEK_CUR: base = (int64_t) r->position; break;
+    case SEEK_END: base = (int64_t) r->size; break;
+    default: return AVERROR(EINVAL);
     }
     int64_t target = base + offset;
     if (target < 0) target = 0;
@@ -399,8 +403,7 @@ static bool tkbc_ffmpeg_audio_source_open(Audio_Source *src) {
         unsigned char *io_buffer = av_malloc(TKBC_AUDIO_IO_BUFFER_SIZE);
         if (!io_buffer) return false;
         src->avio = avio_alloc_context(io_buffer, TKBC_AUDIO_IO_BUFFER_SIZE, 0, src->reader,
-                                       tkbc_ffmpeg_audio_memory_read, NULL,
-                                       tkbc_ffmpeg_audio_memory_seek);
+                                       tkbc_ffmpeg_audio_memory_read, NULL, tkbc_ffmpeg_audio_memory_seek);
         if (!src->avio) {
             av_free(io_buffer);
             return false;
@@ -426,15 +429,13 @@ static bool tkbc_ffmpeg_audio_source_open(Audio_Source *src) {
 
     src->dec = avcodec_alloc_context3(dec);
     if (!src->dec) return false;
-    if (avcodec_parameters_to_context(src->dec, in_st->codecpar) < 0 ||
-        avcodec_open2(src->dec, dec, NULL) < 0) {
+    if (avcodec_parameters_to_context(src->dec, in_st->codecpar) < 0 || avcodec_open2(src->dec, dec, NULL) < 0) {
         return false;
     }
     src->stream_idx = idx;
 
     AVChannelLayout out_layout = AV_CHANNEL_LAYOUT_STEREO;
-    if (swr_alloc_set_opts2(&src->swr, &out_layout, AV_SAMPLE_FMT_FLTP,
-                            TKBC_AUDIO_SAMPLE_RATE, &src->dec->ch_layout,
+    if (swr_alloc_set_opts2(&src->swr, &out_layout, AV_SAMPLE_FMT_FLTP, TKBC_AUDIO_SAMPLE_RATE, &src->dec->ch_layout,
                             src->dec->sample_fmt, src->dec->sample_rate, 0, NULL) < 0 ||
         swr_init(src->swr) < 0) {
         return false;
@@ -451,12 +452,11 @@ static bool tkbc_ffmpeg_audio_source_fifo_write(Audio_Source *src, AVFrame *fram
     if (out_capacity <= 0) return true;
     uint8_t **out = NULL;
     int linesize = 0;
-    if (av_samples_alloc_array_and_samples(&out, &linesize, TKBC_AUDIO_CHANNELS, out_capacity,
-                                           AV_SAMPLE_FMT_FLTP, 0) < 0) {
+    if (av_samples_alloc_array_and_samples(&out, &linesize, TKBC_AUDIO_CHANNELS, out_capacity, AV_SAMPLE_FMT_FLTP, 0) <
+        0) {
         return false;
     }
-    int converted = swr_convert(src->swr, out, out_capacity,
-                                frame ? (const uint8_t **) frame->data : NULL,
+    int converted = swr_convert(src->swr, out, out_capacity, frame ? (const uint8_t **) frame->data : NULL,
                                 frame ? frame->nb_samples : 0);
     bool ok = true;
     if (converted < 0) {
@@ -522,8 +522,7 @@ static bool tkbc_ffmpeg_audio_source_seek_to(Audio_Source *src, double target_se
                 src->demux_eof = true;
                 if (avcodec_send_packet(src->dec, NULL) < 0) ok = false;
             } else {
-                if (pkt->stream_index == src->stream_idx &&
-                    avcodec_send_packet(src->dec, pkt) < 0) {
+                if (pkt->stream_index == src->stream_idx && avcodec_send_packet(src->dec, pkt) < 0) {
                     ok = false;
                 }
                 av_packet_unref(pkt);
@@ -599,8 +598,7 @@ static bool tkbc_ffmpeg_audio_source_pump(Audio_Source *src, int wanted) {
                 src->demux_eof = true;
                 if (avcodec_send_packet(src->dec, NULL) < 0) ok = false;
             } else {
-                if (pkt->stream_index == src->stream_idx &&
-                    avcodec_send_packet(src->dec, pkt) < 0) {
+                if (pkt->stream_index == src->stream_idx && avcodec_send_packet(src->dec, pkt) < 0) {
                     ok = false;
                 }
                 av_packet_unref(pkt);
@@ -905,8 +903,7 @@ static size_t tkbc_ffmpeg_audio_max_concurrent(Process *p) {
         // measuring, so swapping tracks (pause A + play B at the same instant)
         // does not look like a temporary overlap and does not halve the gain.
         int64_t sample = tkbc_ffmpeg_music_event_sample(&p->music_events[e], INT64_MAX);
-        while (e < p->music_event_count &&
-               tkbc_ffmpeg_music_event_sample(&p->music_events[e], INT64_MAX) == sample) {
+        while (e < p->music_event_count && tkbc_ffmpeg_music_event_sample(&p->music_events[e], INT64_MAX) == sample) {
             Music_Event *event = &p->music_events[e++];
             Audio_Source *src = tkbc_ffmpeg_audio_source_find(p, event->track_id);
             if (!src || !src->valid) continue;
@@ -934,23 +931,21 @@ static void tkbc_ffmpeg_apply_music_event(Process *p, Music_Event *event) {
     Audio_Source *src = tkbc_ffmpeg_audio_source_find(p, event->track_id);
     if (!src || !src->valid) return;
     switch (event->kind) {
-        case MUSIC_EVENT_PLAY:
-            src->play_active = true;
-            src->play_position = event->position;
-            src->play_needs_seek = true;
-            break;
-        case MUSIC_EVENT_PAUSE:
-            src->play_active = false;
-            src->play_position = event->position;
-            src->play_needs_seek = false;
-            break;
-        case MUSIC_EVENT_SEEK:
-            src->play_position = event->position;
-            if (src->play_active) src->play_needs_seek = true;
-            break;
-        case MUSIC_EVENT_VOLUME:
-            src->volume = tkbc_clamp(event->volume, 0.0f, 1.0f);
-            break;
+    case MUSIC_EVENT_PLAY:
+        src->play_active = true;
+        src->play_position = event->position;
+        src->play_needs_seek = true;
+        break;
+    case MUSIC_EVENT_PAUSE:
+        src->play_active = false;
+        src->play_position = event->position;
+        src->play_needs_seek = false;
+        break;
+    case MUSIC_EVENT_SEEK:
+        src->play_position = event->position;
+        if (src->play_active) src->play_needs_seek = true;
+        break;
+    case MUSIC_EVENT_VOLUME: src->volume = tkbc_clamp(event->volume, 0.0f, 1.0f); break;
     }
 }
 
@@ -989,8 +984,8 @@ static bool tkbc_ffmpeg_transcode_audio(Process *p, double max_sec) {
     // Scratch buffer is planar FLTP, matching the encoder sample format.
     uint8_t **scratch = NULL;
     int linesize = 0;
-    if (av_samples_alloc_array_and_samples(&scratch, &linesize, enc_channels, enc_frame_size,
-                                           AV_SAMPLE_FMT_FLTP, 0) < 0) {
+    if (av_samples_alloc_array_and_samples(&scratch, &linesize, enc_channels, enc_frame_size, AV_SAMPLE_FMT_FLTP, 0) <
+        0) {
         if (scratch) {
             av_freep(&scratch[0]);
             av_freep(&scratch);
@@ -1038,8 +1033,7 @@ static bool tkbc_ffmpeg_transcode_audio(Process *p, double max_sec) {
         }
         // Apply everything that is due at this exact sample before mixing.
         while (event_index < p->music_event_count &&
-               tkbc_ffmpeg_music_event_sample(&p->music_events[event_index], total_samples) <=
-                   sample_position) {
+               tkbc_ffmpeg_music_event_sample(&p->music_events[event_index], total_samples) <= sample_position) {
             tkbc_ffmpeg_apply_music_event(p, &p->music_events[event_index++]);
         }
         if (event_index < p->music_event_count) {
@@ -1307,15 +1301,28 @@ bool tkbc_ffmpeg_create_proc(Env *env, const char *output_file_path) {
     p->video_enc->time_base = (AVRational){1, fps};
     p->video_enc->framerate = (AVRational){fps, 1};
     p->video_enc->bit_rate = TKBC_VIDEO_BIT_RATE;
-    p->video_enc->gop_size = 12;
-    p->video_enc->max_b_frames = 2;
+    p->video_enc->max_b_frames = 0;
     if (p->oc->oformat->flags & AVFMT_GLOBALHEADER) {
         p->video_enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     }
     if (vcodec->id == AV_CODEC_ID_H264) {
-        // Fast, widely compatible settings (equivalent to the old
-        // `-c:v libx264` invocation).
-        av_opt_set(p->video_enc->priv_data, "preset", "medium", 0);
+        // Larger GOP improves compression for mostly-static screen recordings.
+        p->video_enc->gop_size = fps * 2;
+        if (vcodec->name && strcmp(vcodec->name, "libopenh264") == 0) {
+            // OpenH264 (BSD-2-Clause): use bitrate RC so target/max bitrate are
+            // honored (the wrapper default is quality mode), which gives more
+            // predictable size/bitrate and better compression for recordings.
+            // Keep frame skipping off for faithful capture.
+            av_opt_set(p->video_enc->priv_data, "rc_mode", "bitrate", 0);
+            av_opt_set_int(p->video_enc->priv_data, "allow_skip_frames", 0, 0);
+            p->video_enc->rc_max_rate = TKBC_VIDEO_BIT_RATE;
+            p->video_enc->rc_buffer_size = TKBC_VIDEO_BIT_RATE * 2;
+        } else {
+            // libx264 / other H.264 encoders.
+            av_opt_set(p->video_enc->priv_data, "preset", "medium", 0);
+        }
+    } else {
+        p->video_enc->gop_size = 12;
     }
     if (avcodec_open2(p->video_enc, vcodec, NULL) < 0) {
         tkbc_fprintf(stderr, "ERROR", "Could not open video encoder %s.\n", vcodec->name);
@@ -1354,8 +1361,8 @@ bool tkbc_ffmpeg_create_proc(Env *env, const char *output_file_path) {
 
     if (tkbc_ffmpeg_setup_audio_encoder(p)) {
         p->has_audio = true;
-        tkbc_fprintf(stderr, "INFO", "Recording audio for %zu loaded track(s), %zu playing at start.\n",
-                     valid, playing);
+        tkbc_fprintf(stderr, "INFO", "Recording audio for %zu loaded track(s), %zu playing at start.\n", valid,
+                     playing);
     } else {
         for (size_t i = 0; i < p->audio_source_count; ++i) {
             tkbc_ffmpeg_audio_source_close(&p->audio_sources[i]);
@@ -1371,8 +1378,8 @@ bool tkbc_ffmpeg_create_proc(Env *env, const char *output_file_path) {
         p->has_audio = false;
     }
 
-    p->sws = sws_getContext(width, height, AV_PIX_FMT_RGBA, p->enc_width, p->enc_height,
-                             AV_PIX_FMT_YUV420P, SWS_BILINEAR, NULL, NULL, NULL);
+    p->sws = sws_getContext(width, height, AV_PIX_FMT_RGBA, p->enc_width, p->enc_height, AV_PIX_FMT_YUV420P,
+                            SWS_BILINEAR, NULL, NULL, NULL);
     if (!p->sws) {
         tkbc_fprintf(stderr, "ERROR", "Could not create color converter.\n");
         AVFormatContext *oc = p->oc;
@@ -1421,8 +1428,8 @@ bool tkbc_ffmpeg_create_proc(Env *env, const char *output_file_path) {
         return false;
     }
 
-    tkbc_fprintf(stderr, "INFO", "Recording to %s (%dx%d@%d, %s%s)\n", output_file_path, p->enc_width,
-                 p->enc_height, fps, vcodec->name, p->has_audio ? " + audio" : "");
+    tkbc_fprintf(stderr, "INFO", "Recording to %s (%dx%d@%d, %s%s)\n", output_file_path, p->enc_width, p->enc_height,
+                 fps, vcodec->name, p->has_audio ? " + audio" : "");
     env->ffmpeg = p;
     env->recording = true;
     env->rendering = true;
@@ -1507,8 +1514,8 @@ bool tkbc_ffmpeg_write_rgba(Env *env, const unsigned char *rgba, int width, int 
     if (!env || !env->rendering || !env->ffmpeg || !rgba) return false;
     Process *p = env->ffmpeg;
     if (width != p->width || height != p->height) {
-        tkbc_fprintf(stderr, "ERROR", "Frame size %dx%d does not match recording size %dx%d.\n", width,
-                     height, p->width, p->height);
+        tkbc_fprintf(stderr, "ERROR", "Frame size %dx%d does not match recording size %dx%d.\n", width, height,
+                     p->width, p->height);
         return false;
     }
     // Anchor the recording clock at the first capture. Later captures are

@@ -12,8 +12,30 @@ SkyStep is a team kite-ballet choreographer. Write figures in C or `.kite` scrip
 # Vendored FFmpeg 9.0.2 (static, minimal feature set)
 
 Source: <https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz>
-Upstream license: LGPL version 2.1 or later (no GPL components enabled:
-no libx264, no other --enable-gpl libraries).
+Upstream license: LGPL version 2.1 or later (no GPL components enabled;
+no libx264, no other `--enable-gpl` libraries).
+
+FFmpeg is built with `--enable-libopenh264` (H.264 encoder) using the vendored
+OpenH264 2.6.0 headers/binaries (see below). This keeps the FFmpeg build
+LGPL-2.1-or-later compatible (no GPL/x264). MP4 output uses H.264 (libopenh264)
+when available, with AAC audio.
+
+Vendored build notes: `external/ffmpeg-9.0_linux_amd64/README.VENDOR.md` and
+`external/ffmpeg-9.0_win64_mingw-w64/README.VENDOR.md`.
+
+# Vendored OpenH264 2.6.0 (H.264 encoder)
+
+Project/source: <https://github.com/cisco/openh264> (release `v2.6.0`)
+License: BSD 2-Clause (see `external/openh264/LICENSE`).
+
+Vendored OpenH264 artifacts:
+- Linux x86_64: `external/openh264/linux64/libopenh264.a` (static library,
+  built from OpenH264 v2.6.0 source, BSD-2-Clause) - linked statically.
+- Windows x86_64: `external/openh264/win64/libopenh264.a` (static library,
+  built from OpenH264 v2.6.0 source, BSD-2-Clause) - linked statically.
+
+OpenH264 source license: BSD 2-Clause (`external/openh264/LICENSE`). See
+`external/openh264/README.VENDOR.md`.
 
 - The dependency is TCC 0.9.28rc:
 - Original Tiny C Compiler Source Code: <https://github.com/TinyCC/tinycc.git>

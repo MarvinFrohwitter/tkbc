@@ -213,16 +213,27 @@ void libs_opt(Cmd *cmd, Libs_Opts opts) {
     }
     // Vendored static FFmpeg (see external/ffmpeg-*/README.VENDOR.md). No
     // system FFmpeg or external ffmpeg binary is needed.
+    // FFmpeg is built with libopenh264 (BSD-2-Clause) for H.264 encoding;
+    // OpenH264 is vendored under external/openh264/ (static on Linux, DLL on Windows).
     if (opts.ffmpeg) {
         if (0) {
         } else if (opts.LINUX) {
             LDFLAGS(cmd, "-L", FFMPEG_PATH_LINUX "lib/");
             LIBS(cmd, "-l:libavformat.a", "-l:libavcodec.a", "-l:libswscale.a", "-l:libswresample.a", "-l:libavutil.a");
+            // Statically link OpenH264 (BSD-2-Clause) on Linux.
+            LDFLAGS(cmd, "-L", "external/openh264/linux64/");
+            LIBS(cmd, "-l:libopenh264.a");
+            LIBS(cmd, "-lstdc++");
             LIBS(cmd, "-latomic");
             LIBS(cmd, "-pthread");
         } else if (opts.WINDOWS) {
             LDFLAGS(cmd, "-L", FFMPEG_PATH_WINDOWS "lib/");
             LIBS(cmd, "-l:libavformat.a", "-l:libavcodec.a", "-l:libswscale.a", "-l:libswresample.a", "-l:libavutil.a");
+            // Statically link OpenH264 (BSD-2-Clause) on Windows.
+            LDFLAGS(cmd, "-L", "external/openh264/win64/");
+            LIBS(cmd, "-l:libopenh264.a");
+            LIBS(cmd, "-lstdc++");
+            LIBS(cmd, "-lwinpthread");
             LIBS(cmd, "-lbcrypt");
         } else {
             exit(EXIT_FAILURE);
