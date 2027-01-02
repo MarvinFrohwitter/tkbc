@@ -21,6 +21,7 @@
 #include "raylib.h"
 
 #include <float.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -138,6 +139,19 @@ struct Process {
     int fps;
     char *output_path;
 
+    // Async video encode: main thread reads back pixels and enqueues the frame;
+    // worker does swscale+H.264 encode so recording doesn't stall the render loop.
+    pthread_t thread;
+    pthread_mutex_t mutex;
+    pthread_cond_t cond;
+    bool thread_started;
+    bool thread_stop;
+    bool thread_has_frame;
+    bool thread_ok;
+    uint8_t *pending_rgba;
+    size_t pending_rgba_size;
+    int64_t pending_pts;
+
     // Audio (optional, reconstructed at tkbc_ffmpeg_end()).
     bool has_audio;
     AVStream *audio_st;
@@ -155,7 +169,8 @@ struct Process {
 #include "tkbc-ffmpeg.h"
 #include "tkbc-keymaps.h"
 
-// Higher bitrate => better visual quality (larger files).
+// Higher bitrate => better visual quality (larger files). Raised for scenes
+// with rapid screen changes where compression artifacts are more visible.
 #define TKBC_VIDEO_BIT_RATE (12000 * 1000)
 #define TKBC_AUDIO_BIT_RATE (192 * 1000)
 // Longest capture gap, in output frames (about two seconds), that is filled
@@ -170,6 +185,16 @@ static int64_t tkbc_ffmpeg_music_event_sample(const Music_Event *event, int64_t 
 
 static void tkbc_ffmpeg_free_process(Process *p) {
     if (!p) return;
+    if (p->thread_started) {
+        pthread_mutex_lock(&p->mutex);
+        p->thread_stop = true;
+        pthread_cond_broadcast(&p->cond);
+        pthread_mutex_unlock(&p->mutex);
+        pthread_join(p->thread, NULL);
+        pthread_cond_destroy(&p->cond);
+        pthread_mutex_destroy(&p->mutex);
+    }
+    free(p->pending_rgba);
     if (p->frame) av_frame_free(&p->frame);
     if (p->sws) sws_freeContext(p->sws);
     if (p->video_enc) avcodec_free_context(&p->video_enc);
@@ -296,19 +321,57 @@ static bool tkbc_ffmpeg_submit_frame(Process *p, int64_t pts) {
     return tkbc_ffmpeg_receive_video_packets(p);
 }
 
-// Pad the time between the last emitted frame and @p target_pts with
-// duplicates of the frame still held in p->frame, so the constant-framerate
-// output does not run faster than real time when captures are late. Gaps
-// longer than TKBC_FFMPEG_MAX_DUPLICATE_FRAMES jump straight to the target.
+// When captures arrive late, do not re-encode duplicate frames to fill the
+// gap: re-encoding the same image is expensive and can create a death spiral
+// that slows the whole application (and makes script timing feel sluggish).
+// Jump straight to the current wall-clock slot instead; the previous frame is
+// conceptually held for the gap and the output keeps real-time duration.
 static bool tkbc_ffmpeg_fill_gap(Process *p, int64_t target_pts) {
-    if (!p->has_frame) return true;
-    int64_t gap = target_pts - p->last_pts - 1;
-    if (gap <= 0) return true;
-    if (gap > TKBC_FFMPEG_MAX_DUPLICATE_FRAMES) return true;
-    for (int64_t pts = p->last_pts + 1; pts < target_pts; ++pts) {
-        if (!tkbc_ffmpeg_submit_frame(p, pts)) return false;
-    }
+    (void) p;
+    (void) target_pts;
     return true;
+}
+
+static void *tkbc_ffmpeg_video_thread(void *arg) {
+    Process *p = (Process *) arg;
+    for (;;) {
+        pthread_mutex_lock(&p->mutex);
+        while (!p->thread_stop && !p->thread_has_frame) {
+            pthread_cond_wait(&p->cond, &p->mutex);
+        }
+        if (p->thread_stop && !p->thread_has_frame) {
+            pthread_mutex_unlock(&p->mutex);
+            break;
+        }
+        int64_t pts = p->pending_pts;
+        // Encode while holding the pending buffer exclusively (main thread only
+        // writes when thread_has_frame is false).
+        pthread_mutex_unlock(&p->mutex);
+
+        if (av_frame_make_writable(p->frame) < 0) {
+            pthread_mutex_lock(&p->mutex);
+            p->thread_ok = false;
+            p->thread_has_frame = false;
+            pthread_cond_broadcast(&p->cond);
+            pthread_mutex_unlock(&p->mutex);
+            continue;
+        }
+        const uint8_t *src[4] = {p->pending_rgba, NULL, NULL, NULL};
+        int src_ls[4] = {p->width * 4, 0, 0, 0};
+        sws_scale(p->sws, src, src_ls, 0, p->height, p->frame->data, p->frame->linesize);
+        bool ok = tkbc_ffmpeg_submit_frame(p, pts);
+
+        pthread_mutex_lock(&p->mutex);
+        if (ok) {
+            p->has_frame = true;
+        } else {
+            p->thread_ok = false;
+        }
+        p->thread_has_frame = false;
+        pthread_cond_broadcast(&p->cond);
+        pthread_mutex_unlock(&p->mutex);
+    }
+    return NULL;
 }
 
 // Recorded duration in seconds. This is derived from the last emitted pts
@@ -1306,16 +1369,15 @@ bool tkbc_ffmpeg_create_proc(Env *env, const char *output_file_path) {
         p->video_enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     }
     if (vcodec->id == AV_CODEC_ID_H264) {
-        // Larger GOP improves compression for mostly-static screen recordings.
-        p->video_enc->gop_size = fps * 2;
+        // 1s GOP: good compression for mostly-static screens, but recovers
+        // quickly on rapid/scene changes.
+        p->video_enc->gop_size = fps;
         if (vcodec->name && strcmp(vcodec->name, "libopenh264") == 0) {
-            // OpenH264 (BSD-2-Clause): use bitrate RC so target/max bitrate are
-            // honored (the wrapper default is quality mode), which gives more
-            // predictable size/bitrate and better compression for recordings.
-            // Keep frame skipping off for faithful capture.
+            // OpenH264 (BSD-2-Clause): bitrate RC honors target/max bitrate.
+            // Allow extra headroom for sudden complex frames (rapid changes).
             av_opt_set(p->video_enc->priv_data, "rc_mode", "bitrate", 0);
             av_opt_set_int(p->video_enc->priv_data, "allow_skip_frames", 0, 0);
-            p->video_enc->rc_max_rate = TKBC_VIDEO_BIT_RATE;
+            p->video_enc->rc_max_rate = TKBC_VIDEO_BIT_RATE * 2;
             p->video_enc->rc_buffer_size = TKBC_VIDEO_BIT_RATE * 2;
         } else {
             // libx264 / other H.264 encoders.
@@ -1408,6 +1470,31 @@ bool tkbc_ffmpeg_create_proc(Env *env, const char *output_file_path) {
         return false;
     }
 
+    p->pending_rgba_size = (size_t) width * (size_t) height * 4;
+    p->pending_rgba = (uint8_t *) malloc(p->pending_rgba_size);
+    if (!p->pending_rgba) {
+        tkbc_fprintf(stderr, "ERROR", "Could not allocate capture buffer.\n");
+        AVFormatContext *oc = p->oc;
+        p->oc = NULL;
+        avformat_free_context(oc);
+        tkbc_ffmpeg_free_process(p);
+        return false;
+    }
+    pthread_mutex_init(&p->mutex, NULL);
+    pthread_cond_init(&p->cond, NULL);
+    p->thread_ok = true;
+    if (pthread_create(&p->thread, NULL, tkbc_ffmpeg_video_thread, p) != 0) {
+        pthread_cond_destroy(&p->cond);
+        pthread_mutex_destroy(&p->mutex);
+        tkbc_fprintf(stderr, "ERROR", "Could not start video encoder thread.\n");
+        AVFormatContext *oc = p->oc;
+        p->oc = NULL;
+        avformat_free_context(oc);
+        tkbc_ffmpeg_free_process(p);
+        return false;
+    }
+    p->thread_started = true;
+
     if (!(p->oc->oformat->flags & AVFMT_NOFILE)) {
         if (avio_open(&p->oc->pb, output_file_path, AVIO_FLAG_WRITE) < 0) {
             tkbc_fprintf(stderr, "ERROR", "Could not open output file %s.\n", output_file_path);
@@ -1455,6 +1542,22 @@ bool tkbc_ffmpeg_end(Env *env, bool is_kill_foreced) {
     Process *p = env->ffmpeg;
     bool ok = true;
 
+    // Stop encoder thread and wait for any queued frame to finish.
+    if (p->thread_started) {
+        pthread_mutex_lock(&p->mutex);
+        p->thread_stop = true;
+        pthread_cond_broadcast(&p->cond);
+        while (p->thread_has_frame) {
+            pthread_cond_wait(&p->cond, &p->mutex);
+        }
+        if (!p->thread_ok) ok = false;
+        pthread_mutex_unlock(&p->mutex);
+        pthread_join(p->thread, NULL);
+        p->thread_started = false;
+        pthread_cond_destroy(&p->cond);
+        pthread_mutex_destroy(&p->mutex);
+    }
+
     // Extend the last frame up to the stop time, following the same
     // wall-clock slots as the captures, so the file length matches how long
     // was recorded even if the last capture was a while ago.
@@ -1500,15 +1603,9 @@ bool tkbc_ffmpeg_end(Env *env, bool is_kill_foreced) {
  * @brief Encode one raw RGBA frame.
  *
  * The frame is stamped with its wall-clock output slot (see the file
- * header): late captures are padded with duplicates of the previous frame
- * and captures arriving faster than the output framerate are dropped, so
- * the recording keeps real-time length and speed at any capture rate.
- *
- * @param env The global state holding the encoder.
- * @param rgba Packed 8-bit RGBA, top-down rows.
- * @param width Frame width in pixels.
- * @param height Frame height in pixels.
- * @return True on success, otherwise false.
+ * header). Screen readback and music sampling happen on the main thread;
+ * expensive swscale+encoding is queued to a worker thread so recording does
+ * not stall the render/script loop.
  */
 bool tkbc_ffmpeg_write_rgba(Env *env, const unsigned char *rgba, int width, int height) {
     if (!env || !env->rendering || !env->ffmpeg || !rgba) return false;
@@ -1518,46 +1615,47 @@ bool tkbc_ffmpeg_write_rgba(Env *env, const unsigned char *rgba, int width, int 
                      p->width, p->height);
         return false;
     }
-    // Anchor the recording clock at the first capture. Later captures are
-    // stamped with their wall-clock slot instead of the next free slot, so a
-    // capture rate below the target framerate no longer speeds the recording
-    // up (and one above it no longer slows it down).
     double now = tkbc_ffmpeg_now_sec();
+    pthread_mutex_lock(&p->mutex);
+    if (!p->thread_ok) {
+        pthread_mutex_unlock(&p->mutex);
+        return false;
+    }
     if (!p->timing_started) {
         p->start_time_sec = now;
         p->timing_started = true;
     }
     double elapsed = now - p->start_time_sec;
     if (elapsed < 0.0) elapsed = 0.0;
-
-    // Capture play/pause/seek changes at this frame's wall-clock time before
-    // the frame is written, so the audio timeline matches the video timeline.
-    // This also runs for frames dropped below, so a change is never lost just
-    // because its capture landed in an already filled output slot.
-    tkbc_ffmpeg_sample_music_state(env, elapsed);
-
     int64_t target_pts = tkbc_ffmpeg_pts_for_elapsed(elapsed, p->fps);
-    if (p->has_frame && target_pts <= p->last_pts) {
-        // Captured faster than the output framerate: this slot is taken
-        // already. Drop the capture and keep the previous frame in the
-        // buffer, so a later gap can still duplicate it.
+    int64_t last_done = p->last_pts;
+    if (p->thread_has_frame && p->pending_pts > last_done) last_done = p->pending_pts;
+    if (p->has_frame && target_pts <= last_done) {
+        pthread_mutex_unlock(&p->mutex);
+        tkbc_ffmpeg_sample_music_state(env, elapsed);
         return true;
     }
+    if (p->thread_has_frame) {
+        // Encoder is busy: skip this capture instead of blocking the UI.
+        pthread_mutex_unlock(&p->mutex);
+        tkbc_ffmpeg_sample_music_state(env, elapsed);
+        return true;
+    }
+    pthread_mutex_unlock(&p->mutex);
 
-    // Captured late: hold the previous frame for the missing slots first,
-    // while its image is still in the frame buffer.
-    if (!tkbc_ffmpeg_fill_gap(p, target_pts)) return false;
+    // Sample after deciding to enqueue (or we already sampled on drop paths).
+    tkbc_ffmpeg_sample_music_state(env, elapsed);
 
-    if (av_frame_make_writable(p->frame) < 0) {
-        tkbc_fprintf(stderr, "ERROR", "Could not make video frame writable.\n");
+    pthread_mutex_lock(&p->mutex);
+    if (!p->thread_ok) {
+        pthread_mutex_unlock(&p->mutex);
         return false;
     }
-    const uint8_t *src[4] = {rgba, NULL, NULL, NULL};
-    int src_ls[4] = {width * 4, 0, 0, 0};
-    sws_scale(p->sws, src, src_ls, 0, height, p->frame->data, p->frame->linesize);
-
-    if (!tkbc_ffmpeg_submit_frame(p, target_pts)) return false;
-    p->has_frame = true;
+    memcpy(p->pending_rgba, rgba, p->pending_rgba_size);
+    p->pending_pts = target_pts;
+    p->thread_has_frame = true;
+    pthread_cond_signal(&p->cond);
+    pthread_mutex_unlock(&p->mutex);
     return true;
 }
 
@@ -1574,6 +1672,29 @@ int tkbc_ffmpeg_write_image(Env *env) {
     if (IsWindowMinimized() || IsWindowHidden()) {
         return 1;
     }
+
+    Process *p = env->ffmpeg;
+    double now = tkbc_ffmpeg_now_sec();
+    pthread_mutex_lock(&p->mutex);
+    if (!p->thread_ok) {
+        pthread_mutex_unlock(&p->mutex);
+        return -1;
+    }
+    double elapsed = (p->timing_started ? (now - p->start_time_sec) : 0.0);
+    if (elapsed < 0.0) elapsed = 0.0;
+    int64_t target_pts = tkbc_ffmpeg_pts_for_elapsed(elapsed, p->fps);
+    int64_t last_done = p->last_pts;
+    if (p->thread_has_frame && p->pending_pts > last_done) last_done = p->pending_pts;
+    bool busy = p->thread_has_frame;
+    bool already_have = p->has_frame && target_pts <= last_done;
+    pthread_mutex_unlock(&p->mutex);
+
+    if (busy || already_have) {
+        // No need for expensive screen readback when this frame would be dropped.
+        tkbc_ffmpeg_sample_music_state(env, p->timing_started ? elapsed : 0.0);
+        return 1;
+    }
+
     int ok = 0;
     Image image = LoadImageFromScreen();
     // LoadImageFromScreen() already returns RGBA on desktop; only convert when
@@ -1581,7 +1702,7 @@ int tkbc_ffmpeg_write_image(Env *env) {
     if (image.format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) {
         ImageFormat(&image, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
     }
-    if (image.width != (int) env->ffmpeg->width || image.height != (int) env->ffmpeg->height) {
+    if (image.width != (int) p->width || image.height != (int) p->height) {
         tkbc_fprintf(stderr, "WARNING", "Window size changed during recording (%dx%d), stopping.\n", image.width,
                      image.height);
         UnloadImage(image);
