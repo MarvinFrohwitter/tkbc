@@ -1569,14 +1569,18 @@ int tkbc_ffmpeg_write_image(Env *env) {
     }
     int ok = 0;
     Image image = LoadImageFromScreen();
-    ImageFormat(&image, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    // LoadImageFromScreen() already returns RGBA on desktop; only convert when
+    // needed to avoid an extra per-frame conversion/copy.
+    if (image.format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) {
+        ImageFormat(&image, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    }
     if (image.width != (int) env->ffmpeg->width || image.height != (int) env->ffmpeg->height) {
         tkbc_fprintf(stderr, "WARNING", "Window size changed during recording (%dx%d), stopping.\n", image.width,
                      image.height);
         UnloadImage(image);
         return -1;
     }
-    if (!tkbc_ffmpeg_write_rgba(env, image.data, image.width, image.height)) {
+    if (!tkbc_ffmpeg_write_rgba(env, (const unsigned char *) image.data, image.width, image.height)) {
         ok = -1;
     }
     UnloadImage(image);
