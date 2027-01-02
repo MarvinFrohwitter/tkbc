@@ -8,7 +8,8 @@
 // ========================== KEYBOARD INPUT =================================
 // ===========================================================================
 
-bool tkbc_alt_is_down(void);
+bool tkbc_is_alt_down(void);
+bool tkbc_is_shift_down(void);
 void tkbc_input_handler_camera(Env *env);
 Vector2 tkbc_scene_mouse_position(const Camera2D *camera);
 

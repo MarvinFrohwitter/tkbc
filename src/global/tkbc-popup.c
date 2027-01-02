@@ -1,6 +1,8 @@
 #include "tkbc-popup.h"
+#include "../choreographer/tkbc-input-handler.h"
 #include "../choreographer/tkbc.h"
 #include "../global/tkbc-utils.h"
+#include "raylib.h"
 
 /**
  * @brief The function checks if the given popup has a click interaction.
@@ -9,25 +11,33 @@
  * @return 0 if no interaction has happen, -1 if the cross was clicked, greater
  * then 0 for the corresponding option interaction.
  */
-int tkbc_check_popup_interaction(Popup *popup) {
-    if (!popup->active) {
+int tkbc_check_popup_interaction(Popup *p) {
+    if (!p->active) {
         return 0;
     }
-    if (CheckCollisionPointRec(GetMousePosition(), popup->cross)) {
-        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
-            return -1;
-        }
+
+    Vector2 mouse = GetMousePosition();
+
+    if (CheckCollisionPointRec(mouse, p->cross) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        return -1;
     }
-    if (CheckCollisionPointRec(GetMousePosition(), popup->option1)) {
-        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
-            return 1;
-        }
+    if (CheckCollisionPointRec(mouse, p->option1) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        return 1;
     }
-    if (popup->option2_text && CheckCollisionPointRec(GetMousePosition(), popup->option2)) {
-        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
-            return 2;
-        }
+    if (p->option2_text && CheckCollisionPointRec(mouse, p->option2) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        return 2;
     }
+
+    if (IsKeyPressed(KEY_ESCAPE)) {
+        return -1;
+    }
+    if (tkbc_is_shift_down() && IsKeyPressed(KEY_ENTER)) {
+        return 2;
+    }
+    if (IsKeyPressed(KEY_ENTER)) {
+        return 1;
+    }
+
     return 0;
 }
 

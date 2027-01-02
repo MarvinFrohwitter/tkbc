@@ -17,8 +17,16 @@
  * @brief Checks if the left alt key is held down. Alt is the modifier for all
  * camera (scene pan and zoom) controls.
  */
-bool tkbc_alt_is_down(void) {
+bool tkbc_is_alt_down(void) {
     return IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT);
+}
+
+/**
+ * @brief Checks if the left alt key is held down. Alt is the modifier for all
+ * camera (scene pan and zoom) controls.
+ */
+bool tkbc_is_shift_down(void) {
+    return IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
 }
 
 /**
@@ -58,7 +66,7 @@ void tkbc_input_handler_camera(Env *env) {
         return;
     }
 
-    if (!tkbc_alt_is_down()) {
+    if (!tkbc_is_alt_down()) {
         alt_mouse_dragging = false;
         return;
     }
@@ -119,7 +127,7 @@ void tkbc_input_handler_camera(Env *env) {
  */
 void tkbc_input_handler(Key_Maps keymaps, Kite_State *state, const Camera2D *camera) {
     // Alt is reserved for camera controls; kites must not move while panning.
-    if (tkbc_alt_is_down()) {
+    if (tkbc_is_alt_down()) {
         return;
     }
     if (!state->is_kite_input_handler_active) {

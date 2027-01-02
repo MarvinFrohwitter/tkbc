@@ -742,7 +742,7 @@ static void tkbc_kite_order_popup_close(Kite_Order_Popup *popup) {
  * @return True if a kite was clicked, otherwise false.
  */
 static bool tkbc_kite_order_popup_find_clicked_kite(Env *env, size_t *kite_index) {
-    if (!tkbc_alt_is_down() || !IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+    if (!tkbc_is_alt_down() || !IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
         return false;
     }
     if (env->live_editor.active || env->menus_interaction || env->keymaps_interaction ||
@@ -2165,7 +2165,7 @@ void tkbc_scrollbar(Scrollbar *scrollbar, Rectangle outer_container, size_t item
 
     if (CheckCollisionPointRec(mouse, outer_container)) {
         // With Alt held the wheel belongs to the scene camera, not the list.
-        if (!tkbc_alt_is_down() && GetMouseWheelMove()) {
+        if (!tkbc_is_alt_down() && GetMouseWheelMove()) {
             if (GetMouseWheelMoveV().y < 0) {
                 if (*top_interaction_box < items_count - screen_items) {
                     *top_interaction_box += 1;
@@ -8404,7 +8404,7 @@ void tkbc_handle_text_input(Text_Input *input, Space *space) {
 
         bool shift_down = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
 
-        if (!tkbc_alt_is_down() && (IsKeyPressedRepeat(KEY_RIGHT) || IsKeyPressed(KEY_RIGHT))) {
+        if (!tkbc_is_alt_down() && (IsKeyPressedRepeat(KEY_RIGHT) || IsKeyPressed(KEY_RIGHT))) {
             if (shift_down) {
                 if (input->selection_start == SIZE_MAX) {
                     input->selection_start = input->cursor_pos;
@@ -8422,7 +8422,7 @@ void tkbc_handle_text_input(Text_Input *input, Space *space) {
                 input->cursor_pos += tkbc_utf8_next_size(tkbc_text_input_cstr(input), char_amount, input->cursor_pos);
             }
         }
-        if (!tkbc_alt_is_down() && (IsKeyPressedRepeat(KEY_LEFT) || IsKeyPressed(KEY_LEFT))) {
+        if (!tkbc_is_alt_down() && (IsKeyPressedRepeat(KEY_LEFT) || IsKeyPressed(KEY_LEFT))) {
             if (shift_down) {
                 if (input->selection_start == SIZE_MAX) {
                     input->selection_start = input->cursor_pos;
@@ -8477,7 +8477,7 @@ void tkbc_handle_text_input(Text_Input *input, Space *space) {
 
         bool ctrl_down = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
 
-        if (!tkbc_alt_is_down() && ctrl_down && (IsKeyPressed(KEY_LEFT))) {
+        if (!tkbc_is_alt_down() && ctrl_down && (IsKeyPressed(KEY_LEFT))) {
             if (shift_down) {
                 if (input->selection_start == SIZE_MAX) {
                     input->selection_start = input->cursor_pos;
@@ -8493,7 +8493,7 @@ void tkbc_handle_text_input(Text_Input *input, Space *space) {
             }
             input->cursor_pos = tkbc_find_word_left(input);
         }
-        if (!tkbc_alt_is_down() && ctrl_down && (IsKeyPressed(KEY_RIGHT))) {
+        if (!tkbc_is_alt_down() && ctrl_down && (IsKeyPressed(KEY_RIGHT))) {
             if (shift_down) {
                 if (input->selection_start == SIZE_MAX) {
                     input->selection_start = input->cursor_pos;

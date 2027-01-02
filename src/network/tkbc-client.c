@@ -1183,7 +1183,7 @@ static bool tkbc_update_kites_input_handling_for_message_single_kite_update(Kite
  */
 void tkbc_client_input_handler_kite(void) {
     // Alt modifies the camera; don't toggle kite selections while panning.
-    if (tkbc_alt_is_down()) {
+    if (tkbc_is_alt_down()) {
         return;
     }
 
