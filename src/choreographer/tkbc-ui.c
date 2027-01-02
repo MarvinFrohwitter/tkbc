@@ -8396,7 +8396,9 @@ void tkbc_handle_text_input(Text_Input *input, Space *space) {
         }
 
         // Drag the mouse with the button pressed down to extend the selection.
-        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(GetMousePosition(), input->box)) {
+        // Continue even when the mouse leaves the box; the selection ends on
+        // button release (cursor/anchor stay as in standard text fields).
+        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && input->selection_start != SIZE_MAX) {
             input->cursor_pos = tkbc_get_char_at_x_pos(input, GetMousePosition().x);
         }
 
