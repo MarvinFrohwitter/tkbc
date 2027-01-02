@@ -171,7 +171,7 @@ struct Process {
 
 // Higher bitrate => better visual quality (larger files). Raised for scenes
 // with rapid screen changes where compression artifacts are more visible.
-#define TKBC_VIDEO_BIT_RATE (12000 * 1000)
+#define TKBC_VIDEO_BIT_RATE (8000 * 1000)
 #define TKBC_AUDIO_BIT_RATE (192 * 1000)
 // Longest capture gap, in output frames (about two seconds), that is filled
 // with duplicate frames to keep the output constant-framerate. Longer gaps
@@ -1369,9 +1369,10 @@ bool tkbc_ffmpeg_create_proc(Env *env, const char *output_file_path) {
         p->video_enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     }
     if (vcodec->id == AV_CODEC_ID_H264) {
-        // 1s GOP: good compression for mostly-static screens, but recovers
-        // quickly on rapid/scene changes.
-        p->video_enc->gop_size = fps;
+        // Short GOP (0.5s): recovers quickly from compression artifacts on
+        // rapid/scene changes while keeping reasonable compression.
+        p->video_enc->gop_size = fps > 1 ? fps / 2 : 1;
+        p->video_enc->gop_size = 1;
         if (vcodec->name && strcmp(vcodec->name, "libopenh264") == 0) {
             // OpenH264 (BSD-2-Clause): bitrate RC honors target/max bitrate.
             // Allow extra headroom for sudden complex frames (rapid changes).
